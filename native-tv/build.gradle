@@ -1,0 +1,63 @@
+plugins {
+    id 'com.android.application' version '8.12.0'
+    id 'org.jetbrains.kotlin.android' version '2.1.20'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.1.20'
+}
+
+android {
+    namespace 'io.turnal.lumen.tv'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'io.turnal.lumen.tv.nativeapp'
+        minSdk 26
+        targetSdk 35
+        versionCode 2
+        versionName '0.2'
+        // Only signed release builds update themselves. See UPDATES.md.
+        buildConfigField 'boolean', 'UPDATES', 'false'
+    }
+    buildFeatures { compose true; buildConfig true }
+    buildTypes {
+        release {
+            // Unsigned here: build-release.sh signs it with the existing Lumen TV identity.
+            // Minified, so the APK stays under the updater's 16 MiB download limit.
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            buildConfigField 'boolean', 'UPDATES', 'true'
+        }
+        benchmark {
+            initWith release
+            signingConfig signingConfigs.debug
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            matchingFallbacks = ['release']
+            // Debug-signed, so it could never install a signed release.
+            buildConfigField 'boolean', 'UPDATES', 'false'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.java.srcDir '../tv/src'
+    // Reuse the WebView updater's download and digest checks. Its UI and provider belong to that app.
+    sourceSets.main.java.exclude 'MainActivity.java', 'Updates.java', 'UpdateProvider.java'
+}
+
+dependencies {
+    implementation platform('androidx.compose:compose-bom:2025.06.01')
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.tv:tv-material:1.0.1'
+    implementation 'io.coil-kt:coil-compose:2.7.0'
+    implementation 'androidx.media3:media3-exoplayer:1.7.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.7.1'
+    implementation 'androidx.media3:media3-ui:1.7.1'
+    implementation 'androidx.media3:media3-datasource-okhttp:1.7.1'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250107'
+}
