@@ -8,7 +8,8 @@ Run against the release build on the latest stable Jellyfin.
 - [ ] The pill nav's Home, library, search and settings links open the right pages; the header turns solid on scroll.
 - [ ] Popular Genres tiles show artwork and open the stock list for that genre.
 - [ ] New titles show a "Recently added" badge; a series with a new episode shows "New episode".
-- [ ] Clicking a Continue Watching card resumes playback in the stock player.
+- [ ] With both home sections enabled, Continue Watching shows paused movies and episodes first, then the next
+      episodes of other shows. Each show appears once, including after the last paused movie finishes.
 - [ ] Movie details: the trailer plays muted behind the header and the mute toggle works; Back returns to the previous
       page; Play/Resume, Trailer, My List, and Watched all work; You may like opens another title.
 - [ ] Series details: smart play label is correct, switching seasons works, and clicking an episode plays it.
@@ -118,12 +119,12 @@ Automated tests run both sides in two browser contexts and decode the QR code wi
 camera, the home-screen app and a TV across the room.
 
 - [ ] Signed out on a TV (or Display → Layout = TV): "Use Quick Connect" is the sign-in page's main button, in the
-      accent, and doesn't open by itself. OK opens Lumen's screen: the code in large digits ("123 456"), readable from
+      accent and focused without opening the keyboard. OK opens Lumen's screen: the code in large digits ("123 456"), readable from
       the sofa, a QR code beside it, Cancel focused. The arrows stay on the screen's buttons; Back closes it, focus back
       on the button.
 - [ ] iPhone camera on the QR code: Safari opens `…/web/#/quickconnect?code=…`. Signed in: the page shows the account,
       the six digits filled in, "This code came from a link or QR code", and waits for Approve. Signed out: sign in, and
-      it lands on the same page with the code. After Approve the TV signs in by itself and shows home.
+      it lands on the same page with the code. After Approve the TV opens Lumen home without flashing the stock page.
 - [ ] The installed home-screen app: account menu → Quick Connect, type the six digits (paste "123 456" works too),
       Approve. The address bar never keeps the code after the page has read it.
 - [ ] Lumen's settings → General → Public address for QR codes: a LAN or Tailscale address the phone can reach (e.g.
@@ -298,8 +299,15 @@ real phone shows what the installer and the launch do.
 
 ## TV layout (desktop browser with Display → Layout = TV)
 
-- [ ] Focus starts on the hero's Play button, and arrow keys move through rows and buttons.
-- [ ] Returning home restores focus to the last selected card.
+- [ ] Focus starts on the hero's Play button. The logo never takes focus. Rows glide into view unless reduced motion is on.
+- [ ] With a trailer playing, press Play. The trailer stops and the title loads. Check first-frame time on the TV.
+- [ ] In the player, Right from Back reaches Quality, Audio & Subtitles, then Settings. Down reaches the timeline and
+      Down again reaches Play/Pause. Up retraces those rows. Moving between buttons never seeks.
+- [ ] While paused, scrub with Left/Right. Check that only the preview changes until OK. Back cancels the preview.
+- [ ] Press Left on the first card to reach Home in the top menu. Down returns to that card.
+- [ ] OK in Continue Watching resumes the movie or starts the episode. Back restores focus to the selected card.
+- [ ] With playback controls hidden, Up focuses Audio & Subtitles. OK focuses Off. Select it and start another
+      episode of the same series. Subtitles stay off until a track is selected, without affecting other shows.
 - [ ] Details: More is reachable with the arrow keys, its menu opens with Enter, and Back closes a dialog it opened,
       with focus back on More.
 - [ ] Delete a card with the remote: focus moves to the card after it (the one before, if it was the last). Delete a

@@ -13,6 +13,7 @@ import { cardMenuHandler, infoHash } from '../cardMenu';
 import { catalogHash, loadRequestStatus, useCatalogImageToken } from '../catalog/catalog';
 import { LazyQuickRequest } from '../catalog/lazyTitle';
 import { Hero } from './Hero';
+import { tvNavigation } from './tvNavigation';
 import {
   clearCachedHome,
   fetchHome,
@@ -63,8 +64,22 @@ export function HomeView({ ctx }: { ctx: ViewContext }) {
     });
   };
   const rootRef = useRef<HTMLDivElement>(null);
+  const focusedRow = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const row = focusedRow.current;
+    focusedRow.current = null;
+    if (row && document.activeElement === document.body) {
+      (row.isConnected ? row : rootRef.current)
+        ?.querySelector<HTMLElement>('.lmn-card, .lmn-autofocus')
+        ?.focus();
+    }
+  }, [home]);
   const previous = getSelection(ctx.userId);
   useAutoFocus(rootRef, home !== null, ctx.layout, previous?.itemId, previous?.rowId);
+  useEffect(() => {
+    if (ctx.layout === 'tv' && rootRef.current) return tvNavigation(rootRef.current);
+    return undefined;
+  }, [ctx.layout, home !== null]);
   // Restore on the first render (cached home) and once more when fresh data lands, then leave scrolling to the user.
   const restores = useRef(0);
   useLayoutEffect(() => {
@@ -91,6 +106,9 @@ export function HomeView({ ctx }: { ctx: ViewContext }) {
           ctx.onFallback();
         } else {
           setCachedHome(ctx.userId, shown);
+          // A completed episode can disappear while the remote is on its cached card.
+          if (ctx.layout === 'tv' && rootRef.current?.contains(document.activeElement))
+            focusedRow.current = document.activeElement!.closest('.lmn-row');
           setHome(shown);
         }
       })
@@ -105,11 +123,14 @@ export function HomeView({ ctx }: { ctx: ViewContext }) {
   const open = (item: BaseItem): void => ctx.navigate(detailsHash(item.Id, item.ServerId));
   // The hero's Play shows "Starting…" while jellyfin-web opens the player (Lumen hides jellyfin-web's spinner).
   const [startingId, runStarting] = useStartingButton<string>();
-  const play = (item: BaseItem): void => {
+  const play = (item: BaseItem, refresh = false): void => {
     if (startingId) return;
     runStarting(item.Id, () =>
-      startPlayback(ctx, item)
-        .then((played) => played || open(item))
+      startPlayback(ctx, item, refresh ? () => !!rootRef.current : undefined)
+        .then(
+          (played) =>
+            played || (rootRef.current && ctx.client.getCurrentUserId() === ctx.userId && open(item)),
+        )
         .catch(() => showToast(strings.playbackFailed)),
     );
   };
@@ -129,7 +150,7 @@ export function HomeView({ ctx }: { ctx: ViewContext }) {
   };
   const select = (item: BaseItem, row: HomeRow): void => {
     remember(row, 'data-item-id', item.Id);
-    // A card always opens its page (an episode opens its season); playing is one click away there, or in the menu.
+    if (ctx.layout === 'tv' && row.Type === 'ContinueWatching') return play(item, true);
     ctx.navigate(infoHash(item));
   };
   // A title not on the server (a Top 10, Trakt or catalog row's): remembered like any card. Unremembered, Back from its

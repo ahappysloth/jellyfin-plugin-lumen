@@ -67,6 +67,7 @@ export function usePanel(ref: { current: HTMLElement | null }, onClose: () => vo
   useEffect(() => {
     const panel = ref.current;
     (
+      panel?.querySelector<HTMLElement>('.lmn-autofocus') ??
       panel?.querySelector<HTMLElement>('[aria-checked="true"], [aria-pressed="true"]') ??
       panel?.querySelector<HTMLElement>('button')
     )?.focus();
@@ -149,6 +150,7 @@ function Choices({
 }
 
 interface OptionProps {
+  initialFocus?: boolean;
   selected: boolean;
   label: string;
   detail?: string;
@@ -159,14 +161,14 @@ interface OptionProps {
 
 const isOption = (child: ComponentChild): child is VNode<OptionProps> => isValidElement(child);
 
-function Option({ selected, label, detail, onSelect, tabbable }: OptionProps) {
+function Option({ selected, label, detail, onSelect, tabbable, initialFocus }: OptionProps) {
   return (
     <button
       type="button"
       role="radio"
       aria-checked={selected}
       tabIndex={tabbable === false ? -1 : undefined}
-      class={`lmn-panel__option${selected ? ' is-selected' : ''}`}
+      class={`lmn-panel__option${selected ? ' is-selected' : ''}${initialFocus ? ' lmn-autofocus' : ''}`}
       // The whole name for a pointer, where a long one ends in an ellipsis (player-controls.css). Screen readers read it
       // whole from the text either way.
       title={detail ? `${label} · ${detail}` : label}
@@ -281,6 +283,7 @@ export function trackParts(track: Stream): { label: string; detail?: string } {
 }
 
 export function AudioSubtitlesPanel({
+  rememberSubtitles,
   manager,
   snap,
   tv,
@@ -291,6 +294,7 @@ export function AudioSubtitlesPanel({
   snap: PlayerSnapshot;
   tv?: boolean;
   onClose: () => void;
+  rememberSubtitles?: (index: number) => void;
   /** Called with a label before a change that may restart the stream. */
   onSwitch?: (label: string) => void;
 }) {
@@ -301,6 +305,7 @@ export function AudioSubtitlesPanel({
     manager.setAudioStreamIndex(index, snap.player);
   };
   const setSubtitles = (index: number, label: string): void => {
+    rememberSubtitles?.(index);
     if (index === snap.subtitleIndex) return;
     onSwitch?.(label);
     manager.setSubtitleStreamIndex(index, snap.player);
@@ -341,6 +346,8 @@ export function AudioSubtitlesPanel({
           <Option
             selected={snap.subtitleIndex === -1}
             label={playerStrings.off}
+            initialFocus={tv}
+            detail={rememberSubtitles && playerStrings.forThisShow}
             onSelect={() => setSubtitles(-1, playerStrings.subtitlesOff)}
           />
           {snap.subtitleTracks.map((t) => (

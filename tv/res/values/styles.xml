@@ -1,0 +1,8 @@
+<resources>
+    <style name="Lumen" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowBackground">#0F0F0F</item>
+        <item name="android:colorAccent">#FF3245</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

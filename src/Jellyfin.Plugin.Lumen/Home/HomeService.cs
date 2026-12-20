@@ -2,8 +2,10 @@ using System.Collections.Concurrent;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.Lumen.Api;
 using Jellyfin.Plugin.Lumen.Configuration;
+using Jellyfin.Plugin.Lumen.Home.Providers;
 using Jellyfin.Plugin.Lumen.Requests;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Model.Dto;
 using Microsoft.Extensions.Logging;
 
@@ -141,10 +143,25 @@ public sealed class HomeService : IHomeService
         var context = new HomeContext(user, now, () => _history.GetAsync(user, now, cancellationToken));
 
         var heroTask = RunGuardedAsync("hero", ct => _hero.GetHeroAsync(context, config, ct), (IReadOnlyList<HeroItem>)[], Timeout, build, cancellationToken);
-        var sectionTasks = config.Sections.Where(s => s.Enabled).Select(s => RunSectionAsync(context, s, build, cancellationToken)).ToList();
+        var enabled = config.Sections.Where(s => s.Enabled).ToList();
+        var sectionTasks = enabled.Select(s => RunSectionAsync(context, s, build, cancellationToken)).ToList();
 
         var sections = await Task.WhenAll(sectionTasks);
         var hero = await heroTask;
+
+        // Keep both providers independently configurable and fault-isolated. Even when nothing is paused,
+        // the next episodes belong at Continue Watching's position, with its title and stable row id.
+        var resume = enabled.FindIndex(s => string.Equals(s.Type, SectionTypes.ContinueWatching, StringComparison.OrdinalIgnoreCase));
+        var next = enabled.FindIndex(s => string.Equals(s.Type, SectionTypes.NextUp, StringComparison.OrdinalIgnoreCase));
+        if (resume >= 0 && next >= 0)
+        {
+            var items = sections[resume].Concat(sections[next])
+                .SelectMany(row => row.Items)
+                .DistinctBy(item => item is Episode episode && episode.SeriesId != Guid.Empty ? episode.SeriesId : item.Id)
+                .ToList();
+            sections[resume] = HomeRow.Single(enabled[resume], ContinueWatchingProvider.DefaultTitle, items);
+            sections[next] = [];
+        }
 
         var rows = sections.SelectMany(r => r).Where(r => r.HasContent).ToList();
 
@@ -158,7 +175,7 @@ public sealed class HomeService : IHomeService
             build,
             cancellationToken);
         var rowDtos = rows
-            .Select(r => new HomeRowDto(r.Id, r.Type, r.Title, MapRow(r, user)) { Entries = MapEntries(r, user, LogoRows.Contains(r.Type) ? logos.Logos : null), Source = r.Source })
+            .Select(r => new HomeRowDto(r.Id, _providers.GetValueOrDefault(r.Type)?.Type ?? r.Type, r.Title, MapRow(r, user)) { Entries = MapEntries(r, user, LogoRows.Contains(r.Type) ? logos.Logos : null), Source = r.Source })
             .ToList();
         var heroDtos = hero.Select(h => new HeroItemDto(_mapper.MapHero(h.Item, user), h.TrailerItemId, h.TrailerYouTubeId, h.TrailerImdbUrl, h.TrailerImdbUrlHd)).ToList();
 

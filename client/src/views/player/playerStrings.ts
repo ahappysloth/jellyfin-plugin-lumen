@@ -15,6 +15,7 @@ export const playerStrings = {
   volume: 'Volume',
   muted: 'Muted',
   subtitlesOff: 'Subtitles off',
+  forThisShow: 'For this show',
   switching: (to: string) => `Switching to ${to}…`,
   seek: 'Seek',
   positionOf: (position: string, duration: string) => `${position} of ${duration}`,

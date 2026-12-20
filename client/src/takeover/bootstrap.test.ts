@@ -313,6 +313,17 @@ describe('startLumen', () => {
     expect(document.documentElement.classList.contains('lmn-active')).toBe(false);
   });
 
+  it('hides stock home during the config fetch when Quick Connect sets the user first', async () => {
+    history.replaceState(null, '', '#/login');
+    client.userId = null;
+    const { mount } = start();
+    client.userId = 'user1';
+    history.pushState(null, '', '#/home');
+    expect(document.documentElement).toHaveClass('lmn-pending');
+    await vi.waitFor(() => expect(mount).toHaveBeenCalled());
+    expect(document.documentElement).not.toHaveClass('lmn-pending');
+  });
+
   it('takes over when jellyfin-web sets the user just after navigating home from sign-in', async () => {
     const { mount, unmount } = start();
     await vi.waitFor(() => expect(mount).toHaveBeenCalledTimes(1));

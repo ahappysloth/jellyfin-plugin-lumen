@@ -115,6 +115,7 @@ export function DetailsHeader(props: Props) {
           embedBase={props.config.YouTubeEmbedBase}
           delaySeconds={DETAILS_TRAILER_DELAY_SECONDS}
           client={client}
+          volume={trailer.volume}
           muted={trailer.muted}
           // Sound refused (it needs a tap there): it plays on muted, and the Mute button says so.
           onSilenced={() => trailer.setMuted(true)}

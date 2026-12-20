@@ -195,10 +195,6 @@
   width: 42px;
   padding: 0;
 }
-.lmn-player__pill.is-syncplay {
-  background: rgba(30, 30, 30, 0.72);
-  color: var(--lmn-accent);
-}
 /* The white disc and pill (see .lmn-player__icon). After the pills' own states, which they override. */
 @media (hover: hover) {
   .lmn-player__icon:hover,
@@ -502,51 +498,6 @@
 .lmn-player__next-label {
   font: 600 14px var(--lmn-font);
 }
-.lmn-player__volume {
-  display: flex;
-  align-items: center;
-}
-.lmn-player__volume-slider {
-  width: 0;
-  height: 4px;
-  margin: 0;
-  opacity: 0;
-  border-radius: 4px;
-  background: linear-gradient(
-    to right,
-    #fff var(--lmn-fill, 0%),
-    rgba(255, 255, 255, 0.3) var(--lmn-fill, 0%)
-  );
-  cursor: pointer;
-  transition:
-    width 0.25s var(--lmn-ease),
-    opacity 0.2s,
-    margin 0.25s;
-  -webkit-appearance: none;
-  appearance: none;
-}
-.lmn-player__volume:hover .lmn-player__volume-slider,
-.lmn-player__volume:focus-within .lmn-player__volume-slider {
-  width: 90px;
-  margin: 0 10px 0 4px;
-  opacity: 1;
-}
-.lmn-player__volume-slider::-webkit-slider-thumb {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: #fff;
-  -webkit-appearance: none;
-  appearance: none;
-}
-.lmn-player__volume-slider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  border: 0;
-  border-radius: 50%;
-  background: #fff;
-}
-
 /* Phones, either way up (and short windows): the panel hangs below the top bar as before, but fixed to the screen, so
    that 100% is the height actually on screen (vh in Safari counts the space under its toolbars). It stops short of the
    home indicator and scrolls inside. */

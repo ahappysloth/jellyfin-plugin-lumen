@@ -191,7 +191,14 @@ export function startLumen(options: BootstrapOptions): () => void {
     });
   };
 
+  let signingIn = isSignInRoute(win.location.hash);
   const sync = async (): Promise<void> => {
+    // The account can already exist when login navigates home. Hide stock chrome before
+    // awaiting that account's config, just as when the account arrives after navigation.
+    if (signingIn && parseRoute(win.location.hash).kind !== 'other') {
+      doc.documentElement.classList.add(PENDING_CLASS);
+    }
+    signingIn = isSignInRoute(win.location.hash);
     skinStockPages();
     // A blip when the page loaded shouldn't leave Lumen off until a reload: ask again on a later navigation.
     if (session?.retryAt !== undefined && Date.now() >= session.retryAt) session = null;

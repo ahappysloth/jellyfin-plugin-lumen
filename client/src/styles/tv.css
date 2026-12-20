@@ -20,7 +20,7 @@
 }
 /* In a pill the ring ends at the pill's edge (its 4px of padding), not past it. */
 .layout-tv .lmn-pill > .lmn-icon-button:focus,
-.layout-tv .lmn-details__trailer-controls > .lmn-icon-button:focus {
+.layout-tv .lmn-details__trailer-controls .lmn-icon-button:focus {
   outline-offset: 1px;
 }
 /* Back alone is the whole pill: its ring stands off it as any round button's does. */
@@ -37,4 +37,111 @@
   outline-offset: -3px;
   background: var(--lmn-fill-3);
   color: #fff;
+}
+
+/* A WebView can report tablet dimensions even on a full-size television. Keep one remote-friendly header. */
+.layout-tv .lmn-nav__pill {
+  display: flex !important;
+  max-width: 90vw;
+  height: 56px;
+  background: rgba(12, 12, 12, 0.9);
+}
+.layout-tv .lmn-nav__search,
+.layout-tv .lmn-tabbar {
+  display: none;
+}
+.layout-tv .lmn-nav__item {
+  min-width: 0;
+  height: 42px;
+  font-size: 16px;
+  font-size: clamp(16px, 1.35vw, 22px);
+}
+.layout-tv .lmn-nav__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.layout-tv .lmn-nav__item .lmn-icon,
+.layout-tv .lmn-nav__item--icon {
+  flex: none;
+}
+.layout-tv .lmn-nav__item:focus,
+.layout-tv .lmn-panel__option:focus {
+  background: white;
+  color: #111;
+  outline-offset: -3px;
+}
+.layout-tv .lmn-panel__option:focus .lmn-panel__option-detail {
+  color: #333;
+}
+.layout-tv .lmn-row__scroller {
+  padding-top: 8px;
+  gap: 12px;
+}
+.layout-tv .lmn-row .lmn-card,
+.layout-tv .lmn-row .lmn-genre {
+  scroll-margin-block: calc(var(--lmn-nav-h) + var(--lmn-safe-top) + 48px) 28px;
+}
+.layout-tv .lmn-hero {
+  height: 80vh;
+  min-height: 350px;
+}
+.layout-tv .lmn-hero__logo {
+  max-height: 16vh;
+}
+.layout-tv .lmn-hero__title,
+.layout-tv .lmn-hero__overview {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+@media (max-height: 660px) {
+  .layout-tv .lmn-hero__overview {
+    display: none;
+  }
+  .layout-tv .lmn-hero__content,
+  .layout-tv .lmn-hero__controls {
+    bottom: 72px;
+  }
+  .layout-tv .lmn-hero__title {
+    -webkit-line-clamp: 1;
+  }
+}
+
+.layout-tv .lmn-seek:focus .lmn-seek__rail {
+  height: 6px;
+}
+.layout-tv .lmn-seek:focus .lmn-seek__thumb {
+  transform: translate(-50%, -50%) scale(1.2);
+  background: var(--lmn-accent);
+  box-shadow: 0 0 0 3px white;
+}
+.layout-tv .lmn-seek__tip {
+  /* The remote preview stays fully visible even at the two ends of the track. */
+  left: 50% !important;
+  text-align: center;
+  font-size: 17px;
+  bottom: 32px;
+}
+
+.layout-tv .lmn-seek.is-dragging .lmn-seek__tip::after {
+  content: 'OK to seek';
+  display: block;
+  color: #ddd;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+/* Read from across the room: thicker bars, and a longer current one. */
+.layout-tv .lmn-hero__dash.is-active {
+  width: 52px;
+}
+.layout-tv .lmn-hero__bar {
+  top: 10px;
+  height: 4px;
+}
+/* TV browsers (Chromium 68) have no :focus-visible, and the D-pad's focus must always show (tv.css). */
+.layout-tv .lmn-hero__dash:focus .lmn-hero__bar {
+  outline: 3px solid var(--lmn-focus);
+  outline-offset: 4px;
 }

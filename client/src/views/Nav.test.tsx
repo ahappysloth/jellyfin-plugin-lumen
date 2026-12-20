@@ -10,6 +10,13 @@ const tabs = () => screen.getByRole('navigation', { name: 'Tabs' });
 describe('Nav', () => {
   afterEach(resetSessionCaches);
 
+  it('keeps the brand out of TV remote navigation', () => {
+    const { container } = render(<Nav ctx={makeContext(createFakeClient(), { layout: 'tv' })} />);
+    const brand = container.querySelector<HTMLElement>('.lmn-nav__brand')!;
+    expect(brand.tabIndex).toBe(-1);
+    expect(brand).not.toHaveAttribute('href');
+  });
+
   it('asks for the libraries again on the next page after they failed to load', async () => {
     const client = createFakeClient(routes({}));
     client.getPublicSystemInfo = async () => ({ ServerName: 'Den' });

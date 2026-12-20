@@ -9,6 +9,8 @@ namespace Jellyfin.Plugin.Lumen.Home.Providers;
 /// <summary>Movies and episodes the user started but did not finish.</summary>
 public sealed class ContinueWatchingProvider : IHomeSectionProvider
 {
+    public const string DefaultTitle = "Continue Watching";
+
     private readonly ILibraryManager _libraryManager;
 
     public ContinueWatchingProvider(ILibraryManager libraryManager)
@@ -18,9 +20,9 @@ public sealed class ContinueWatchingProvider : IHomeSectionProvider
 
     public string Type => SectionTypes.ContinueWatching;
 
-    public string DisplayName => "Continue Watching";
+    public string DisplayName => DefaultTitle;
 
-    public string Description => "Movies and episodes the viewer started but didn't finish, most recent first.";
+    public string Description => "Movies and episodes the viewer started but didn't finish, most recent first. When enabled, Next Up follows in this row.";
 
     public IReadOnlyList<SectionParameter> Parameters => [];
 

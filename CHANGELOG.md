@@ -2,6 +2,19 @@
 
 All notable changes to Lumen are documented here. Versions follow SemVer; Jellyfin sees them as `MAJOR.MINOR.PATCH.0`.
 
+## [0.6.9] - 2026-12-19
+
+### Added
+- Lumen TV is available as a separate Android TV app. It supports Jellyfin discovery, manual server entry and GitHub update checks. The server plugin supplies the TV interface.
+- On TV, use Up and Down to move between the player's top controls, timeline and playback buttons. On the timeline, Left and Right preview 10-second steps. Press OK to seek or Back to cancel.
+- Choose **Off** in Audio & Subtitles to remember that choice for the series on this TV.
+- Hover over the trailer volume button or focus it with the keyboard to adjust the volume.
+
+### Changed
+- When both sections are enabled, Continue Watching includes Next Up. Unfinished titles appear first, followed by the next episode of each remaining show. On TV, press OK to play directly from this row.
+- TV sign-in opens with Quick Connect selected when available. The TV layout has a taller featured area, smoother row navigation and a smaller sign-in form.
+- Lumen prepares the TV player in advance and stops the trailer when playback starts.
+
 ## [0.6.8] - 2026-11-15
 
 ### Added

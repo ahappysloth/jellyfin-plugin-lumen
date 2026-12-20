@@ -64,9 +64,10 @@ export function Nav({ ctx, active = 'home' }: { ctx: ViewContext; active?: NavAc
 
   // While the nav shows, phones get the tab bar: lumen.css pads pages and lifts jellyfin-web's now-playing bar.
   useEffect(() => {
+    if (ctx.layout === 'tv') return undefined;
     document.documentElement.classList.add('lmn-has-tabbar');
     return () => document.documentElement.classList.remove('lmn-has-tabbar');
-  }, []);
+  }, [ctx.layout]);
 
   useEffect(() => {
     const cached = cache.get(ctx.userId);
@@ -87,6 +88,7 @@ export function Nav({ ctx, active = 'home' }: { ctx: ViewContext; active?: NavAc
     };
   }, [ctx.userId]);
 
+  const Brand = ctx.layout === 'tv' ? 'div' : 'a';
   const libraries = data?.libraries ?? [];
   const fits = libraries.length <= MAX_TAB_LIBRARIES;
   const libraryTabs = fits ? libraries : libraries.slice(0, MAX_TAB_LIBRARIES - 1);
@@ -94,12 +96,10 @@ export function Nav({ ctx, active = 'home' }: { ctx: ViewContext; active?: NavAc
 
   return (
     <header class="lmn-nav">
-      <a class="lmn-nav__brand" href={HOME_HASH}>
+      <Brand class="lmn-nav__brand" href={ctx.layout === 'tv' ? undefined : HOME_HASH}>
         <LumenMark class="lmn-nav__mark" />
         <span class="lmn-nav__name">{data?.serverName ?? 'Lumen'}</span>
-      </a>
-      {/* Walled on the right only: Left from Home reaches the brand, and Right past the account button stays put instead
-          of dropping into the page. */}
+      </Brand>
       <nav class="lmn-nav__pill focuscontainer-right" aria-label={strings.mainNav}>
         <NavItem href={HOME_HASH} icon="home" label={strings.home} current={active === 'home'} />
         {data?.libraries.map((view) => (

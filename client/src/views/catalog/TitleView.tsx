@@ -265,7 +265,9 @@ function TitleHeader({
           embedBase={ctx.config.YouTubeEmbedBase}
           delaySeconds={DETAILS_TRAILER_DELAY_SECONDS}
           client={ctx.client}
+          volume={trailer.volume}
           muted={trailer.muted}
+          onSilenced={() => trailer.setMuted(true)}
           paused={trailer.paused}
           class="lmn-details__trailer"
           onPlayingChange={trailer.setPlaying}

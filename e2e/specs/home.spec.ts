@@ -67,7 +67,7 @@ test('every card on home is a link named by its visible title, not an aria-label
   }
 });
 
-test("Next Up shows the show's own art, with the episode in its caption", async ({ page }) => {
+test("Continue Watching includes the next episode with the show's own art", async ({ page }) => {
   const { admin } = loadState();
   const episodes = await api<{ Items: { Id: string; SeriesId: string; IndexNumber: number; ParentIndexNumber: number }[] }>('/Items', {
     token: admin.token,
@@ -78,7 +78,8 @@ test("Next Up shows the show's own art, with the episode in its caption", async 
   try {
     await login(page, ADMIN);
 
-    const card = page.getByRole('region', { name: 'Next Up' }).locator('a.lmn-card').first();
+    await expect(page.getByRole('region', { name: 'Next Up' })).toHaveCount(0);
+    const card = page.getByRole('region', { name: 'Continue Watching' }).locator('a.lmn-card').filter({ hasText: 'S1:E2' }).first();
     await expect(card.locator('.lmn-card__meta')).toHaveText(/^S1:E2 · /);
     // The show's backdrop with its logo over it, not the next episode's still.
     const series = first.SeriesId.replace(/-/g, '');
@@ -115,11 +116,43 @@ test.describe("the hero's trailer, held while the viewer watches", () => {
     return title(page);
   };
 
+  test('trailer volume opens on hover and a drag changes sound without swiping the hero', async ({ page, isMobile }) => {
+    test.skip(isMobile, 'hover control');
+    await login(page, ADMIN);
+    const showing = await trailerShowing(page);
+    const button = page.getByRole('button', { name: 'Unmute trailer' });
+    const video = page.locator('#lmn-root .lmn-hero__slide.is-current video');
+    const popup = page.locator('.lmn-trailer-volume__popup');
+    await expect(popup).toHaveCSS('opacity', '0');
+    await button.hover();
+    await expect(popup).toHaveCSS('opacity', '1');
+    const slider = popup.getByRole('slider', { name: 'Trailer volume' });
+    await slider.hover();
+    await page.mouse.down();
+    const box = (await slider.boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.2, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await expect(slider).toHaveValue(/^1[0-9]$/);
+    const volume = Number(await slider.inputValue()) / 100;
+    await expect(video).toHaveJSProperty('muted', false);
+    await expect(video).toHaveJSProperty('volume', volume);
+    await expect(popup).toContainText(Math.round(volume * 100) + '%');
+    await awayFromHero(page);
+    await expect(popup).toHaveCSS('opacity', '0');
+    expect(await title(page)).toBe(showing);
+    await page.getByRole('button', { name: 'Mute trailer' }).click();
+    await expect(video).toHaveJSProperty('muted', true);
+    await button.click();
+    await expect(video).toHaveJSProperty('volume', volume);
+    await awayFromHero(page);
+    await expect(popup).toHaveCSS('opacity', '0');
+  });
+
   test('Unmute, left of Pause, plays it with sound and keeps its slide up; Mute lets the slideshow go on', async ({ page }) => {
     await login(page, ADMIN);
     await awayFromHero(page); // a mouse over the hero would hold it too
     const showing = await trailerShowing(page);
-    const controls = page.locator('#lmn-root .lmn-hero__controls > *');
+    const controls = page.locator('#lmn-root .lmn-hero__controls :is([role=tablist], .lmn-icon-button)');
     await expect(controls).toHaveCount(3);
     expect(await controls.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))).toEqual([
       'Featured titles',
@@ -164,7 +197,7 @@ test.describe("the hero's trailer, held while the viewer watches", () => {
     // Play has the autofocus: that's the remote on the hero.
     await expect(page.locator('#lmn-root .lmn-hero__slide.is-current .lmn-button--primary')).toBeFocused();
     const showing = await trailerShowing(page);
-    expect(await page.locator('#lmn-root .lmn-hero__controls > *').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))).toEqual([
+    expect(await page.locator('#lmn-root .lmn-hero__controls :is([role=tablist], .lmn-icon-button)').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))).toEqual([
       'Pause slideshow',
       'Unmute trailer',
       'Featured titles',

@@ -30,7 +30,7 @@ afterEach(() => {
   started.splice(0).forEach((s) => s.stop());
   document.body.innerHTML = '';
   document.documentElement.removeAttribute('data-lmn-skin');
-  document.documentElement.classList.remove(QUICK_CONNECT_SHOWN_CLASS);
+  document.documentElement.classList.remove(QUICK_CONNECT_SHOWN_CLASS, 'layout-tv');
 });
 
 describe('signInTarget', () => {
@@ -105,6 +105,27 @@ describe('createQuickConnectSignIn', () => {
     expect(stock).not.toHaveBeenCalled();
     signIn.stop();
     expect(close).toHaveBeenCalled();
+  });
+
+  it('prefers Quick Connect on TV even when Jellyfin loads users later, until the viewer moves', async () => {
+    document.documentElement.classList.add('layout-tv');
+    const { button } = setUp();
+    const page = document.createElement('div');
+    page.className = 'page';
+    page.innerHTML = '<form class="manualLoginForm"><input></form>';
+    const input = page.querySelector('input')!;
+    button.classList.add('hide');
+    page.append(button);
+    document.body.append(page);
+    input.focus();
+    expect(input).toHaveFocus();
+    button.classList.remove('hide');
+    await vi.waitFor(() => expect(button).toHaveFocus());
+    input.focus();
+    expect(button).toHaveFocus();
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    input.focus();
+    expect(input).toHaveFocus();
   });
 
   it('opens one screen however often the button is pressed while its file loads', async () => {

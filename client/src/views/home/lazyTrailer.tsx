@@ -1,5 +1,7 @@
 import type { ComponentProps } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { useStarting } from '../../playback/starting';
+import { useTrailerVolume } from './trailerVolume';
 import type { OnlineTrailer } from '../../api/types';
 
 type TrailerModule = typeof import('./TrailerPreview');
@@ -76,7 +78,9 @@ export function LazyTrailer(props: LazyTrailerProps) {
       live = false;
     };
   }, []);
-  if (!module) return null;
+  // Free the TV's video decoder while Jellyfin prepares the feature, even before it changes pages.
+  const starting = useStarting();
+  if (!module || starting) return null;
   const delaySeconds = Math.max(0, props.delaySeconds - loadSeconds);
   if (props.trailerId) return <module.TrailerPreview {...props} delaySeconds={delaySeconds} />;
   return props.imdbUrl || props.youTubeId || props.lookup ? (
@@ -85,7 +89,7 @@ export function LazyTrailer(props: LazyTrailerProps) {
 }
 
 /** The state a details header's background trailer shares with its Pause and Mute buttons (useTrailerControls). */
-export interface TrailerControlState {
+export interface TrailerControlState extends ReturnType<typeof useTrailerVolume> {
   muted: boolean;
   paused: boolean;
   /** The trailer shows (TrailerPreview's onPlayingChange): the buttons are there only then. */
@@ -100,14 +104,14 @@ export function useTrailerControls(): TrailerControlState {
   const [muted, setMuted] = useState(true);
   const [paused, setPaused] = useState(false);
   const [playing, setPlaying] = useState(false);
-  return { muted, paused, playing, setMuted, setPaused, setPlaying };
+  return { ...useTrailerVolume(), muted, paused, playing, setMuted, setPaused, setPlaying };
 }
 
 /**
  * The home banner's Mute button (TrailerControls.tsx), beside its Pause while the trailer shows: by then the trailer's
  * code is in, so the button and its names cost the startup file nothing.
  */
-export function LazyMuteButton(props: { muted: boolean; onChange: (muted: boolean) => void }) {
+export function LazyMuteButton(props: ComponentProps<TrailerModule['MuteButton']>) {
   return loaded ? <loaded.MuteButton {...props} /> : null;
 }
 
@@ -116,5 +120,6 @@ export function LazyMuteButton(props: { muted: boolean; onChange: (muted: boolea
  * code is in, so there's nothing to wait for.
  */
 export function LazyTrailerControls({ state }: { state: TrailerControlState }) {
-  return state.playing && loaded ? <loaded.TrailerControls state={state} /> : null;
+  // A paused online preview can remount after a failed start without showing a frame until Play.
+  return (state.playing || state.paused) && loaded ? <loaded.TrailerControls state={state} /> : null;
 }

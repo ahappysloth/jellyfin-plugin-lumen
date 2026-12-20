@@ -491,6 +491,16 @@ describe('YouTubePreview', () => {
     expect(srcOf(early.container).searchParams.has('start')).toBe(false);
   });
 
+  it('applies the chosen level on ready and before unmuting without restarting the player', () => {
+    const { player, rerender } = playing({ volume: 37 });
+    expect(player.posted.find((p) => p.func === 'setVolume')?.args).toEqual([37]);
+    advance(YOUTUBE_CHROME_MS);
+    player.posted.length = 0;
+    rerender(<YouTubePreview youTubeId={ID} delaySeconds={4} muted={false} volume={61} />);
+    expect(player.commands()).toEqual(['setVolume', 'unMute']);
+    expect(player.posted[0]?.args).toEqual([61]);
+  });
+
   it('unmuted, has sound only once it shows, and mutes and unmutes when the page asks', () => {
     const { container, rerender } = render(<YouTubePreview youTubeId={ID} delaySeconds={0} muted={false} />);
     advance(YOUTUBE_DWELL_MS);

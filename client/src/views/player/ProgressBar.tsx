@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { isBackKey } from '../../compat/jellyfin';
 import { formatClock } from './PlayerView';
 import type { TrickplayPreview } from './trickplay';
 import { playerStrings } from './playerStrings';
@@ -20,7 +21,7 @@ interface Props {
   preview?: TrickplayPreview | null;
   /** The video's current position, read when the arrow keys seek. */
   livePositionMs?: () => number;
-  /** The TV layout, where the up and down arrows move focus (jellyfin-web's D-pad navigation) instead of seeking. */
+  /** On TV, Up and Down change rows. Left and Right preview a time until OK. */
   tv?: boolean;
 }
 
@@ -39,7 +40,13 @@ export function ProgressBar({
   tv = false,
 }: Props) {
   const track = useRef<HTMLDivElement>(null);
-  const [drag, setDrag] = useState<number | null>(null);
+  // Pointer drags and TV scrubs both preview a time before committing a single seek.
+  const [target, setTarget] = useState<number | null>(null);
+  const dragging = useRef(false);
+  const cancel = (): void => {
+    dragging.current = false;
+    setTarget(null);
+  };
   const [hover, setHover] = useState<number | null>(null);
   // Where the user asked to go: shown until the player reports a time near it, so the bar doesn't jump back to the
   // old position while jellyfin-web seeks (or restarts a converted stream).
@@ -62,8 +69,8 @@ export function ProgressBar({
     setPending({ ms, at: Date.now() });
     onSeek(ms);
   };
-  const shown = drag ?? (pending ? pending.ms : positionMs);
-  const tipAt = drag ?? hover;
+  const shown = target ?? (pending ? pending.ms : positionMs);
+  const tipAt = target ?? (tv ? null : hover);
   const frame = tipAt !== null && preview ? preview(tipAt) : null;
   const scale = frame ? PREVIEW_WIDTH / frame.width : 1;
   const pct = (ms: number): string =>
@@ -76,7 +83,8 @@ export function ProgressBar({
   return (
     <div
       ref={track}
-      class={`lmn-seek${drag !== null ? ' is-dragging' : ''}${disabled ? ' is-disabled' : ''}`}
+      onBlur={cancel}
+      class={`lmn-seek${target !== null ? ' is-dragging' : ''}${disabled ? ' is-disabled' : ''}`}
       role="slider"
       tabIndex={disabled ? -1 : 0}
       aria-label={playerStrings.seek}
@@ -89,25 +97,33 @@ export function ProgressBar({
       )}
       onPointerDown={(e) => {
         if (disabled || e.button !== 0) return;
+        dragging.current = true;
         e.currentTarget.setPointerCapture?.(e.pointerId);
-        setDrag(at(e.clientX));
+        setTarget(at(e.clientX));
       }}
       onPointerMove={(e) => {
         if (disabled) return;
         const ms = at(e.clientX);
         setHover(ms);
-        if (drag !== null) setDrag(ms);
+        if (dragging.current) setTarget(ms);
       }}
       onPointerUp={(e) => {
-        if (drag === null) return;
+        if (!dragging.current) return;
         const ms = at(e.clientX);
-        setDrag(null);
+        cancel();
         seek(ms);
       }}
-      onPointerCancel={() => setDrag(null)}
+      onPointerCancel={cancel}
       onPointerLeave={() => setHover(null)}
       onKeyDown={(e) => {
         if (disabled) return;
+        if (tv && (e.key === 'Enter' || (target !== null && isBackKey(e)))) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === 'Enter' && target !== null) seek(target);
+          cancel();
+          return;
+        }
         const forward = e.key === 'ArrowRight' || (!tv && e.key === 'ArrowUp');
         const back = e.key === 'ArrowLeft' || (!tv && e.key === 'ArrowDown');
         const step = forward ? 10_000 : back ? -10_000 : 0;
@@ -118,8 +134,10 @@ export function ProgressBar({
         // seek bar keeps focus then. A recent step still on its way counts (rapid presses add up); an old one doesn't,
         // whether or not a redraw has cleared it.
         const recent = pending && Date.now() - pending.at <= PENDING_MAX_MS ? pending : null;
-        const from = recent?.ms ?? livePositionMs?.() ?? positionMs;
-        seek(Math.min(durationMs, Math.max(0, from + step)));
+        const from = target ?? recent?.ms ?? livePositionMs?.() ?? positionMs;
+        const next = Math.min(durationMs, Math.max(0, from + step));
+        if (tv) setTarget(next);
+        else seek(next);
       }}
     >
       <div class="lmn-seek__rail">

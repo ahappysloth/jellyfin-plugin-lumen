@@ -52,6 +52,8 @@ Lumen changes Jellyfin's *web* interface, so it appears wherever that interface 
 | Samsung Tizen app | ❌ (it ships its own copy of the web interface) |
 | Android TV / Google TV, Apple TV (Swiftfin), Roku, Infuse, Streamyfin | ❌ (native apps) |
 
+For Android TV and Google TV, the separate [Lumen TV prototype](tv/README.md) opens the server’s web interface in the TV layout. It uses the web player.
+
 The oldest browsers Lumen is built for are Chromium 68 (LG webOS 5) and Safari 13. On webOS 6 (Chromium 79) and webOS 5 it should load, untested. webOS 4 (Chromium 53) and older can't run it: their browser predates the JavaScript Lumen is written in, so its scripts never start and Jellyfin's own interface shows instead.
 
 ## Trailer previews

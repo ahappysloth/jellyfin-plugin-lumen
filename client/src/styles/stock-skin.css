@@ -536,13 +536,51 @@ html.lmn-signin .readOnlyContent .emby-button.raised:hover {
 /* A TV: Quick Connect is the easy way in (no typing a password with a remote), so it's the main button there, in the
    accent, and Sign In steps back, but only while it shows: jellyfin-web hides it while the server has Quick Connect off
    (lmn-qc-shown says it shows). Lumen opens its own Quick Connect screen from it (takeover/quickConnectSignIn.ts). */
+html.lmn-signin.layout-tv .page.standalonePage {
+  padding-block: 8px !important;
+}
+html.lmn-signin.layout-tv .page.standalonePage > div {
+  box-sizing: border-box;
+  max-width: 370px;
+  padding: 16px 24px !important;
+  font-size: 16px;
+}
+html.lmn-signin.layout-tv .page.standalonePage > div::before {
+  order: -4;
+  width: 32px;
+  height: 32px;
+  margin-bottom: 4px;
+}
+html.lmn-signin.layout-tv .page.standalonePage > div::after {
+  order: -3;
+  font-size: 20px;
+}
+html.lmn-signin.layout-tv .manualLoginForm .sectionTitle {
+  display: none;
+}
+html.lmn-signin.layout-tv .manualLoginForm :is(.inputContainer, .checkboxContainer) {
+  margin-bottom: 8px;
+}
+html.lmn-signin.layout-tv .manualLoginForm :is(.emby-input, .button-submit) {
+  min-height: 38px;
+  margin-block: 0;
+}
+html.lmn-signin.layout-tv.lmn-qc-shown .readOnlyContent {
+  display: contents;
+}
 html.lmn-signin.layout-tv .readOnlyContent .btnQuick.emby-button.raised {
+  order: -2;
+  margin-bottom: 12px;
   min-height: 46px;
   margin-top: 8px;
   background: var(--lmn-accent) !important;
   color: #fff !important;
   font-size: 15px;
   font-weight: 600;
+}
+html.lmn-signin.layout-tv .readOnlyContent .btnQuick:focus {
+  outline: 3px solid white;
+  outline-offset: 3px;
 }
 html.lmn-signin.layout-tv.lmn-qc-shown .manualLoginForm .emby-button.raised.button-submit {
   background: var(--lmn-surface-2) !important;

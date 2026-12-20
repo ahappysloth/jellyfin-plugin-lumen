@@ -53,6 +53,51 @@ public sealed class HomeServiceTests : IDisposable
         Assert.Equal(1, home.ConfigVersion);
     }
 
+    [Theory]
+    [InlineData(SectionTypes.ContinueWatching, SectionTypes.NextUp)]
+    [InlineData("continuewatching", "NEXTUP")]
+    public async Task ContinueWatching_ResumesFirst_OncePerSeries(string resumeType, string nextType)
+    {
+        Add(nextType);
+        Add("Middle");
+        var resume = Add(resumeType);
+        resume.Title = "Keep watching";
+        var movie = TestData.Movie("Film");
+        var series = TestData.Series("Show");
+        var episode = TestData.Episode(series, 1, 2);
+        var next = TestData.Episode(TestData.Series("Another"), 1, 3);
+
+        var home = await Create(
+            Returning(SectionTypes.NextUp, TestData.Episode(series, 1, 3), next),
+            Returning("Middle", TestData.Movie("Other")),
+            Returning(SectionTypes.ContinueWatching, movie, episode, TestData.Episode(series, 1, 1)))
+            .GetHomeAsync(_user, CancellationToken.None);
+
+        Assert.Equal(["Middle", SectionTypes.ContinueWatching], home.Rows.Select(r => r.Type));
+        Assert.Equal("Keep watching", home.Rows[1].Title);
+        Assert.Equal([movie.Id, episode.Id, next.Id], home.Rows[1].Items.Select(i => i.Id));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NextEpisode_UsesContinueWatchingSlotWhenEnabled(bool enabled)
+    {
+        var resume = Add(SectionTypes.ContinueWatching, enabled);
+        var next = Add(SectionTypes.NextUp);
+        var episode = TestData.Episode(TestData.Series("Show"), 1, 2);
+        var home = await Create(Returning(SectionTypes.ContinueWatching), Returning(SectionTypes.NextUp, episode))
+            .GetHomeAsync(_user, CancellationToken.None);
+
+        var row = Assert.Single(home.Rows);
+        Assert.Equal(HomeRow.RowId(enabled ? resume : next, 0), row.Id);
+        Assert.Equal(episode.Id, Assert.Single(row.Items).Id);
+        if (enabled)
+        {
+            Assert.Equal("Continue Watching", row.Title);
+        }
+    }
+
     [Fact]
     public async Task OmitsEmptyRows()
     {
