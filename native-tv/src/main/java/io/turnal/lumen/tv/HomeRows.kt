@@ -52,7 +52,9 @@ internal fun HomeRows(destination: Int, last: Int, visible: Int, content: @Compo
     val scroll = remember { Animatable(destination.toFloat()) }
     var settled by remember { mutableIntStateOf(destination) }
     var warm by remember { mutableStateOf(false) }
-    LaunchedEffect(destination) {
+    val revealing = LocalRevealingHome.current
+    LaunchedEffect(destination, revealing) {
+        if (revealing && destination == -1) return@LaunchedEffect
         if (scroll.value != destination.toFloat()) scroll.animateTo(destination.toFloat(), tween(230))
         // Defer composing the next offscreen strip until the remote settles.
         delay(90)

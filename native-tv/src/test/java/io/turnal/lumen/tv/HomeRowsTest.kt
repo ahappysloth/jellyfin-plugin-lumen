@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeRowsTest {
+    @Test fun smoothFrameBudgetTracksTheDisplayRefreshRate() {
+        assertEquals(25_000_000L, smoothFrameLimitNanos(60f))
+        assertEquals(50_000_000L, smoothFrameLimitNanos(30f))
+        assertEquals(62_500_000L, smoothFrameLimitNanos(24f))
+    }
+
+    @Test fun initialWatchNextSyncLeavesTheActiveMovieOrSeriesAlone() {
+        val movie = Title("Movie", "Movie", "movie")
+        val episode = Title("Episode", "Episode", "first", seriesId = "show")
+        assertTrue(movie.canSeedWatchNext(null))
+        assertTrue(episode.canSeedWatchNext(movie))
+        assertFalse(movie.canSeedWatchNext(movie.copy(positionMs = 40_000)))
+        assertFalse(episode.canSeedWatchNext(episode.copy(id = "second")))
+        assertFalse(episode.canSeedWatchNext(Title("Series", "Series", "show")))
+    }
+
     @Test fun mixedHeightsKeepTheSelectedShelfJustBelowTheHeader() {
         val offsets = shelfOffsets(-1, intArrayOf(454, 217, 298, 298, 217), 66, 540, 180)
         assertArrayEquals(intArrayOf(0, 388, 605, 903, 1124), offsets)

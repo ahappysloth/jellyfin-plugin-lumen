@@ -8,6 +8,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DetailActionsTest {
+    @Test fun playableTitlesOpenOnPlayOrResumeAndKeepTheUsersCursor() {
+        for (kind in listOf("Movie", "Series", "Episode")) {
+            for (at in listOf(0L, 60_000L)) {
+                val title = Title("Title", kind, "id", positionMs = at)
+                val page = DetailPage(title)
+                assertEquals(SectionRow.PLAY, page.row)
+                val actions = detailActions(title.playable, at > 0, true, true, true, null)
+                assertEquals(DetailAction.PLAY, actions.first())
+                assertEquals(if (at > 0) "Resume" else "Play", actions.first().caption(title, at > 0, null))
+                page.row = SectionRow.HEADER
+                page.info = TitleInfo(title)
+                assertEquals(SectionRow.HEADER, page.row)
+            }
+        }
+        assertEquals(SectionRow.HEADER, DetailPage(Title("Missing", "Movie")).row)
+        assertEquals(SectionRow.HEADER, DetailPage(Title("Person", "Person", "id")).row)
+        assertEquals(SectionRow.PLAY, DetailPage(Title("Sample", "Movie"), demo = true).row)
+    }
+
     @Test fun trailerSoundTogglesOnlyBetweenFullVolumeAndMute() {
         val sound = PreviewSound()
         assertEquals(1f, sound.level)

@@ -36,10 +36,12 @@ internal fun WatchHistory(client: Jellyfin, active: Boolean, open: (Title) -> Un
     val list = rememberLazyListState()
     val focus = remember { FocusRequester() }
     val days = remember(played) { historyDays(played.orEmpty()) }
+    var refreshFailed by remember { mutableStateOf(false) }
     suspend fun load(start: Int, limit: Int) {
         loading = true
         error = false
         try {
+            if (start == 0) client.awaitStops()
             val page = client.history(start, limit)
             played = if (start == 0) page.played else played.orEmpty() + page.played
             fetched = start + page.played.size
@@ -47,6 +49,7 @@ internal fun WatchHistory(client: Jellyfin, active: Boolean, open: (Title) -> Un
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
+            refreshFailed = start == 0
             error = true
         }
         loading = false
@@ -86,7 +89,7 @@ internal fun WatchHistory(client: Jellyfin, active: Boolean, open: (Title) -> Un
         when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> if (safeRow > 0) pick(safeRow - 1, 0)
             KeyEvent.KEYCODE_DPAD_DOWN -> if (safeRow < days.lastIndex) pick(safeRow + 1, 0)
-                else if (error && !loading) nextPage++
+                else if (error && !loading) { if (refreshFailed) reload++ else nextPage++ }
             KeyEvent.KEYCODE_DPAD_LEFT -> if (position > 0) pick(safeRow, position - 1)
             KeyEvent.KEYCODE_DPAD_RIGHT -> if (day != null && position < day.entries.lastIndex) pick(safeRow, position + 1)
             else -> return@onPreviewKeyEvent false
@@ -97,7 +100,7 @@ internal fun WatchHistory(client: Jellyfin, active: Boolean, open: (Title) -> Un
         when {
             days.isEmpty() && error -> Text("Couldn’t load your history. Press OK to retry.",
                 Modifier.padding(start = Gutter), color = Color.White)
-            error -> Text("Couldn’t load more history. Press Down on the last row to retry.",
+            error -> Text("Couldn’t load history. Press Down on the last row to retry.",
                 Modifier.padding(start = Gutter), color = Muted)
             played == null -> Text("Loading…", Modifier.padding(start = Gutter), color = Muted)
             days.isEmpty() -> Column(Modifier.padding(start = Gutter), verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -211,6 +211,8 @@ class DiscoveryTest {
         assertEquals(listOf("s/e3", "m", "e1"), today.map { it.key })
         assertEquals("Show s  ·  2 episodes", today[0].card.name)
         assertEquals(Title("Show s", "Series", "s"), today[0].target)
+        assertEquals(today[0].target.id, today[0].card.id)
+        assertEquals("Series", today[0].card.kind)
         assertEquals("e1", today[2].target.id)
         assertEquals("Fri, Dec 4", playedDay(LocalDate.of(2026, 12, 4), LocalDate.of(2026, 12, 20), Locale.US))
     }
@@ -225,5 +227,14 @@ class DiscoveryTest {
             assertEquals("DatePlayed", url.queryParameter("sortBy"))
             assertEquals("48", url.queryParameter("startIndex"))
         }
+    }
+
+    @Test fun browseAdvancesOverHiddenItemsAndStopsOnEmptyResponse() {
+        val page = browsePage(JSONObject("""{"TotalRecordCount":5,"Items":[{"IsMissing":true},{"LocationType":"Virtual"}]}"""))
+        assertTrue(page.items.isEmpty())
+        assertEquals(2, page.nextOffset(0))
+        assertEquals(4, page.nextOffset(2))
+        assertNull(page.nextOffset(3))
+        assertNull(Page(emptyList(), 5).nextOffset(2))
     }
 }

@@ -33,6 +33,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -90,11 +93,19 @@ private fun Lumen(settings: SharedPreferences, launch: String?, consume: () -> U
     }) }
     var error by remember { mutableStateOf("") }
     var attempt by remember { mutableIntStateOf(0) }
+    var covered by remember { mutableStateOf(true) }
     var library by remember { mutableStateOf<Library?>(null) }
     val client = remember(address, token, device) { if (address.isBlank()) null else Jellyfin(address, device, token) }
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val preferences = remember(device) { context.getSharedPreferences("tv-$device", 0) }
     val watch = remember(device, client) { client?.let { WatchNext(context, preferences, it) } }
+
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    LaunchedEffect(client, lifecycle, token) {
+        if (client != null && token != null && lifecycle == Lifecycle.State.RESUMED) {
+            client.playbackDefaults(refresh = true)
+        }
+    }
 
     fun select(profile: Profile?) {
         error = ""
@@ -223,12 +234,13 @@ private fun Lumen(settings: SharedPreferences, launch: String?, consume: () -> U
                 }
             }
             CompositionLocalProvider(LocalProfiles provides ProfileMenu(profile, profiles.saved, ::select),
-                LocalProfileSettings provides preferences, LocalWatchNext provides watch) {
+                LocalProfileSettings provides preferences, LocalWatchNext provides watch,
+                LocalRevealingHome provides covered) {
                 Home(library!!, client, launch, consume) { forget() }
             }
         }
     }
-    StartupVeil(ready = page != Screen.LOAD || error.isNotEmpty())
+    if (covered) StartupVeil(ready = page != Screen.LOAD || error.isNotEmpty()) { covered = false }
 }
 
 @Composable

@@ -42,7 +42,7 @@ BUILD="$(mktemp -d "$OUT/build.XXXXXXXX")"
 trap 'rm -rf "$BUILD"' EXIT
 "$TOOLS/zipalign" -f -p 4 "$UNSIGNED" "$BUILD/aligned.apk"
 fits() {
-    local bytes; bytes="$(stat -f %z "$1")"
+    local bytes; bytes="$(wc -c < "$1" | tr -d '[:space:]')"
     if (( bytes > LIMIT )); then
         echo "$1 is $bytes bytes, over the updater's $LIMIT byte limit" >&2
         exit 1
@@ -57,7 +57,7 @@ fi
     --v4-signing-enabled false --out "$BUILD/$NAME" "$BUILD/aligned.apk"
 "$TOOLS/apksigner" verify --print-certs "$BUILD/$NAME"
 fits "$BUILD/$NAME"
-BYTES="$(stat -f %z "$BUILD/$NAME")"
+BYTES="$(wc -c < "$BUILD/$NAME" | tr -d '[:space:]')"
 mv "$BUILD/$NAME" "$OUT/$NAME"
 rm -f "$OUT/$NAME.idsig"
 echo "$OUT/$NAME"

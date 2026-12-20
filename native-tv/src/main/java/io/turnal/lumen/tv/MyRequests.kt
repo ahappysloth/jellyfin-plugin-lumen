@@ -29,7 +29,7 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-internal enum class AccountPage { CLOSED, MENU, REQUESTS, HISTORY, PROFILES, SHARING, UPDATES, DISCONNECT }
+internal enum class AccountPage { CLOSED, MENU, REQUESTS, HISTORY, TRACKS, PROFILES, SHARING, UPDATES, DISCONNECT }
 
 @Composable
 internal fun Account(page: AccountPage, client: Jellyfin?, visible: Boolean, go: (AccountPage) -> Unit,
@@ -47,6 +47,7 @@ internal fun Account(page: AccountPage, client: Jellyfin?, visible: Boolean, go:
     val watch = LocalWatchNext.current
     fun menu() = go(AccountPage.MENU)
     when (page) {
+        AccountPage.TRACKS -> if (client != null) return TrackDefaultsPage(client, ::menu)
         AccountPage.UPDATES -> return NativeUpdatePage(::menu)
         AccountPage.PROFILES -> if (profiles != null)
             return ProfilePicker(profiles.profiles, profiles.current, ::menu, profiles.select)
@@ -82,11 +83,14 @@ internal fun Account(page: AccountPage, client: Jellyfin?, visible: Boolean, go:
             Heading(profiles?.current?.name ?: "Account")
             Action("My Requests", first = true, icon = R.drawable.ic_film) { go(AccountPage.REQUESTS) }
             Action("Watch History") { go(AccountPage.HISTORY) }
+            Action("Audio and subtitles") { go(AccountPage.TRACKS) }
             Action("Switch profile") { go(AccountPage.PROFILES) }
             Action("TV Home · " + if (watch?.enabled == true) "On" else "Off") { go(AccountPage.SHARING) }
             Action("App updates") { go(AccountPage.UPDATES) }
-            Action("Disconnect") { go(AccountPage.DISCONNECT) }
-            Action("Back", icon = R.drawable.ic_chevron_left, click = ::back)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Action("Back", icon = R.drawable.ic_chevron_left, click = ::back)
+                Action("Disconnect") { go(AccountPage.DISCONNECT) }
+            }
         }
     }
 }

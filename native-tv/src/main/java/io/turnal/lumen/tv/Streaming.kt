@@ -129,18 +129,20 @@ private val reports = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
 
 internal fun Jellyfin.report(stream: Stream, event: Event, position: Long, paused: Boolean, failed: Boolean = false) {
     val body = stream.reportBody(position, paused, failed)
-    if (event == Event.STOP) stopping(stream)
+    val pending = if (event == Event.STOP || paused) stopping(stream) else null
     reports.launch {
         val request = Request.Builder().url("$base/Sessions/Playing${event.path}")
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        var delivered = false
         try {
             http.newCall(request).execute().use {
+                delivered = it.isSuccessful
                 if (!it.isSuccessful) android.util.Log.w("LumenTV", "Progress response ${it.code}")
             }
         } catch (_: IOException) {
             android.util.Log.w("LumenTV", "Could not send playback status")
         } finally {
-            if (event == Event.STOP) stopped(stream)
+            if (pending != null) stopped(stream, pending, delivered)
         }
     }
 }

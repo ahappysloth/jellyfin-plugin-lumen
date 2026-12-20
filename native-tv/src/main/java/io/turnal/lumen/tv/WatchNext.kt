@@ -25,6 +25,9 @@ internal fun resumeKey(intent: Intent): String? {
 
 internal fun canContinue(at: Long, duration: Long) = duration > 0 && at in 1 until duration
 
+internal fun Title.canSeedWatchNext(playing: Title?): Boolean =
+    playing == null || (seriesId ?: id) != (playing.seriesId ?: playing.id)
+
 // Shared across profile instances. A pending cleanup must survive removal of the old profile.
 internal class LauncherGeneration {
     private val value = java.util.concurrent.atomic.AtomicLong()

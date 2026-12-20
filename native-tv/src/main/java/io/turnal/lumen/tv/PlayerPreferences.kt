@@ -66,10 +66,31 @@ internal fun List<Track>.matchPreference(saved: String?): Track? {
         ?: matches.firstOrNull { lang.isNotBlank() && it.sdh == pref.optBoolean("sdh") }
 }
 
-internal fun SharedPreferences.restoreTracks(series: String, metadata: JSONObject): Options {
+internal fun needsTrackMetadata(libraryItem: Boolean, defaults: TrackDefaults?, savedAudio: Boolean, savedSub: Boolean) =
+    libraryItem && ((defaults != null && defaults.subtitles != "off") ||
+        (defaults?.rememberAudio != false && savedAudio) || (defaults == null && savedSub))
+
+// Jellyfin resolves language aliases, file defaults and remembered per-item audio. Only a
+// deliberate per-series choice can override its audio index. A missing index leaves captions off.
+internal fun initialTracks(metadata: JSONObject, defaults: TrackDefaults?, audio: String?, subtitle: String?): Options {
     val source = metadata.objects("MediaSources").firstOrNull() ?: metadata
-    return Options(audio = source.mediaTracks("Audio").matchPreference(getString("audio.$series", null))?.index,
-        sub = source.mediaTracks("Subtitle").matchPreference(getString("sub.$series", null)))
+    // Image subtitles require burn-in. Reserve that transcode for a deliberate selection in the player.
+    val tracks = source.mediaTracks("Subtitle")
+    val captions = tracks.filter { it.text }
+    val sub = when (defaults?.subtitles) {
+        "off" -> null
+        null -> captions.matchPreference(subtitle)
+        else -> {
+            val chosen = tracks.firstOrNull { it.index == source.optInt("DefaultSubtitleStreamIndex", -1) }
+            val preferred = chosen?.takeIf { it.text } ?: captions.firstOrNull {
+                it.language.isNotBlank() && it.language == chosen?.language && it.forced == chosen.forced
+            }
+            if (defaults.subtitles != "default") preferred
+            else if (subtitle == "off") null else captions.matchPreference(subtitle) ?: preferred
+        }
+    }
+    return Options(audio = if (defaults?.rememberAudio == false) null
+        else source.mediaTracks("Audio").matchPreference(audio)?.index, sub = sub)
 }
 
 internal fun SharedPreferences.saveTracks(series: String, stream: Stream, previous: Options, next: Options) {
@@ -77,6 +98,6 @@ internal fun SharedPreferences.saveTracks(series: String, stream: Stream, previo
     if (next.audio != previous.audio) {
         changes.putString("audio.$series", stream.audio.find { it.index == next.audio }?.preference())
     }
-    if (next.sub != previous.sub) changes.putString("sub.$series", next.sub?.preference())
+    if (next.sub != previous.sub) changes.putString("sub.$series", next.sub?.preference() ?: "off")
     changes.apply()
 }
