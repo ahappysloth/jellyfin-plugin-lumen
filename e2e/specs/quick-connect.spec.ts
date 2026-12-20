@@ -200,6 +200,16 @@ test("the approve page says what the server answered: a wrong code, a used one, 
   await approveButton(page).click();
   await expect(approvePage(page).getByRole('alert')).toHaveText('Enter all six digits.');
 
+  await codeField(page).fill('123456');
+  await codeField(page).selectText();
+  await page.keyboard.insertText('654 321');
+  await expect(codeField(page)).toHaveValue('654321');
+  await codeField(page).evaluate((input: HTMLInputElement) => input.setSelectionRange(5, 6));
+  await page.keyboard.insertText(' 765432');
+  await expect(codeField(page)).toHaveValue('765432');
+  await codeField(page).evaluate((input: HTMLInputElement) => input.setSelectionRange(5, 6));
+  await page.keyboard.insertText('123456');
+  await expect(codeField(page)).toHaveValue('123456');
   await codeField(page).fill('999 999');
   await expect(codeField(page)).toHaveValue('999999');
   await approveButton(page).click();
@@ -213,6 +223,9 @@ test("the approve page says what the server answered: a wrong code, a used one, 
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.type(request.Code);
   await expect(codeField(page)).toHaveValue(request.Code);
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type(request.Code);
+  await page.keyboard.press('Home');
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('Backspace');
   await expect(codeField(page)).toHaveValue(request.Code.slice(0, 5));

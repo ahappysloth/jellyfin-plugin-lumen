@@ -112,6 +112,12 @@ Links Lumen shares carry a couple of extra URL parameters that Jellyfin's own pa
 
 ## Playback tips
 
+Under **Settings → Audio and subtitles** (on phones, **Me → Audio and subtitles**), pick an audio language or **File default**. Turn off **Remember audio choices** to prefer the language even when a title has a remembered track. For subtitles, pick a language, **Jellyfin default** or **Off**. You can still change tracks in the player. Saving a subtitle choice turns off Jellyfin’s remembered subtitle selections.
+
+These preferences belong to your Jellyfin profile. Clients that choose their own tracks can override them. Lumen leaves all streams and file flags intact.
+
+Administrators can turn on **Set defaults for new accounts** in Lumen’s settings. The suggested defaults are English audio and subtitles off. Saving affects future accounts. **Apply to existing accounts** separately replaces everyone’s preferences once, after confirmation.
+
 Lumen starts playback in Jellyfin's own player, so codecs and transcoding behave exactly as they do without it. For smooth playback:
 - enable hardware transcoding (Dashboard → Playback → Transcoding)
 - prefer clients that direct-play your files

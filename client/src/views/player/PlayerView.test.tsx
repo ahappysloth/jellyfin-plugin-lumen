@@ -584,6 +584,46 @@ describe('PlayerView', () => {
       return /l6 6M22 9l-6 6$/.test(d) ? -1 : (d.match(/a[\d.]+ [\d.]+ 0 0 1 0/g) ?? []).length;
     };
 
+    it('moves five points per wheel step from the live level, clamped to 0–100, before Jellyfin sees it', async () => {
+      const slider = await open('desktop');
+      const picture = document.querySelector('.lmn-player__surface')!;
+      const stockWheel = vi.fn();
+      document.addEventListener('wheel', stockWheel);
+      try {
+        let volume = 87;
+        pm.getVolume.mockImplementation(() => volume);
+        pm.setVolume.mockImplementation((value: number) => {
+          volume = value;
+        });
+        fireEvent.wheel(picture, { deltaY: -120 });
+        fireEvent.wheel(picture, { deltaY: -1 });
+        fireEvent.wheel(slider, { deltaY: -120 });
+        fireEvent.wheel(picture, { deltaY: 120 });
+        volume = 3;
+        fireEvent.wheel(picture, { deltaY: 1 });
+        expect(pm.setVolume.mock.calls.map(([v]) => v)).toEqual([92, 97, 100, 95, 0]);
+        expect(stockWheel).not.toHaveBeenCalled();
+      } finally {
+        document.removeEventListener('wheel', stockWheel);
+      }
+    });
+
+    it('leaves zoom, horizontal scrolling and scrolling a player menu alone', async () => {
+      await open('desktop');
+      const picture = document.querySelector('.lmn-player__surface')!;
+      for (const init of [{ ctrlKey: true }, { metaKey: true }, { deltaX: 80 }, { deltaY: 0 }])
+        expect(fireEvent.wheel(picture, { deltaY: 15, ...init })).toBe(true);
+      fireEvent.click(screen.getByRole('button', { name: playerStrings.settings }));
+      expect(fireEvent.wheel(screen.getByRole('dialog'), { deltaY: 120 })).toBe(true);
+      expect(pm.setVolume).not.toHaveBeenCalled();
+    });
+
+    it('leaves TV volume handling to Jellyfin', async () => {
+      const slider = await open('tv');
+      expect(fireEvent.wheel(slider, { deltaY: 120 })).toBe(true);
+      expect(pm.setVolume).not.toHaveBeenCalled();
+    });
+
     it('follows a mouse drag smoothly, though the controls redraw with an older reading', async () => {
       const slider = await open('desktop');
       fireEvent.pointerDown(slider, { pointerId: 1, pointerType: 'mouse' });
@@ -627,7 +667,7 @@ describe('PlayerView', () => {
       expect(waves()).toBe(-1);
       fireEvent.pointerCancel(document.body, { pointerId: 1, pointerType: 'touch' });
       expect(volume).toBe(0);
-      volume = 33; // changed elsewhere (jellyfin-web's wheel): shown at the next reading
+      volume = 33; // changed elsewhere (a keyboard shortcut): shown at the next reading
       await act(async () => {
         await vi.advanceTimersByTimeAsync(300);
       });
@@ -1209,11 +1249,10 @@ describe('PlayerView', () => {
     const osd = container.querySelector('.lmn-osd')!;
     expect(osd).toHaveClass('is-idle');
 
-    // jellyfin-web changes the volume (its wheel or keyboard shortcuts); the <video> reports it.
+    // jellyfin-web changes the volume with a keyboard shortcut, and the <video> reports it.
     pm.getVolume.mockReturnValue(40);
     const video = document.createElement('video');
     document.body.appendChild(video);
-    fireEvent.wheel(document);
     fireEvent(video, new Event('volumechange'));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50);
@@ -1222,7 +1261,7 @@ describe('PlayerView', () => {
     const pill = screen.getByRole('status', { name: 'Volume' });
     expect(pill).toHaveTextContent('40%');
     expect(pill).toHaveClass('is-shown');
-    expect(osd).toHaveClass('is-idle'); // the wheel didn't wake the controls
+    expect(osd).toHaveClass('is-idle');
 
     pm.isMuted.mockReturnValue(true);
     fireEvent(video, new Event('volumechange'));

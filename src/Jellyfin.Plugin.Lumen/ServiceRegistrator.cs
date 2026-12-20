@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using Jellyfin.Data.Events.Users;
 using Jellyfin.Plugin.Lumen.Assets;
 using Jellyfin.Plugin.Lumen.Configuration;
 using Jellyfin.Plugin.Lumen.Diagnostics;
@@ -13,6 +14,7 @@ using Jellyfin.Plugin.Lumen.Storage;
 using Jellyfin.Plugin.Lumen.Trakt;
 using Jellyfin.Plugin.Lumen.Updates;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -40,6 +42,8 @@ public sealed class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<LumenConfigReader>();
         serviceCollection.AddSingleton<ILumenConfigReader>(services => services.GetRequiredService<LumenConfigReader>());
         serviceCollection.AddSingleton<ILumenConfigStore, LumenConfigStore>();
+        serviceCollection.AddTransient<TrackDefaults>();
+        serviceCollection.AddTransient<IEventConsumer<UserCreatedEventArgs>, TrackDefaults>();
         serviceCollection.AddSingleton<DiagnosticsStore>();
         serviceCollection.AddSingleton<UpdateChecker>();
         serviceCollection.AddSingleton<IStorageScanner, StorageScanner>();

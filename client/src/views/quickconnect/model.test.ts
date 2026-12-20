@@ -47,6 +47,10 @@ describe('typing and pasting into the field', () => {
   it('starts a new code with what is typed or pasted onto a full one, the caret at the end or not', () => {
     expect(nextCode('123456', '1234567', 7)).toBe('7');
     expect(nextCode('123456', '1237456', 4)).toBe('7');
+    expect(nextCode('123456', '654 321', 7)).toBe('654321');
+    expect(nextCode('123456', '12345 765432', 12)).toBe('765432');
+    expect(nextCode('123456', '12345765432', 11, '765432')).toBe('765432');
+    expect(nextCode('123456', '12765 43256', 9, '765 432')).toBe('765432');
     expect(nextCode('123456', '123456654 321', 13)).toBe('654321');
     expect(nextCode('123456', '654 321123456', 7)).toBe('654321');
   });
@@ -120,6 +124,20 @@ describe('the QR code address', () => {
 
   it("is nothing where the page isn't served over http(s), so no QR code shows", () => {
     expect(qrBase(null, location('file:///android_asset/www/index.html'))).toBeNull();
+  });
+
+  it('keeps the override local to the server that supplied it', () => {
+    const here = location('http://tv.local:8096/web/#/login');
+    const meta = document.createElement('meta');
+    meta.name = 'lumen-quick-connect-address';
+    meta.content = 'https://phone.example.com/jf';
+    document.head.appendChild(meta);
+    expect(qrBase(publicAddressSetting(document), here)).toBe('https://phone.example.com/jf/web/');
+    meta.remove();
+    expect(qrBase(publicAddressSetting(document), here)).toBe('http://tv.local:8096/web/');
+    expect(qrBase(publicAddressSetting(document), location('https://other.example.org/media/web/'))).toBe(
+      'https://other.example.org/media/web/',
+    );
   });
 
   it('points at the approve page with the code', () => {

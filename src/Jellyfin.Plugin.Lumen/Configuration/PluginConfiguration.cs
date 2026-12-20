@@ -68,6 +68,14 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public string? QuickConnectAddress { get; set; }
 
+    public bool SeedTrackDefaults { get; set; }
+
+    public string DefaultAudio { get; set; } = "eng";
+
+    public string DefaultSubtitles { get; set; } = "off";
+
+    public bool RememberAudio { get; set; } = true;
+
     public HeroSource HeroSource { get; set; } = HeroSource.RecentlyAdded;
 
     public Guid? HeroCollectionId { get; set; }

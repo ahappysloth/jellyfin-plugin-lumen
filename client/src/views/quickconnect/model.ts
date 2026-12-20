@@ -23,12 +23,12 @@ export function normalizeCode(raw: string): string {
  * typed or pasted starts a new one: after "That code isn't valid", the next code goes in without deleting the old one
  * first (the field's text sits invisible under the cells, so a caret or selection in it can't be seen).
  */
-export function nextCode(old: string, raw: string, caret: number): string {
-  const added = raw.length - old.length;
-  return (
-    (old.length === CODE_LENGTH && added > 0 && normalizeCode(raw.slice(caret - added, caret))) ||
-    normalizeCode(raw)
-  );
+export function nextCode(old: string, raw: string, caret: number, inserted?: string | null): string {
+  // InputEvent.data preserves the full paste even when it replaced part of the old code.
+  if (old.length === CODE_LENGTH && raw.replace(/\D+/g, '').length > CODE_LENGTH) {
+    return normalizeCode(inserted || raw.slice(caret - raw.length + CODE_LENGTH, caret));
+  }
+  return normalizeCode(raw);
 }
 
 export function isCompleteCode(code: string): boolean {

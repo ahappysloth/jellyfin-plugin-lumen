@@ -2,6 +2,17 @@
 
 All notable changes to Lumen are documented here. Versions follow SemVer; Jellyfin sees them as `MAJOR.MINOR.PATCH.0`.
 
+## [0.6.11] - 2026-12-20
+
+### Added
+- Choose audio and subtitle defaults per profile, including subtitles Off. Administrators can set starting preferences for new accounts and apply them once to existing accounts.
+
+### Changed
+- Each scroll wheel step changes desktop player volume by five percentage points. The slider still adjusts by one point.
+
+### Fixed
+- Quick Connect accepts a pasted Jellyfin web home address and keeps keyboard input aligned with the code cells.
+
 ## [0.6.10] - 2026-12-20
 
 ### Changed

@@ -1,4 +1,5 @@
 import type { JellyfinApiClient } from '../compat/jellyfin';
+import { languages, type Languages } from '../components/TrackDefaults';
 import type { HealthReport } from './health/healthModel';
 import { restartServer, serverState, type ServerState } from './restart';
 
@@ -29,6 +30,10 @@ export interface SectionDef {
 }
 
 export interface LumenConfig {
+  SeedTrackDefaults?: boolean;
+  DefaultAudio?: string | null;
+  DefaultSubtitles?: string | null;
+  RememberAudio?: boolean;
   SchemaVersion: number;
   ConfigVersion: number;
   Enabled: boolean;
@@ -212,6 +217,8 @@ export interface PushAdminStatus {
 export type SaveResult = { ok: true } | { ok: false; errors: string[] };
 
 export interface AdminApi {
+  languages(): Promise<Languages>;
+  applyTracks(version: number): Promise<{ Updated: number }>;
   getConfig(): Promise<LumenConfig>;
   saveConfig(config: LumenConfig): Promise<SaveResult>;
   reset(): Promise<void>;
@@ -248,7 +255,7 @@ export interface AdminApi {
   serverState(): Promise<ServerState>;
 }
 
-const isResponse = (value: unknown): value is Response =>
+export const isResponse = (value: unknown): value is Response =>
   typeof value === 'object' && value !== null && 'status' in value && 'json' in value;
 
 export function createAdminApi(client: JellyfinApiClient): AdminApi {
@@ -266,6 +273,13 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
   };
 
   return {
+    languages: () => languages(client),
+    applyTracks: async (version) =>
+      (await client.ajax({
+        type: 'POST',
+        url: client.getUrl('Lumen/Tracks/Apply', { version }),
+        dataType: 'json',
+      })) as { Updated: number },
     getConfig: () => getJson('Lumen/Admin/Config'),
     async saveConfig(config) {
       try {

@@ -79,13 +79,13 @@ export function CodeInput({
         aria-invalid={invalid ? 'true' : undefined}
         onInput={(e) => {
           const input = e.currentTarget;
-          const next = nextCode(value, input.value, input.selectionEnd || 0);
+          const next = nextCode(value, input.value, input.selectionEnd || 0, (e as InputEvent).data);
           // Put back what was kept, so a stray letter never shows, even for a moment.
           if (input.value !== next) input.value = next;
           onChange(next);
         }}
         onClick={toEnd}
-        onKeyDown={(e) => /^Arrow(Left|Right)$/.test(e.key) && e.preventDefault()}
+        onKeyDown={(e) => /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key) && e.preventDefault()}
       />
       <div aria-hidden="true">{cells}</div>
     </div>

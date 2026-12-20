@@ -67,7 +67,7 @@
   background: var(--lmn-surface);
   list-style: none;
 }
-.lmn-profile__list li + li {
+.lmn-profile__list > li + li {
   border-top: 1px solid var(--lmn-line);
 }
 .lmn-profile__link {
@@ -126,9 +126,38 @@
   outline-offset: 3px;
 }
 
+.lmn-profile__tracks {
+  padding: 18px;
+  overflow: visible;
+}
+.lmn-profile__pickers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.lmn-profile__pickers .lmn-dropdown {
+  min-width: 0;
+}
+.lmn-profile__tracks input {
+  accent-color: var(--lmn-accent);
+}
+.lmn-profile__tracks .lmn-profile__actions {
+  align-items: center;
+  margin-top: 16px;
+}
+.lmn-profile__tracks button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 /* Small screens (official mobile apps). */
 @media (max-width: 720px) {
   /* Beats the icon-only secondary button rule (buttons.css) on specificity. */
+  .lmn-profile__pickers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lmn-profile__tracks .lmn-button,
   .lmn-button.lmn-profile__signout {
     justify-content: center;
     width: 100%;
