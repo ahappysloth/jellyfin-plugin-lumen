@@ -110,7 +110,7 @@ describe('qrCode', () => {
   it('decodes the addresses it will really carry, LAN, Tailscale and public, and UTF-8', () => {
     for (const text of [
       'http://192.168.1.20:8096/web/#/quickconnect?code=987654',
-      'https://jellyfin.apyx.cc/web/#/quickconnect?code=123456',
+      'https://jellyfin.example.com/web/#/quickconnect?code=123456',
       'http://media.tail1234.ts.net:8096/jellyfin/web/index.html#/quickconnect?code=555555',
       'https://bücher.example/web/#/quickconnect?code=100000',
     ])

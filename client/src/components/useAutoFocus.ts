@@ -53,13 +53,12 @@ export function useAutoFocus(
     if (layout !== 'tv') return preferred?.focus({ preventScroll: true });
     // The user is in a menu or dialog (the account menu, opened from the nav while home was loading): taking focus
     // would close it under them.
-    if (
-      document.activeElement?.closest(POPUP) ||
-      document.activeElement?.matches('[data-tv-browsing] .lmn-nav__item')
-    )
-      return;
+    if (document.activeElement?.closest(POPUP)) return;
     const primary = root.querySelector<HTMLElement>(PRIMARY);
-    const target = preferred ?? primary ?? root.querySelector<HTMLElement>('button, .lmn-card');
+    const target =
+      preferred ??
+      primary ??
+      root.querySelector<HTMLElement>('button:not([hidden]):not(:disabled):not([tabindex="-1"]), .lmn-card');
     // The hero's Play button is near the bottom of the viewport. Centering it crops the trailer.
     if (target?.closest('.lmn-hero, .lmn-details__topbar')) target.focus({ preventScroll: true });
     else target?.focus();

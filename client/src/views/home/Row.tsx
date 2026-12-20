@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { BadgeKey, BaseItem, CatalogItem, HomeRow } from '../../api/types';
-import type { JellyfinApiClient } from '../../compat/jellyfin';
+import { getLayout, type JellyfinApiClient } from '../../compat/jellyfin';
 import { Card, useMenuHandlers } from '../../components/Card';
 import { Icon } from '../../components/icons';
 import { useDragScroll } from '../../components/useDragScroll';
@@ -49,7 +49,8 @@ export function Row(props: Props) {
   useDragScroll(scroller);
   useEffect(() => {
     const el = scroller.current;
-    if (!el) return;
+    // The TV hides mouse arrows. Don't measure or re-render a strip as it scrolls.
+    if (!el || getLayout() === 'tv') return;
     // Only re-render when an edge flag actually flips, not on every scroll event.
     const update = (): void => {
       const start = el.scrollLeft <= 2;

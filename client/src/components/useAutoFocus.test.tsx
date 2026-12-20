@@ -39,6 +39,26 @@ describe('useAutoFocus', () => {
     expect(document.activeElement).toBe(getByText('primary'));
   });
 
+  it('skips row arrows and starts on the first genre without a hero', () => {
+    function Genres() {
+      const ref = useRef<HTMLDivElement>(null);
+      useAutoFocus(ref, true, 'tv');
+      return (
+        <div ref={ref}>
+          <button hidden tabIndex={-1}>
+            Scroll left
+          </button>
+          <button class="lmn-genre">Drama</button>
+          <a class="lmn-card" href="#/details">
+            Movie
+          </a>
+        </div>
+      );
+    }
+    const { getByText } = render(<Genres />);
+    expect(getByText('Drama')).toHaveFocus();
+  });
+
   it('restores focus to the previously selected item', () => {
     const { getByText } = render(<Harness layout="tv" preferred="abc123" />);
     expect(document.activeElement).toBe(getByText('card'));

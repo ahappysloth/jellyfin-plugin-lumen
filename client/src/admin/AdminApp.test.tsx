@@ -1173,6 +1173,8 @@ describe('AdminApp tabs', () => {
       // fireEvent says whether the event went on unhandled (not cancelled).
       expect(fireEvent.keyDown(tab('Settings'), { key: 'ArrowRight' })).toBe(false);
       expect(tab('Storage')).toHaveFocus();
+      expect(fireEvent.keyDown(tab('Storage'), { key: 'ArrowDown' })).toBe(false);
+      expect(tab('Storage')).toHaveFocus();
       expect(fireEvent.keyDown(tab('Storage'), { key: 'ArrowRight' })).toBe(false);
       expect(tab('Health')).toHaveFocus();
       // Past the end it's jellyfin-web's: the event is left alone.
