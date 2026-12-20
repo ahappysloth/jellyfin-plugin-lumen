@@ -38,7 +38,7 @@ On the setup screen, move right from **Quick Connect** to **Explore demo** and p
 
 **Account → Switch profile** lets you add another Jellyfin sign-in with Quick Connect or switch to an existing one. Anyone with the remote can select any saved profile. Disconnect removes only the current sign-in from this app. The last active profile opens automatically.
 
-**Account → TV Home** is off by default. Turning it on makes this profile’s resumable titles, progress and artwork available to the TV launcher. Opening a card in Play Next resumes the title using the active profile. Turning sharing off, switching profiles or disconnecting removes Lumen’s cards. The launcher controls visibility. [Google TV may require certification](https://developer.android.com/training/tv/discovery/watch-next-add-programs?authuser=14) before showing cards in Continue Watching.
+**Account → TV Home** is off by default. Turning it on makes this profile’s resumable titles, progress and artwork available to the TV launcher. Opening a card in Play Next resumes the title using the active profile. Turning sharing off, switching profiles or disconnecting removes Lumen’s cards. The launcher controls visibility. [Google TV may require certification](https://developer.android.com/training/tv/discovery/watch-next-add-programs) before showing cards in Continue Watching.
 
 ## Build and test
 

@@ -43,12 +43,21 @@ private enum class HeroAction(val label: String, val icon: Int) {
 
 
 @Composable
-internal fun Home(data: Library, client: Jellyfin?, launch: String? = null, consume: () -> Unit = {}, exit: () -> Unit) {
+internal fun Home(initial: Library, client: Jellyfin?, launch: String? = null, consume: () -> Unit = {}, exit: () -> Unit) {
     val poster = remember { PosterSelection() }
     val watch = LocalWatchNext.current
     val pages = remember { mutableStateListOf<DetailPage>() }
     fun open(title: Title) { pages.add(DetailPage(title)) }
     var playing by remember { mutableStateOf<PlayTarget?>(null) }
+    var data by remember(initial) { mutableStateOf(initial) }
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(refresh, playing) {
+        if (refresh == 0 || playing != null || client == null) return@LaunchedEffect
+        client.awaitStops()
+        // Preserve the hero and current tab while refreshing the membership of Continue Watching.
+        val updated = optionalSection { parseHome(client.request("Lumen/Home")) } ?: return@LaunchedEffect
+        data = data.copy(shelves = updated.shelves)
+    }
     var launcherStart by remember { mutableIntStateOf(0) }
     var account by remember { mutableStateOf(AccountPage.CLOSED) }
     val artwork = rememberArtwork(client)
@@ -93,7 +102,14 @@ internal fun Home(data: Library, client: Jellyfin?, launch: String? = null, cons
                 }
             }
         }
-        playing?.let { title -> key(launcherStart) { Playback(title, client) { playing = null } } }
+        playing?.let { target ->
+            key(launcherStart) {
+                Playback(target, client) {
+                    playing = null
+                    if (target.title.kind != "Trailer") refresh++
+                }
+            }
+        }
         poster.menu?.let { item ->
             PosterMenu(item, client, close = { poster.menu = null },
                 play = { poster.menu = null; playing = PlayTarget(item) },
@@ -106,12 +122,18 @@ internal fun Home(data: Library, client: Jellyfin?, launch: String? = null, cons
 private fun Browser(data: Library, client: Jellyfin?, active: Boolean,
                     open: (Title) -> Unit, play: (Title) -> Unit, account: () -> Unit) {
     val focus = remember { FocusRequester() }
+    val last = data.shelves.lastIndex
     var row by remember { mutableIntStateOf(HERO) }
     var resume by remember { mutableIntStateOf(HERO) }
+    SideEffect {
+        if (row > last) row = last
+        if (resume > last) resume = last
+    }
     var feature by remember { mutableIntStateOf(0) }
     var action by remember { mutableIntStateOf(0) }
     val sound = LocalPreviewSound.current
     val positions = remember { mutableStateMapOf<Int, Int>() }
+    fun column(index: Int) = (positions[index] ?: 0).coerceAtMost(data.shelves[index].titles.lastIndex)
     var libraries by remember { mutableStateOf(if (client == null) sampleCollections else emptyList()) }
     LaunchedEffect(client, row == MENU) {
         if (client != null && libraries.isEmpty()) libraries = try {
@@ -156,7 +178,7 @@ private fun Browser(data: Library, client: Jellyfin?, active: Boolean,
                 HeroAction.SOUND -> sound.toggle()
                 HeroAction.NEXT -> { feature = (feature + 1) % data.featured.size; action = 0 }
             }
-            else -> open(data.shelves[row].titles[positions[row] ?: 0])
+            else -> open(data.shelves[row].titles[column(row)])
         }
     }
     fun move(dx: Int) {
@@ -164,7 +186,7 @@ private fun Browser(data: Library, client: Jellyfin?, active: Boolean,
             MENU -> highlighted = shortcuts[(shortcuts.indexOf(highlighted) + dx).coerceIn(shortcuts.indices)]
             HERO -> action = (action + dx).coerceIn(heroButtons.indices)
             else -> {
-                val next = (positions[row] ?: 0) + dx
+                val next = column(row) + dx
                 if (next < 0) toMenu()
                 else positions[row] = next.coerceAtMost(data.shelves[row].titles.lastIndex)
             }
@@ -199,7 +221,7 @@ private fun Browser(data: Library, client: Jellyfin?, active: Boolean,
         if (!home) key(tab) { Browse(tab, client, active, row == MENU, ::toMenu, open) }
         if (!active) return@BoxWithConstraints
         val heroHeight = (maxHeight * .84f).coerceAtLeast(350.dp)
-        val destination = if (row == MENU) resume else row
+        val destination = (if (row == MENU) resume else row).coerceAtMost(last)
         // Even the compact shelves occupy at least 190 dp including the labels and gutter.
         val visible = kotlin.math.ceil((maxHeight - HeaderHeight) / 190.dp).toInt().coerceAtLeast(2)
         if (home) HomeRows(destination, data.shelves.lastIndex, visible) { i ->
@@ -247,7 +269,7 @@ private fun Browser(data: Library, client: Jellyfin?, active: Boolean,
                 }
             } else {
                 val shelf = data.shelves[i]
-                Strip(shelf, client, positions[i] ?: 0, row == i) { j ->
+                Strip(shelf, client, column(i), row == i) { j ->
                     row = i
                     positions[i] = j
                     open(shelf.titles[j])

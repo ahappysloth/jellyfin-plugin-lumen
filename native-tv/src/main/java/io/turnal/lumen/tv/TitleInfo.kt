@@ -65,6 +65,7 @@ internal suspend fun <T> optionalSection(load: suspend () -> T): T? = try {
 
 internal suspend fun Jellyfin.info(title: Title): TitleInfo {
     val path = title.id?.let { "Items/$it" } ?: title.catalogPath ?: return TitleInfo(title)
+    awaitStops()
     val response = request(path)
     val info = response.titleInfo(title)
     if (response.optJSONObject("UserData") != null) reconcile(info.title)

@@ -2,6 +2,7 @@ package io.turnal.lumen.tv
 
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -23,16 +24,21 @@ internal class Jellyfin(
     token: String? = null,
 ) {
     private val positions = androidx.compose.runtime.mutableStateMapOf<String, Long>()
-    private val pendingStops = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val pendingStops = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
     fun resumePosition(title: Title) = title.id?.let { positions[it] } ?: title.positionMs
     fun savePosition(id: String, ms: Long) { positions[id] = ms }
-    fun stopping(stream: Stream) { pendingStops[stream.itemId] = stream.session }
-    fun stopped(stream: Stream) { pendingStops.remove(stream.itemId, stream.session) }
+    fun stopping(stream: Stream) { pendingStops[stream.session] = kotlinx.coroutines.CompletableDeferred() }
+    fun stopped(stream: Stream) { pendingStops.remove(stream.session)?.complete(Unit) }
+
+    // A completed episode changes Next Up as well as its own position. Wait for all queued stops.
+    suspend fun awaitStops() {
+        for (stop in pendingStops.values) stop.await()
+    }
 
     // A details request racing the final report can still contain the previous position.
     fun reconcile(title: Title) {
         val id = title.id ?: return
-        if (id in positions && !pendingStops.containsKey(id)) positions[id] = title.positionMs
+        if (id in positions && pendingStops.isEmpty()) positions[id] = title.positionMs
     }
 
     private val auth = "MediaBrowser Client=\"Lumen Native\", Device=\"Android TV\", DeviceId=\"$device\", Version=\"${BuildConfig.VERSION_NAME}\"" +
@@ -89,8 +95,12 @@ internal class Jellyfin(
         repeat(60) {
             delay(3000)
             if (request(poll).optBoolean("Authenticated")) {
-                return request("Users/AuthenticateWithQuickConnect", JSONObject().put("Secret", secret))
-                    .getString("AccessToken").also { require(it.isNotBlank()) }
+                // Once exchange begins, deliver the result to the caller even if Back cancels sign-in.
+                // The caller needs ownership of the session to log out before leaving.
+                return withContext(NonCancellable) {
+                    request("Users/AuthenticateWithQuickConnect", JSONObject().put("Secret", secret))
+                        .getString("AccessToken").also { require(it.isNotBlank()) }
+                }
             }
         }
         throw ServerError(408)
@@ -132,6 +142,7 @@ internal class Jellyfin(
     suspend fun episodesOf(id: String, seasonId: String) =
         episodes(request("Shows/$id/Episodes?isMissing=false&seasonId=$seasonId&fields=Overview&enableUserData=true"))
     suspend fun seriesTarget(id: String): Title? = coroutineScope {
+        awaitStops()
         suspend fun candidate(path: String) = try {
             titles(request(path)).firstOrNull()
         } catch (_: IOException) { null }

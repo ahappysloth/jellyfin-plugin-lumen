@@ -181,7 +181,11 @@ private fun PlayOne(request: PlayTarget, client: Jellyfin?, prefs: PlayerPrefere
                 selected = options
                 queue.markers = optionalSection { client.request("MediaSegments/${source.sourceId}").segments() }.orEmpty()
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { failure = true }
+            catch (_: Exception) {
+                if (options.convertAudio && !options.convertVideo)
+                    selected = options.copy(fallback = true, convertAudio = false)
+                else failure = true
+            }
         }
         when {
             failure -> Welcome {
@@ -200,7 +204,7 @@ private fun PlayOne(request: PlayTarget, client: Jellyfin?, prefs: PlayerPrefere
                     position = at
                     paused = stopped
                     // A prepared URL may expire or refer to a file that changed. Retry fresh once.
-                    if (ready != null && !firstFrame.value && (choice == null || choice.fallback)) {
+                    if (ready != null && !firstFrame.value && choice == null) {
                         selected = options
                         attempt++
                     } else if (choice == null) failure = true else selected = choice
@@ -253,11 +257,18 @@ private fun Video(surface: PlaybackSurface, title: Title, client: Jellyfin?, str
                 }
             }
             override fun onPlayerError(error: PlaybackException) = retry(error.errorCodeName)
-            private fun retry(reason: String) {
+            private fun retry(reason: String, videoSelected: Boolean = false) {
                 if (failed) return
                 failed = true
                 Log.w("LumenTV", "Player error $reason")
-                val retry = if (stream?.transcode == false) options.copy(fallback = true) else null
+                val retry = when {
+                    // Our TS profile only accepts H.264. Other video needs the bounded compatibility transcode.
+                    stream?.transcode == false && videoSelected ->
+                        options.audioFallback(player.videoFormat?.sampleMimeType)
+                    stream?.transcode == false || options.convertAudio && !options.convertVideo ->
+                        options.copy(fallback = true, convertAudio = false)
+                    else -> null
+                }
                 change(retry, if (started) player.currentPosition else start, !player.playWhenReady)
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = report(Event.UPDATE)
@@ -282,8 +293,9 @@ private fun Video(surface: PlaybackSurface, title: Title, client: Jellyfin?, str
                     val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
                         .flatMap { group -> (0 until group.length).map { group.isTrackSelected(it) } }
                     val expected = stream.audio.indexOfFirst { it.index == stream.audioIndex }
-                    if (missingRenderer(tracks.isTypeSelected(C.TRACK_TYPE_VIDEO), stream.audio.isNotEmpty(),
-                            audio, if (stream.transcode) -1 else expected)) retry("Missing playback track")
+                    val video = tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+                    if (missingRenderer(video, stream.audio.isNotEmpty(), audio, if (stream.transcode) -1 else expected))
+                        retry("Missing playback track", video)
                 }
                 if (state == Player.STATE_ENDED) {
                     ended = true
@@ -305,7 +317,7 @@ private fun Video(surface: PlaybackSurface, title: Title, client: Jellyfin?, str
         player.setMediaItem(media.build(), start)
         player.addListener(events)
         player.prepare()
-        player.playWhenReady = !paused
+        player.playWhenReady = !paused && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         onDispose {
             report(Event.STOP)
             lifecycle.removeObserver(listener)
@@ -318,7 +330,9 @@ private fun Video(surface: PlaybackSurface, title: Title, client: Jellyfin?, str
     LaunchedEffect(started) {
         while (started && stream != null) {
             delay(10_000)
-            if (player.isPlaying || stream.transcode) report(Event.UPDATE)
+            // A pause in the foreground keeps HLS alive. Leaving the app should let the job expire.
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && (player.isPlaying || stream.transcode))
+                report(Event.UPDATE)
         }
     }
     if (started) EpisodeOverlay(player, queue, prefs, surface.overlay, advance) {
