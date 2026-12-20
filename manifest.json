@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/ahappysloth/jellyfin-plugin-lumen/main/assets/lumen-plugin.png",
     "versions": [
       {
+        "version": "0.6.11.0",
+        "changelog": "\n### Added\n- Choose audio and subtitle defaults per profile, including subtitles Off. Administrators can set starting preferences for new accounts and apply them once to existing accounts.\n\n### Changed\n- Each scroll wheel step changes desktop player volume by five percentage points. The slider still adjusts by one point.\n\n### Fixed\n- Quick Connect accepts a pasted Jellyfin web home address and keeps keyboard input aligned with the code cells.",
+        "targetAbi": "12.1.0.0",
+        "sourceUrl": "https://github.com/ahappysloth/jellyfin-plugin-lumen/releases/download/v0.6.11/lumen_0.6.11.0.zip",
+        "checksum": "f9e43b9d2a598d4b2cc5100bb4d1b69b",
+        "timestamp": "2026-12-20T23:03:57Z"
+      },
+      {
         "version": "0.6.10.0",
         "changelog": "\n### Changed\n- On TV, move between tabs with Left and Right and press OK to open one. Focused tabs use a white pill.\n- Home scrolls rows and Top 10 posters together with their ranks. Up returns to the trailer.\n- Down from Search reaches the search field. Returning from a title restores saved search results.\n\n### Fixed\n- TV navigation reaches the first genre without a hero, the Storage controls and Request on short screens.",
         "targetAbi": "12.1.0.0",
