@@ -86,6 +86,17 @@ export function AdminApp({
   // in here past either end; jellyfin-web's own navigation has those keys (and keeps focus in the strip, a
   // focuscontainer-x, as it would anywhere).
   const onTabKey = (e: KeyboardEvent): void => {
+    if (e.key === 'ArrowDown' && tab === 'storage' && getLayout() === 'tv') {
+      // The dashboard drawer can be closer than Refresh, which sits at the far right.
+      const refresh = document
+        .getElementById(ids + '-panel-storage')
+        ?.querySelector<HTMLButtonElement>('.lmna-storage__head button:enabled');
+      // Keep focus on Storage while its first report is still loading.
+      e.preventDefault();
+      e.stopPropagation();
+      refresh?.focus();
+      return;
+    }
     const at = ADMIN_TABS.indexOf(tab);
     const count = ADMIN_TABS.length;
     let next =
@@ -358,6 +369,17 @@ export function AdminApp({
         aria-labelledby={`${ids}-tab-storage`}
         class="lmna-tabpanel"
         hidden={tab !== 'storage'}
+        onKeyDown={(e) => {
+          if (
+            e.key !== 'ArrowUp' ||
+            getLayout() !== 'tv' ||
+            !(e.target as HTMLElement).closest('.lmna-storage__head')
+          )
+            return;
+          e.preventDefault();
+          e.stopPropagation();
+          tabRefs.current.storage?.focus();
+        }}
       >
         {storageOpened && <StorageSettings api={api} />}
       </div>

@@ -36,6 +36,53 @@ describe('SearchView', () => {
     });
   };
 
+  it('leaves the remote in an Account menu opened before Search finished loading', async () => {
+    render(
+      <div class="lmn-nav__pill">
+        <button class="lmn-nav__item" aria-current="page">
+          Search
+        </button>
+        <div role="menu">
+          <button role="menuitem">Account</button>
+        </div>
+      </div>,
+    );
+    const account = screen.getByRole('menuitem');
+    account.focus();
+    const client = createFakeClient(routes({ Items: items, Persons: { Items: [] } }));
+    render(<SearchView initialQuery="" ctx={makeContext(client, { layout: 'tv' })} />);
+    await flush();
+    expect(account).toHaveFocus();
+  });
+
+  it('restores TV focus before retrying a failed search', async () => {
+    const client = createFakeClient(() => Promise.reject(new Error('offline')));
+    render(<SearchView initialQuery="alp" ctx={makeContext(client, { layout: 'tv' })} />);
+    await flush();
+    const retry = screen.getByRole('button', { name: 'Try again' });
+    retry.focus();
+    client.respond = routes({ Items: items, Persons: { Items: [] } });
+    fireEvent.click(retry);
+    await flush();
+    expect(screen.getByRole('searchbox')).toHaveFocus();
+    expect(screen.getByRole('link', { name: 'Lumen Alpha' })).toBeInTheDocument();
+  });
+
+  it('keeps TV focus on the field through a fast submit and only moves to current results', async () => {
+    const client = createFakeClient(routes({ Items: items, Persons: { Items: [] } }));
+    render(<SearchView initialQuery="" ctx={makeContext(client, { layout: 'tv' })} />);
+    await flush();
+    const field = screen.getByRole('searchbox');
+    field.focus();
+    fireEvent.input(field, { target: { value: 'alp' } });
+    fireEvent.submit(screen.getByRole('search'));
+    expect(field).toHaveFocus();
+    await flush();
+    expect(field).toHaveFocus();
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    expect(screen.getByRole('link', { name: 'Lumen Alpha' })).toHaveFocus();
+  });
+
   it('explores before typing, then shows grouped results and keeps the query in the URL', async () => {
     const client = createFakeClient(
       routes({ Items: items, Persons: { Items: [{ Id: 'p1', Name: 'Ada Actor', Type: 'Person' }] } }),

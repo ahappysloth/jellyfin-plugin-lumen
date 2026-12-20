@@ -4,7 +4,7 @@ import { Card } from '../../components/Card';
 import { Icon } from '../../components/icons';
 import { type CardVariant, type ImageRef, imageUrl } from '../../components/images';
 import { LoadError } from '../../components/LoadError';
-import { useAutoFocus } from '../../components/useAutoFocus';
+import { OPEN_POPUP } from '../../components/useAutoFocus';
 import { boxAt, useImageWidth } from '../../components/useImageWidth';
 import { strings } from '../../strings';
 import { liftVeil } from '../../veil/veil';
@@ -110,7 +110,12 @@ export function SearchView({ initialQuery, ctx }: { initialQuery: string; ctx: V
 
   useEffect(() => {
     liftVeil();
-    if (ctx.layout !== 'tv') field.current?.focus({ preventScroll: true });
+    // Stay on Search until Down. Loading Explore must not skip the field or interrupt typing.
+    if (ctx.layout !== 'tv') return field.current?.focus({ preventScroll: true });
+    if (document.activeElement?.closest(OPEN_POPUP + ', .lmn-nav, .lmn-search, .lmn-toast-host')) return;
+    document
+      .querySelector<HTMLElement>('.lmn-nav__pill .lmn-nav__item[aria-current]')
+      ?.focus({ preventScroll: true });
   }, []);
 
   // Keep the query in the URL (without a navigation), so Back from a result returns to the same search.
@@ -152,8 +157,18 @@ export function SearchView({ initialQuery, ctx }: { initialQuery: string; ctx: V
     ? shown.sections.reduce((n, s) => n + s.items.length, 0) + shown.people.length + shown.catalog.length
     : 0;
   const empty = shown && !failed && count === 0;
-  // TV: focus the first result (or Explore card) rather than the field, which would open the on-screen keyboard.
-  useAutoFocus(resultsRef, !!(shown ?? explore), ctx.layout);
+  const focusResult = (): void => {
+    // A quick submit while debouncing must not focus an Explore card that's about to disappear.
+    if (input.trim() !== query || pending) return;
+    resultsRef.current?.querySelector<HTMLElement>('.lmn-card, .lmn-person, .lmn-button')?.focus();
+  };
+  // Back from a title restores results directly, without routing the remote through the keyboard.
+  const restoreQuery = useRef(ctx.layout === 'tv' && searching);
+  useEffect(() => {
+    if (!restoreQuery.current || !shown) return;
+    restoreQuery.current = false;
+    if (document.activeElement?.matches('.lmn-nav__pill .lmn-nav__item[aria-current]')) focusResult();
+  }, [shown]);
   const status = !searching
     ? ''
     : pending
@@ -169,7 +184,8 @@ export function SearchView({ initialQuery, ctx }: { initialQuery: string; ctx: V
         role="search"
         onSubmit={(e) => {
           e.preventDefault();
-          field.current?.blur(); // closes the phone keyboard
+          if (ctx.layout === 'tv') focusResult();
+          else field.current?.blur(); // closes the phone keyboard
         }}
       >
         <Icon name="search" size={24} class="lmn-search__icon" />
@@ -183,6 +199,15 @@ export function SearchView({ initialQuery, ctx }: { initialQuery: string; ctx: V
           placeholder={secondaryStrings.searchPlaceholder}
           aria-label={strings.search}
           value={input}
+          onFocus={() => {
+            restoreQuery.current = false;
+          }}
+          onKeyDown={(e) => {
+            if (ctx.layout !== 'tv' || e.key !== 'ArrowDown') return;
+            e.preventDefault();
+            e.stopPropagation();
+            focusResult();
+          }}
           onInput={(e) => setInput(e.currentTarget.value)}
         />
         {input && (
@@ -218,6 +243,7 @@ export function SearchView({ initialQuery, ctx }: { initialQuery: string; ctx: V
           <LoadError
             message={secondaryStrings.searchFailed}
             onRetry={() => {
+              if (ctx.layout === 'tv') field.current?.focus();
               setResults(null);
               setAttempt((n) => n + 1);
             }}

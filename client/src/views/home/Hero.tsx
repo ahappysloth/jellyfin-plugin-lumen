@@ -5,6 +5,7 @@ import { getLayout, type JellyfinApiClient } from '../../compat/jellyfin';
 import { cardMeta } from '../../components/Card';
 import { Icon } from '../../components/icons';
 import { backdropUrl, imageUrl, resolveImage, TITLE_LOGO } from '../../components/images';
+import { useVisible } from '../../components/useVisible';
 import { usePrefersReducedMotion } from '../../components/usePrefersReducedMotion';
 import { strings } from '../../strings';
 import { useTrailerVolume } from './trailerVolume';
@@ -89,11 +90,14 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
   const suppressClick = useRef(false);
   const slideTimer = useRef<number | undefined>(undefined);
   const reducedMotion = usePrefersReducedMotion();
+  const banner = useRef<HTMLElement>(null);
   const pageHidden = usePageHidden();
+  // Stop the slideshow and its per-frame progress updates while browsing TV rows.
+  const inView = useVisible(banner);
   const count = items.length;
   const dragging = drag.current?.swiping ?? false;
   // The pager's fill (hero.css) pauses on the same flag, so it always shows how far the slide's timer has run.
-  const paused = stopped || keyboardInside || dragging || sliding !== 0 || pageHidden;
+  const paused = stopped || keyboardInside || dragging || sliding !== 0 || pageHidden || (tv && !inView);
 
   const current = items[mod(index, count)];
   const previews = !!current && config.TrailerPreview && !reducedMotion;
@@ -401,6 +405,8 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
     // controls rather than down to whichever card is nearest, and Left from the controls comes back.
     <section
       // jellyfin-web otherwise centers the focused action after focus(), even with preventScroll.
+      ref={tv ? banner : undefined}
+      data-scroll-mode-x={tv ? 'custom' : undefined}
       data-scroll-mode-y={tv ? 'custom' : undefined}
       aria-roledescription="carousel"
       aria-label={strings.featured}
@@ -418,10 +424,11 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
       onKeyDown={(e) => {
         if (e.key === 'Tab' || e.key.startsWith('Arrow')) setKeyboardInside(true);
       }}
-      onFocusIn={() => {
+      onFocusIn={(e) => {
         if (!tv) return;
         setFocused(true);
-        if (window.scrollY) window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+          window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
       }}
       onFocusOut={(e) => {
         const next = e.relatedTarget as Node | null;

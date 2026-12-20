@@ -41,8 +41,8 @@
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--lmn-accent) 18%, transparent);
 }
 .layout-tv .lmn-search__input:focus {
-  outline: 3px solid var(--lmn-focus);
-  outline-offset: 3px;
+  border: 2px solid var(--lmn-accent);
+  box-shadow: none;
 }
 .lmn-search__clear {
   position: absolute;

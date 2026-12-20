@@ -8,7 +8,6 @@ import {
   isBackKey,
   libraryHash,
   PREFERENCES_HASH,
-  replaceWith,
   SEARCH_HASH,
 } from '../compat/jellyfin';
 import { openContextMenu } from '../components/ContextMenu';
@@ -65,8 +64,6 @@ export function Nav({ ctx, active = 'home' }: { ctx: ViewContext; active?: NavAc
   const [data, setData] = useState<NavData | null>(() => cache.get(ctx.userId) ?? null);
   const syncPlay = useSyncPlayState(ctx);
 
-  // Returning from details can reveal a cached library immediately. Register Back before paint,
-  // so a second press cannot reach the login entry while the TV handler is loading.
   useLayoutEffect(() => {
     if (ctx.layout !== 'tv') return;
     let live = true;
@@ -79,21 +76,16 @@ export function Nav({ ctx, active = 'home' }: { ctx: ViewContext; active?: NavAc
         document.querySelector(OPEN_POPUP + ', .dialogContainer .dialog.opened')
       )
         return;
-      const home = document.querySelector('.lmn-home');
-      if (!home && !(ctx.config.HomeTakeover && window.history.state?.lmnPreview === location.hash)) return;
+      if (!document.querySelector('.lmn-home')) return;
       event.preventDefault();
       event.stopPropagation();
       const first = document.querySelector<HTMLElement>('.lmn-nav__pill .lmn-nav__item');
       first?.focus({ preventScroll: true });
-      if (!home) {
-        first?.closest('.lmn-nav__pill')?.setAttribute('data-tv-browsing', '');
-        replaceWith(HOME_HASH);
-      }
     };
     document.addEventListener('keydown', fallback, true);
     void import('./home/tvNavigation')
       .then(({ tvNavigation }) => {
-        if (live) stop = tvNavigation(ctx.config);
+        if (live) stop = tvNavigation();
         document.removeEventListener('keydown', fallback, true);
       })
       .catch(() => undefined);
@@ -102,7 +94,7 @@ export function Nav({ ctx, active = 'home' }: { ctx: ViewContext; active?: NavAc
       document.removeEventListener('keydown', fallback, true);
       stop?.();
     };
-  }, [ctx.layout, ctx.config]);
+  }, [ctx.layout]);
 
   // While the nav shows, phones get the tab bar: lumen.css pads pages and lifts jellyfin-web's now-playing bar.
   useEffect(() => {

@@ -5,7 +5,6 @@
 .layout-tv .lmn-button:focus,
 .layout-tv .lmn-icon-button:focus,
 .layout-tv .lmn-person:focus,
-.layout-tv .lmn-chip:focus,
 .layout-tv .lmn-dropdown__button:focus,
 .layout-tv .lmn-toast__action:focus,
 .layout-tv .lmn-toast__close:focus {
@@ -26,8 +25,20 @@
 .layout-tv .lmn-pill--single > .lmn-icon-button:focus {
   outline-offset: 3px;
 }
-.layout-tv .lmn-card:focus .lmn-card__art > img:first-child {
-  transform: scale(1.06);
+/* Keep the focus ring immediate. Reanimating two posters on every repeat stalls TV WebViews. */
+.layout-tv .lmn-home .lmn-card__art,
+.layout-tv .lmn-home .lmn-card__art > img:first-child {
+  transition: none;
+}
+.layout-tv .lmn-home .lmn-card__art > img:first-child {
+  transform: none;
+}
+.layout-tv .lmn-home .lmn-top10__rank {
+  background: none;
+  -webkit-text-fill-color: currentColor;
+}
+.layout-tv .lmn-home .lmn-top10:focus-within .lmn-top10__rank {
+  color: #fff;
 }
 
 /* Menus (the account menu, a card's menu): the focused item is plain to see from the couch, not just a faint fill. */
@@ -63,13 +74,18 @@
 .layout-tv .lmn-nav__item--icon {
   flex: none;
 }
-.layout-tv .lmn-nav__item:focus {
+.layout-tv .lmn-nav__item:focus,
+.layout-tv .lmn-segmented .lmn-chip:focus {
   outline: none;
   border-radius: 24px;
   background: white;
   color: #111;
 }
-.layout-tv .lmn-nav__pill:focus-within .is-active:not(:focus) {
+.layout-tv .lmn-chip:focus .lmn-chip__count {
+  color: #333;
+}
+.layout-tv .lmn-nav__pill:focus-within .is-active:not(:focus),
+.layout-tv .lmn-segmented:focus-within .is-active:not(:focus) {
   background: transparent;
   color: var(--lmn-text-2);
 }

@@ -57,6 +57,14 @@ test('TV layout: focus starts on the hero and arrow keys move through rows', asy
   await page.keyboard.press('ArrowDown');
   await expect(card).toHaveAttribute('data-item-id', id!);
 
+  // Reverse direction before the scroll finishes. Jellyfin must not recenter Play or the old row afterwards.
+  await page.keyboard.press('ArrowUp');
+  await expect(page.locator('.lmn-hero .lmn-autofocus')).toBeFocused();
+  await page.waitForTimeout(600);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await page.keyboard.press('ArrowDown');
+  await expect(card).toHaveAttribute('data-item-id', id!);
+
   // OK resumes the selected movie directly from Continue Watching.
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(new RegExp(`#/details/video[?]id=${id}`, 'i'));
@@ -118,7 +126,7 @@ test('TV layout: a compact WebView keeps the top menu and the first row in view'
   await expect(play).toBeFocused();
 });
 
-test('TV layout: moving across the top switches libraries without leaving the menu', async ({ page }) => {
+test('TV layout: arrows only highlight menu items and OK opens the selected library', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
   await login(page, ADMIN);
   const tabs = page.locator('.lmn-nav__pill .lmn-nav__item');
@@ -127,19 +135,51 @@ test('TV layout: moving across the top switches libraries without leaving the me
   await page.keyboard.press('Escape');
   await expect(tabs.first()).toBeFocused();
   await page.keyboard.press('ArrowRight');
-  await expect(tabs.nth(1)).toHaveAttribute('aria-current', 'page');
   await expect(tabs.nth(1)).toBeFocused();
-  await page.keyboard.press('Escape');
+  // Longer than the old delayed library switch.
+  await page.waitForTimeout(500);
   await expect(tabs.first()).toHaveAttribute('aria-current', 'page');
-  await expect(tabs.first()).toBeFocused();
+  await expect(tabs.nth(1)).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await page.keyboard.press('Enter');
+  const chips = page.locator('.lmn-library-tabs .lmn-chip');
+  await expect(chips.first()).toBeFocused();
+  await expect(chips.first()).toHaveCSS('outline-style', 'none');
   await page.keyboard.press('ArrowRight');
-  await expect(tabs.nth(1)).toHaveAttribute('aria-current', 'page');
-  await page.keyboard.press('ArrowLeft');
-  await page.keyboard.press('ArrowLeft');
-  await expect(tabs.first()).toHaveAttribute('aria-current', 'page');
-  await expect(tabs.first()).toBeFocused();
+  await expect(chips.nth(1)).toBeFocused();
+  await expect(chips.nth(1)).toHaveCSS('outline-style', 'none');
+  await expect(chips.nth(1)).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(chips.first()).toHaveAttribute('aria-current', 'page');
+});
+
+test('TV layout: Down from Search reaches the input before Explore and typing keeps focus', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  await login(page, ADMIN);
+  await expect(page.locator('.lmn-hero .lmn-autofocus')).toBeFocused();
+  const search = page.locator('.lmn-nav__pill a[aria-label="Search"]');
+  await search.focus();
+  await page.keyboard.press('Enter');
+  const field = page.locator('.lmn-search__input');
+  await expect(field).toBeVisible();
+  await expect(search).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect(page.locator('.lmn-hero__slide.is-current .lmn-autofocus')).toBeFocused();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveCSS('outline-style', 'none');
+  await expect(page.locator('.lmn-search .lmn-card').first()).toBeVisible();
+  await expect(field).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(search).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await field.pressSequentially('Alpha');
+  const result = page.getByRole('link', { name: 'Lumen Alpha' });
+  await expect(page).toHaveURL(/query=Alpha/);
+  await expect(result).toBeVisible();
+  await expect(field).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(result).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.lmn-details__topbar .lmn-autofocus')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(result).toBeFocused();
 });
 
 test('TV layout: Home Back stays in the app when the navigation chunk fails', async ({ page }) => {
@@ -180,12 +220,13 @@ test('TV layout: Home and More info open at the top without centering Play', asy
   await expect(header.locator('.lmn-button--primary')).toBeFocused();
 });
 
-test('TV layout: Back still returns Home after opening a title from a previewed library', async ({ page }) => {
+test('TV layout: Back still returns Home after opening a title from a library selected with OK', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
   await login(page, ADMIN);
   await expect(page.locator('.lmn-hero .lmn-autofocus')).toBeFocused();
   await page.keyboard.press('Escape');
   await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
   const card = page.locator('.lmn-browse-grid .lmn-card').first();
   await expect(card).toBeVisible();
   await card.focus();
@@ -194,6 +235,5 @@ test('TV layout: Back still returns Home after opening a title from a previewed 
   await page.keyboard.press('Escape');
   await expect(card).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(page.locator('.lmn-hero')).toBeVisible();
-  await expect(page.locator('.lmn-nav__pill .lmn-nav__item').first()).toBeFocused();
+  await expect(page.locator('.lmn-hero .lmn-autofocus')).toBeFocused();
 });

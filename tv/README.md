@@ -17,7 +17,7 @@ The web player uses the formats supported by Android System WebView. Check direc
 
 ## Remote controls
 
-- On Home, Left and Right browse a row. Up and Down move between rows and remember your place. Press Left at the first card or Up from the featured title to reach the top menu. Back also brings you to the top menu on Home. Pressing it again keeps you in Lumen. Down returns to your selection. Left and Right switch between browsing tabs after a brief pause. Search and Account open with OK. Press the TV Home key to leave Lumen.
+- On Home, Left and Right browse a row. Up and Down move between rows and remember your place. Press Left at the first card or Up from the featured title to reach the top menu. Back also brings you to the top menu on Home. Pressing it again keeps you in Lumen. Down returns to your selection. Left and Right highlight menu items. Press OK to open the highlighted item. On Search, press Down to reach the search field. Press the TV Home key to leave Lumen.
 - On the featured title, Left and Right move between Play, More Info, Pause and the trailer sound button when available. The bars show progress only. More Info opens with Back selected. Press Down to reach Play.
 - In **Continue Watching**, press OK to resume or start the next episode. Other rows open details. When both Continue Watching and Next Up are enabled on the server, unfinished titles come first, followed by the next episode of each remaining show.
 - During playback, Left and Right stay in the current row. The top row has Back, Quality, Audio & Subtitles and Settings. Down goes to the timeline, then Play/Pause. Up reverses that path. Live streams without seeking skip the timeline.

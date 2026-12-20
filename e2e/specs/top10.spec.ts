@@ -168,6 +168,39 @@ test('a restricted user’s Top 10 only has titles they can open', async ({ page
   await expect(page.getByRole('region', { name: 'Top 10 Movies This Week' })).toHaveCount(0);
 });
 
+test('TV layout: Top 10 scrolls the rank with its card and returns to the hero', async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 432 });
+  await enableTop10({ trakt: true, seerr: true });
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  await login(page, ADMIN);
+  const play = page.locator('.lmn-hero .lmn-autofocus');
+  const movies = page.locator('.lmn-row--top10').first();
+  const cards = movies.locator('.lmn-card');
+  await expect(play).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(cards.first()).toBeFocused();
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
+  await expect(cards.last()).toBeFocused();
+  await expect(cards.last()).toBeInViewport({ ratio: 0.99 });
+  await expect(page.locator('.lmn-hero__pager')).toHaveClass(/is-paused/);
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+  await expect(cards.nth(1)).toBeFocused();
+  await expect(movies.locator('.lmn-top10__rank').nth(1)).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press('ArrowDown');
+  await expect(movies.locator('.lmn-top10__request')).toBeFocused();
+  await expect(movies.locator('.lmn-top10__request')).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press('ArrowUp');
+  await expect(cards.nth(1)).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(movies.locator('.lmn-row__link')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(play).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  await expect(page.locator('.lmn-hero__pager')).not.toHaveClass(/is-paused/);
+  await page.keyboard.press('ArrowDown');
+  await expect(cards.nth(1)).toBeFocused();
+});
+
 test.describe('TV layout', () => {
   test.setTimeout(180_000);
   test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' });

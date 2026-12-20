@@ -1,65 +1,46 @@
-import type { ClientConfig } from '../../api/types';
-import { isBackKey, replaceWith } from '../../compat/jellyfin';
-import { parseRoute } from '../../takeover/routes';
+import { isBackKey } from '../../compat/jellyfin';
 import { OPEN_POPUP } from '../../components/useAutoFocus';
 import { rememberFocus } from './homeStore';
 
 const CARD = '.lmn-card, .lmn-genre';
+const MENU = '.lmn-nav__pill .lmn-nav__item';
+
+// Let the WebView animate both axes. Jellyfin's focus manager would otherwise start a second
+// animation after focus(), even with preventScroll. Only claim rows we actually navigate.
+function reveal(target: HTMLElement, vertical: boolean): void {
+  const row = target.closest('.lmn-row');
+  if (!row) return;
+  const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  const scroller = target.closest('.lmn-row__scroller');
+  const section = vertical ? row.getBoundingClientRect() : null;
+  const menuHeight = 80;
+  const control =
+    section && section.height > innerHeight - menuHeight ? target.getBoundingClientRect() : null;
+  if (scroller) {
+    // Include the rank. A zero step cancels a pending glide if the viewer quickly reverses.
+    const rect = (target.closest('.lmn-top10') ?? target).getBoundingClientRect();
+    const offset = Math.min(0, rect.left - 24) || Math.max(0, rect.right + 24 - innerWidth);
+    scroller.scrollTo({ left: scroller.scrollLeft + offset, behavior });
+    if (!scroller.hasAttribute('data-scroll-mode-x')) scroller.setAttribute('data-scroll-mode-x', 'custom');
+  }
+  if (!row.hasAttribute('data-scroll-mode-y')) {
+    row.setAttribute('data-scroll-mode-x', 'custom');
+    row.setAttribute('data-scroll-mode-y', 'custom');
+  }
+  if (section) {
+    // Center the entire strip, including its heading and Request buttons, below the fixed menu.
+    const top = section.top - Math.max(menuHeight, (innerHeight - section.height + menuHeight) / 2);
+    // A short WebView may have room for the poster or its Request action, but not both.
+    window.scrollBy({ top: control ? Math.max(top, control.bottom + 8 - innerHeight) : top, behavior });
+  }
+}
 
 /** Keep a place in each strip. Let popups handle their own controls. */
-export function tvNavigation(config: ClientConfig): () => void {
+export function tvNavigation(): () => void {
   const positions = new WeakMap<Element, ReturnType<typeof rememberFocus>>();
   let returnTo: ReturnType<typeof rememberFocus> | undefined;
-  let switchTab = 0;
-  const cancelSwitch = (): void => window.clearTimeout(switchTab);
-  const activate = (): void => {
-    window.clearTimeout(switchTab);
-    document.querySelector('[data-tv-browsing]')?.removeAttribute('data-tv-browsing');
-  };
-  let frame = 0;
-  let restoreTab = 0;
-  // Smooth-scroll the page independently of the row. A horizontal step must not restart vertical motion.
-  const reveal = (target: HTMLElement, vertical: boolean): void => {
-    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const row = target.closest('.lmn-row__scroller');
-    const rect = target.getBoundingClientRect();
-    if (row) {
-      const offset = Math.min(0, rect.left - 24) || Math.max(0, rect.right + 24 - innerWidth);
-      if (offset) row.scrollBy({ left: offset, behavior: reduced ? 'auto' : 'smooth' });
-    }
-    if (!vertical) return;
-    cancelAnimationFrame(frame);
-    const start = window.scrollY;
-    if (!target.closest('.lmn-row')) return; // The hero scrolls to the top on focus.
-    const top = start + rect.top + (rect.height - innerHeight) / 2;
-    if (reduced) return window.scrollTo(0, top);
-    const since = performance.now();
-    const move = (now: number): void => {
-      if (!target.isConnected || document.querySelector(OPEN_POPUP)) return;
-      const remaining = Math.max(0, 1 - Math.max(0, now - since) / 220);
-      window.scrollTo(0, top + (start - top) * remaining ** 3);
-      if (remaining) frame = requestAnimationFrame(move);
-    };
-    frame = requestAnimationFrame(move);
-  };
-  const preview = (next: HTMLAnchorElement): void => {
-    const menu = next.closest('.lmn-nav__pill');
-    if (!menu) return;
-    menu.setAttribute('data-tv-browsing', '');
-    // Keep this on the history entry. Opening details unmounts Nav before Back restores the tab.
-    replaceWith(
-      next.hash,
-      window,
-      parseRoute(next.hash).kind === 'home' ? null : { idx: null, lmnPreview: next.hash },
-    );
-    // jellyfin-web restores the previous tab's focus during popstate. Keep the new selection
-    // unless the user has moved on or a dialog has taken the remote.
-    restoreTab = requestAnimationFrame(() => {
-      if (next.isConnected && menu.contains(document.activeElement)) next.focus({ preventScroll: true });
-    });
-  };
+  const cardIn = (row: Element) => positions.get(row)?.() ?? row.querySelector<HTMLElement>(CARD);
   const onKey = (event: KeyboardEvent): void => {
-    cancelAnimationFrame(restoreTab);
     const from = event.target;
     if (
       !(from instanceof HTMLElement) ||
@@ -72,106 +53,74 @@ export function tvNavigation(config: ClientConfig): () => void {
     )
       return;
     const key = event.key;
-    if (isBackKey(event) && document.querySelector(OPEN_POPUP)) return;
-    const home = document.querySelector<HTMLElement>('.lmn-home');
-    const menu = from.closest('.lmn-nav__pill');
-    const tab = !!menu && from.matches('.lmn-nav__item');
-    let target: HTMLElement | null | undefined;
-    if (tab) {
-      if (key === 'ArrowLeft' || key === 'ArrowRight') {
-        const items = Array.from(menu.querySelectorAll<HTMLElement>('.lmn-nav__item'));
-        const next = items[items.indexOf(from) + (key === 'ArrowLeft' ? -1 : 1)];
-        event.preventDefault();
-        event.stopPropagation();
-        if (!next) return;
-        window.clearTimeout(switchTab);
-        next.focus({ preventScroll: true });
-        // Don't fetch every library passed while holding Right. Search and Account still need OK.
-        if (!(next instanceof HTMLAnchorElement) || next.hasAttribute('aria-current')) return;
-        const route = parseRoute(next.hash);
-        if (
-          !(route.kind === 'home'
-            ? config.HomeTakeover
-            : (route.kind === 'favorites' || route.kind === 'library') && config.LibraryTakeover)
-        )
-          return;
-        // Coming back to the same tab later must not revive an abandoned preview.
-        next.addEventListener('blur', cancelSwitch, { once: true });
-        const hash = location.hash;
-        switchTab = window.setTimeout(() => {
-          if (document.activeElement !== next || location.hash !== hash) return;
-          preview(next);
-        }, 300);
-        return;
-      }
-      window.clearTimeout(switchTab);
-    }
-    // A preview replaces Home in history. Never follow the entry before it into sign-in.
-    if (
-      !home &&
-      isBackKey(event) &&
-      window.history.state?.lmnPreview === location.hash &&
-      config.HomeTakeover
-    ) {
+    const back = isBackKey(event);
+    const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
+    const down = key === 'ArrowDown';
+    if (!back && !horizontal && !down && key !== 'ArrowUp') return;
+    if (back && document.querySelector(OPEN_POPUP)) return;
+    const tab = from.matches(MENU);
+    if (tab && horizontal) {
+      const items = Array.from(document.querySelectorAll<HTMLElement>(MENU));
       event.preventDefault();
       event.stopPropagation();
-      const first = document.querySelector<HTMLAnchorElement>('.lmn-nav__pill .lmn-nav__item');
-      if (first) {
-        first.focus({ preventScroll: true });
-        preview(first);
-      }
+      items[items.indexOf(from) + (key === 'ArrowLeft' ? -1 : 1)]?.focus({ preventScroll: true });
       return;
     }
-    if (!home) return;
-    if (isBackKey(event)) {
+    const home = document.querySelector('.lmn-home');
+    let target: HTMLElement | null | undefined;
+    if (!home) {
+      if (tab && down) target = document.querySelector('.lmn-search__input');
+      else if (from.matches('.lmn-search__input') && key === 'ArrowUp')
+        target = document.querySelector(MENU + '[aria-current]');
+      if (!target) return;
+      event.preventDefault();
+      event.stopPropagation();
+      target.focus();
+      return;
+    }
+    const row = from.closest('.lmn-row');
+    const hero = from.closest('.lmn-hero');
+    if (back || (hero && (key === 'ArrowUp' || (key === 'ArrowLeft' && from.matches('.lmn-autofocus'))))) {
       if (home.contains(from)) returnTo = rememberFocus(from);
-      target = document.querySelector<HTMLElement>('.lmn-nav__pill .lmn-nav__item');
-    } else if (tab && key === 'ArrowDown') {
-      target = returnTo?.() ?? home.querySelector<HTMLElement>('.lmn-autofocus, .lmn-row__scroller a');
-    } else if (home.contains(from)) {
-      const row = from.closest('.lmn-row');
-      const hero = from.closest('.lmn-hero');
-      if (
-        (key === 'ArrowUp' && hero) ||
-        (key === 'ArrowLeft' && (from.matches('.lmn-autofocus') || row?.querySelector(CARD) === from))
-      ) {
+      target = document.querySelector(MENU);
+    } else if (tab && down) {
+      target = returnTo?.() ?? home.querySelector<HTMLElement>('.lmn-autofocus, ' + CARD);
+    } else if (row && horizontal) {
+      const cards = Array.from(row.querySelectorAll<HTMLElement>(CARD));
+      const current = from.closest('.lmn-top10')?.querySelector<HTMLElement>(CARD) ?? from;
+      const index = cards.indexOf(current);
+      if (key === 'ArrowLeft' && index <= 0) {
         returnTo = rememberFocus(from);
-        target = document.querySelector<HTMLElement>('.lmn-nav__pill .lmn-nav__item');
-      } else if (row && from.matches(CARD) && (key === 'ArrowLeft' || key === 'ArrowRight')) {
-        const cards = Array.from(row.querySelectorAll<HTMLElement>(CARD));
-        target = cards[cards.indexOf(from) + (key === 'ArrowLeft' ? -1 : 1)];
-      } else if ((key === 'ArrowDown' || key === 'ArrowUp') && (hero || (row && from.matches(CARD)))) {
-        if (row) positions.set(row, rememberFocus(from));
-        const adjacent =
-          key === 'ArrowDown' ? (row ?? hero)?.nextElementSibling : row?.previousElementSibling;
-        // A chart's heading and its Request buttons are stops of their own.
-        if (
-          adjacent?.matches('.lmn-row') &&
-          !row?.querySelector('.lmn-row__link, [data-request-key]') &&
-          !adjacent.querySelector('.lmn-row__link, [data-request-key]')
-        ) {
-          target = positions.get(adjacent)?.() ?? adjacent.querySelector<HTMLElement>(CARD);
-        } else if (
-          adjacent?.matches('.lmn-hero') &&
-          !row?.querySelector('.lmn-row__link, [data-request-key]')
-        ) {
-          target = adjacent.querySelector<HTMLElement>('.lmn-autofocus');
+        target = document.querySelector(MENU);
+      } else target = cards[index + (key === 'ArrowLeft' ? -1 : 1)] ?? from;
+    } else if (!horizontal && (hero || row)) {
+      const heading = from.matches('.lmn-row__link');
+      const request = from.matches('[data-request-key]');
+      const poster = from.closest('.lmn-top10');
+      if (row && from.matches(CARD)) positions.set(row, rememberFocus(from));
+      if (down && heading && row) target = cardIn(row);
+      else if (down && !request) target = poster?.querySelector('[data-request-key]');
+      else if (!down && request) target = poster?.querySelector(CARD);
+      else if (!down && !heading) target = row?.querySelector('.lmn-row__link');
+
+      if (!target) {
+        const adjacent = down ? (row ?? hero)?.nextElementSibling : row?.previousElementSibling;
+        if (adjacent?.matches('.lmn-row')) target = cardIn(adjacent);
+        else if (adjacent?.matches('.lmn-hero')) target = adjacent.querySelector('.lmn-autofocus');
+        else if (!down) {
+          returnTo = rememberFocus(from);
+          target = document.querySelector(MENU);
         }
       }
     }
     if (!target || !target.getClientRects().length) return;
     event.preventDefault();
     event.stopPropagation();
+    if (target === from) return;
+    if (home.contains(target))
+      reveal(target, !horizontal || from.matches('[data-request-key], .lmn-row__link'));
     target.focus({ preventScroll: true });
-    if (home.contains(target)) reveal(target, tab || key === 'ArrowUp' || key === 'ArrowDown');
   };
-  document.addEventListener('click', activate, true);
   document.addEventListener('keydown', onKey, true);
-  return () => {
-    window.clearTimeout(switchTab);
-    cancelAnimationFrame(restoreTab);
-    cancelAnimationFrame(frame);
-    document.removeEventListener('click', activate, true);
-    document.removeEventListener('keydown', onKey, true);
-  };
+  return () => document.removeEventListener('keydown', onKey, true);
 }

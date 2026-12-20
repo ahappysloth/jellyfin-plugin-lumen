@@ -2,6 +2,16 @@
 
 All notable changes to Lumen are documented here. Versions follow SemVer; Jellyfin sees them as `MAJOR.MINOR.PATCH.0`.
 
+## [0.6.10] - 2026-12-20
+
+### Changed
+- On TV, move between tabs with Left and Right and press OK to open one. Focused tabs use a white pill.
+- Home scrolls rows and Top 10 posters together with their ranks. Up returns to the trailer.
+- Down from Search reaches the search field. Returning from a title restores saved search results.
+
+### Fixed
+- TV navigation reaches the first genre without a hero, the Storage controls and Request on short screens.
+
 ## [0.6.9] - 2026-12-19
 
 ### Added
