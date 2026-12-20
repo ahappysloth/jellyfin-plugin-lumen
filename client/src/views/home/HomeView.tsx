@@ -13,12 +13,12 @@ import { cardMenuHandler, infoHash } from '../cardMenu';
 import { catalogHash, loadRequestStatus, useCatalogImageToken } from '../catalog/catalog';
 import { LazyQuickRequest } from '../catalog/lazyTitle';
 import { Hero } from './Hero';
-import { tvNavigation } from './tvNavigation';
 import {
   clearCachedHome,
   fetchHome,
   getSelection,
   isEmptyHome,
+  rememberFocus,
   rememberSelection,
   restoreScrollTop,
   setCachedHome,
@@ -64,26 +64,21 @@ export function HomeView({ ctx }: { ctx: ViewContext }) {
     });
   };
   const rootRef = useRef<HTMLDivElement>(null);
-  const focusedRow = useRef<Element | null>(null);
+  const focusedRow = useRef<ReturnType<typeof rememberFocus> | null>(null);
   useLayoutEffect(() => {
-    const row = focusedRow.current;
+    const saved = focusedRow.current;
     focusedRow.current = null;
-    if (row && document.activeElement === document.body) {
-      (row.isConnected ? row : rootRef.current)
-        ?.querySelector<HTMLElement>('.lmn-card, .lmn-autofocus')
-        ?.focus();
-    }
+    if (saved && document.activeElement === document.body)
+      (saved() ?? rootRef.current?.querySelector<HTMLElement>('.lmn-card, .lmn-autofocus'))?.focus();
   }, [home]);
   const previous = getSelection(ctx.userId);
   useAutoFocus(rootRef, home !== null, ctx.layout, previous?.itemId, previous?.rowId);
-  useEffect(() => {
-    if (ctx.layout === 'tv' && rootRef.current) return tvNavigation(rootRef.current);
-    return undefined;
-  }, [ctx.layout, home !== null]);
   // Restore on the first render (cached home) and once more when fresh data lands, then leave scrolling to the user.
   const restores = useRef(0);
   useLayoutEffect(() => {
     if (!home || !previous || !rootRef.current || restores.current >= 2) return;
+    // A fresh response must not pull the page back down after the viewer moved to the hero.
+    if (ctx.layout === 'tv' && restores.current && document.activeElement?.closest('.lmn-hero')) return;
     restores.current += 1;
     window.scrollTo({ top: restoreScrollTop(rootRef.current, previous, window.scrollY) });
   }, [home]);
@@ -107,8 +102,14 @@ export function HomeView({ ctx }: { ctx: ViewContext }) {
         } else {
           setCachedHome(ctx.userId, shown);
           // A completed episode can disappear while the remote is on its cached card.
-          if (ctx.layout === 'tv' && rootRef.current?.contains(document.activeElement))
-            focusedRow.current = document.activeElement!.closest('.lmn-row');
+          const active = document.activeElement;
+          if (
+            ctx.layout === 'tv' &&
+            active instanceof HTMLElement &&
+            active.closest('.lmn-row') &&
+            rootRef.current?.contains(active)
+          )
+            focusedRow.current = rememberFocus(active);
           setHome(shown);
         }
       })
@@ -131,7 +132,10 @@ export function HomeView({ ctx }: { ctx: ViewContext }) {
           (played) =>
             played || (rootRef.current && ctx.client.getCurrentUserId() === ctx.userId && open(item)),
         )
-        .catch(() => showToast(strings.playbackFailed)),
+        .catch(() => {
+          if (rootRef.current && ctx.client.getCurrentUserId() === ctx.userId)
+            showToast(strings.playbackFailed);
+        }),
     );
   };
   const onMenu = cardMenuHandler(ctx, {

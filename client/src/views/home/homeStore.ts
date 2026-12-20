@@ -75,6 +75,23 @@ export function usableCachedHome(userId: string): HomeResponse | undefined {
   return home && !isEmptyHome(home) ? home : undefined;
 }
 
+/** Continue Watching can swap the episode while the remote is on its card or up in the menu. */
+export function rememberFocus(target: HTMLElement): () => HTMLElement | undefined {
+  const row = target.closest('.lmn-row');
+  const series = target.dataset.series;
+  return () => {
+    if (target.isConnected && !target.closest('[aria-hidden="true"]')) return target;
+    if (!row?.isConnected) return undefined;
+    if (series) {
+      const next = [...row.querySelectorAll<HTMLElement>('[data-series]')].find(
+        (card) => card.dataset.series === series,
+      );
+      if (next) return next;
+    }
+    return row.querySelector<HTMLElement>('.lmn-card, .lmn-genre') ?? undefined;
+  };
+}
+
 /** The card the user last opened from home, and where it was on screen, so Back can put it back in the same place. */
 export interface Selection {
   /** A library card's item id, or a catalog card's key ("movie-603"). */

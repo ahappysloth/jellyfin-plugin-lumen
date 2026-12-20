@@ -4,7 +4,6 @@
 .layout-tv .lmn-episode:focus,
 .layout-tv .lmn-button:focus,
 .layout-tv .lmn-icon-button:focus,
-.layout-tv .lmn-nav__item:focus,
 .layout-tv .lmn-person:focus,
 .layout-tv .lmn-chip:focus,
 .layout-tv .lmn-dropdown__button:focus,
@@ -64,7 +63,19 @@
 .layout-tv .lmn-nav__item--icon {
   flex: none;
 }
-.layout-tv .lmn-nav__item:focus,
+.layout-tv .lmn-nav__item:focus {
+  outline: none;
+  border-radius: 24px;
+  background: white;
+  color: #111;
+}
+.layout-tv .lmn-nav__pill:focus-within .is-active:not(:focus) {
+  background: transparent;
+  color: var(--lmn-text-2);
+}
+.layout-tv .lmn-card:focus .lmn-card__art {
+  box-shadow: none;
+}
 .layout-tv .lmn-panel__option:focus {
   background: white;
   color: #111;
@@ -77,12 +88,13 @@
   padding-top: 8px;
   gap: 12px;
 }
+.layout-tv .lmn-row__link,
 .layout-tv .lmn-row .lmn-card,
 .layout-tv .lmn-row .lmn-genre {
   scroll-margin-block: calc(var(--lmn-nav-h) + var(--lmn-safe-top) + 48px) 28px;
 }
 .layout-tv .lmn-hero {
-  height: 80vh;
+  height: 92vh;
   min-height: 350px;
 }
 .layout-tv .lmn-hero__logo {
@@ -140,8 +152,6 @@
   top: 10px;
   height: 4px;
 }
-/* TV browsers (Chromium 68) have no :focus-visible, and the D-pad's focus must always show (tv.css). */
-.layout-tv .lmn-hero__dash:focus .lmn-hero__bar {
-  outline: 3px solid var(--lmn-focus);
-  outline-offset: 4px;
+.layout-tv .lmn-hero__pager {
+  pointer-events: none;
 }

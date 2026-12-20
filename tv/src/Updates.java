@@ -48,16 +48,13 @@ final class Updates {
 
     void check(boolean requested) {
         if (requested) {
-            if (ready != null) {
-                offer();
-                return;
-            }
             manual = true;
             message("Checking GitHub for Lumen TV updates…");
         }
-        if (checking || ready != null) return;
+        if (checking) return;
         long age = System.currentTimeMillis() - settings.getLong(LAST_CHECK, 0);
         if (!requested && age >= 0 && age < TimeUnit.DAYS.toMillis(1)) return;
+        // Recheck the feed even after Later. download() reuses the verified file if still current.
         checking = true;
         WORK.execute(() -> {
             try {
@@ -92,6 +89,8 @@ final class Updates {
         try {
             try (FileOutputStream out = new FileOutputStream(part)) {
                 GitHub.fetch(update.download(), out, update.bytes);
+            } catch (Release.TooLarge rejected) {
+                throw new InvalidBuild();
             }
             try (FileInputStream input = new FileInputStream(part)) {
                 update.verify(input);
@@ -132,8 +131,9 @@ final class Updates {
         manual = false;
         ready = update;
         if (update != null) {
-            if (requested) offer();
-            else announce();
+            settings.edit().putLong(LAST_CHECK, System.currentTimeMillis()).apply();
+            // A viewer can leave setup while a manual download runs.
+            announce();
         } else {
             // Retry outages in an hour, but don't download a rejected build again until tomorrow.
             boolean failed = failure != null;
@@ -153,12 +153,12 @@ final class Updates {
     }
 
     private void offer() {
+        if (ready == null || checking) return;
         if (!active || activity.isDestroyed() || activity.isFinishing()) {
             waiting = true;
             return;
         }
         waiting = false;
-        settings.edit().putLong(LAST_CHECK, System.currentTimeMillis()).apply();
         new AlertDialog.Builder(activity)
                 .setTitle("Update Lumen TV?")
                 .setMessage("Build " + ready.code + " is downloaded and verified. Android will ask you to confirm installation.")

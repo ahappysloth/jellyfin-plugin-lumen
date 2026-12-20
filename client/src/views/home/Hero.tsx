@@ -372,10 +372,7 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
   // Previous, current, next. With two items the neighbours are the same item: key them apart.
   const slides = count < 2 ? [0] : [-1, 0, 1];
 
-  // Pause sits right of the pager, as a slideshow's controls usually do, and comes after it in Tab order too. On a TV it
-  // comes first: there Left and Right on the pager change the slide, so Pause after it could only be reached through
-  // every title's bar; first, Right from the slide's buttons reaches it in one press. Mute, while the trailer shows,
-  // follows Pause either way: Pause, then Mute, then the pager on a TV.
+  // TV keeps the actions together. Its progress bars are visual indicators only.
   const pause = (
     <button
       type="button"
@@ -403,6 +400,8 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
     // A row to jellyfin-web's D-pad (focuscontainer-x, as Lumen's rows are): Right from the slide's buttons goes to its
     // controls rather than down to whichever card is nearest, and Left from the controls comes back.
     <section
+      // jellyfin-web otherwise centers the focused action after focus(), even with preventScroll.
+      data-scroll-mode-y={tv ? 'custom' : undefined}
       aria-roledescription="carousel"
       aria-label={strings.featured}
       class={`lmn-hero focuscontainer-x${dragging ? ' is-dragging' : ''}`}
@@ -419,7 +418,11 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
       onKeyDown={(e) => {
         if (e.key === 'Tab' || e.key.startsWith('Arrow')) setKeyboardInside(true);
       }}
-      onFocusIn={() => tv && setFocused(true)}
+      onFocusIn={() => {
+        if (!tv) return;
+        setFocused(true);
+        if (window.scrollY) window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
+      }}
       onFocusOut={(e) => {
         const next = e.relatedTarget as Node | null;
         if (!next || !e.currentTarget.contains(next)) {
@@ -480,18 +483,16 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
         <div class="lmn-hero__controls">
           {tv && pause}
           {tv && mute}
-          {/* Tabs with roving focus: Tab reaches the current one, arrows pick another (and pause rotation). On a TV
-              they're a row like any other: past either end the D-pad moves on (Left from the first bar to Mute or
-              Pause) rather than wrapping round, which would keep a remote in here for good. */}
           {count > 1 && (
             <div
               class={`lmn-hero__pager${paused ? ' is-paused' : ''}`}
-              role="tablist"
-              aria-label={strings.featuredTitles}
+              role={tv ? undefined : 'tablist'}
+              aria-hidden={tv || undefined}
+              aria-label={tv ? undefined : strings.featuredTitles}
               onKeyDown={(e) => {
                 const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
                 if (!step) return;
-                if (getLayout() === 'tv' && (index + step < 0 || index + step >= count)) return;
+                if (tv) return;
                 e.preventDefault();
                 if (sliding !== 0) return;
                 const next = mod(index + step, count);
@@ -502,6 +503,28 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
             >
               {items.map((h, i) => {
                 const active = i === mod(index + sliding, count);
+                const dash = `lmn-hero__dash${active ? ' is-active' : ''}`;
+                const bar = (
+                  <span class="lmn-hero__bar">
+                    {/* Grows across the bar over the slide's interval; keyed by slide so each one starts it
+                          over. It sits still while the track slides in: the new slide's interval starts once it's
+                          there. */}
+                    {active && (
+                      <span
+                        key={index}
+                        ref={fill}
+                        class={`lmn-hero__fill${trailerFill ? ' is-trailer' : ''}`}
+                        style={{ animationDuration: `${config.HeroIntervalSeconds}s` }}
+                      />
+                    )}
+                  </span>
+                );
+                if (tv)
+                  return (
+                    <span key={h.Item.Id} class={dash}>
+                      {bar}
+                    </span>
+                  );
                 return (
                   <button
                     key={h.Item.Id}
@@ -510,22 +533,10 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
                     tabIndex={active ? 0 : -1}
                     aria-selected={active}
                     aria-label={strings.showFeatured(h.Item.Name)}
-                    class={`lmn-hero__dash${active ? ' is-active' : ''}`}
+                    class={dash}
                     onClick={() => sliding === 0 && setIndex(i)}
                   >
-                    <span class="lmn-hero__bar">
-                      {/* Grows across the bar over the slide's interval; keyed by slide so each one starts it
-                          over. It sits still while the track slides in: the new slide's interval starts once it's
-                          there. */}
-                      {active && (
-                        <span
-                          key={index}
-                          ref={fill}
-                          class={`lmn-hero__fill${trailerFill ? ' is-trailer' : ''}`}
-                          style={{ animationDuration: `${config.HeroIntervalSeconds}s` }}
-                        />
-                      )}
-                    </span>
+                    {bar}
                   </button>
                 );
               })}

@@ -20,6 +20,7 @@ const oneChunk = (name) => {
   return found[0];
 };
 const coreChunk = oneChunk('main');
+const tvNavChunk = oneChunk('tvNavigation');
 // Loaded when they're needed: views/player/lazyPlayer.tsx, views/home/lazyTrailer.tsx, takeover/restartWatch.ts,
 // views/catalog/lazyTitle.tsx, views/profile/lazyProfile.tsx, views/itemMenu/lazyItemMenu.ts,
 // views/secondary/lazySecondary.tsx, views/charts/lazyCharts.tsx, views/quickconnect/lazyQuickConnect.tsx,
@@ -42,6 +43,7 @@ const others = chunks.filter(
   (f) =>
     ![
       coreChunk,
+      tvNavChunk,
       playerChunk,
       segmentsChunk,
       trailerChunk,
@@ -69,6 +71,8 @@ if (others.length) {
 // freed about 2.7 KB (strings.ts, components/icons.tsx).
 // Keep TV focus and navigation in the first stylesheet. They must be ready before the remote can move.
 const BUDGET = 73 * 1024;
+const tvNav = gz(`dist/${tvNavChunk}`);
+console.log(`lumen TV navigation: ${kb(tvNav)} gzipped (budget 2 KB)`);
 const startup = ['lumen.js', 'lumen.css', coreChunk];
 const total = startup.reduce((sum, f) => sum + gz(`dist/${f}`), 0);
 console.log(`lumen bundle: ${kb(total)} gzipped (budget ${BUDGET / 1024} KB): ${startup.join(', ')}`);
@@ -207,6 +211,7 @@ const fonts = fontFiles.reduce((sum, f) => sum + statSync(`dist/${f}`).size, 0);
 console.log(`lumen fonts: ${kb(fonts)} (budget ${FONTS_BUDGET / 1024} KB): ${fontFiles.join(', ')}`);
 if (
   total > BUDGET ||
+  tvNav > 2 * 1024 ||
   player > PLAYER_BUDGET ||
   segments > SEGMENTS_BUDGET ||
   trailer > TRAILER_BUDGET ||

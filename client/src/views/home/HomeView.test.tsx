@@ -1,11 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeClient, routes } from '../../../test/fakeClient';
 import { makeContext, testConfig } from '../../../test/viewContext';
 import type { HomeResponse } from '../../api/types';
 import { ContextMenuHost } from '../../components/ContextMenu';
+import { startPlayback } from '../../playback/startPlayback';
+import { clearStarting } from '../../playback/starting';
 import { HomeView } from './HomeView';
-import { getCachedHome, getSelection, setCachedHome } from './homeStore';
+import { getCachedHome, getSelection, rememberFocus, rememberSelection, setCachedHome } from './homeStore';
 import { forgetItem } from '../itemChanges';
 import { resetSessionCaches } from '../../util/sessionCaches';
 
@@ -21,6 +23,7 @@ const home: HomeResponse = {
         {
           Id: 'e1',
           Name: 'Pilot',
+          SeriesId: 'same-show',
           Type: 'Episode',
           SeriesName: 'Show',
           ParentIndexNumber: 1,
@@ -147,16 +150,85 @@ describe('HomeView', () => {
     await waitFor(() => expect(client.requests.at(-1)?.url).toContain('itemIds=e1&startPositionTicks=555'));
   });
 
+  it('ignores a late resume position after the starting screen has timed out', async () => {
+    let resolve!: (item: unknown) => void;
+    const pending = new Promise((done) => {
+      resolve = done;
+    });
+    const client = createFakeClient(
+      routes({
+        'Lumen/Home': home,
+        'Items/e1': pending,
+        Sessions: [{ Id: 's1', DeviceId: 'dev+ice' }],
+      }),
+    );
+    const ctx = makeContext(client, { layout: 'tv' });
+    render(<HomeView ctx={ctx} />);
+    fireEvent.click(await screen.findByRole('link', { name: /Pilot/ }));
+    expect(client.requests.at(-1)?.url).toContain('Items/e1');
+    await act(async () => {
+      clearStarting();
+      resolve(home.Rows[0]!.Items[0]);
+      await pending;
+    });
+    expect(client.requests.some((r) => r.url.includes('Sessions'))).toBe(false);
+    expect(ctx.navigate).not.toHaveBeenCalled();
+  });
+
+  it('ignores a failed resume lookup after the starting screen has timed out', async () => {
+    const ctx = makeContext(
+      createFakeClient(() => Promise.reject(new Error('offline'))),
+      { layout: 'tv' },
+    );
+    const result = startPlayback(ctx, home.Rows[0]!.Items[0]!, () => true);
+    clearStarting();
+    await expect(result).resolves.toBe(true);
+  });
+
   it('keeps focus in Continue Watching when a new episode replaces the cached card on TV', async () => {
     setCachedHome('user1', home);
     const next = {
       ...home,
-      Rows: [{ ...home.Rows[0]!, Items: [{ Id: 'e2', Name: 'Next', Type: 'Episode' }] }],
+      Rows: [
+        {
+          ...home.Rows[0]!,
+          Items: [
+            { Id: 'm2', Name: 'Another movie', Type: 'Movie' },
+            { Id: 'e2', Name: 'Next', Type: 'Episode', SeriesId: 'same-show' },
+          ],
+        },
+      ],
     };
     const ctx = makeContext(createFakeClient(routes({ 'Lumen/Home': next })), { layout: 'tv' });
     render(<HomeView ctx={ctx} />);
-    screen.getByRole('link', { name: /Pilot/ }).focus();
-    expect(await screen.findByRole('link', { name: /Next/ })).toHaveFocus();
+    const pilot = screen.getByRole('link', { name: /Pilot/ });
+    const returnFromMenu = rememberFocus(pilot);
+    pilot.focus();
+    const nextCard = await screen.findByRole('link', { name: /Next/ });
+    expect(nextCard).toHaveFocus();
+    expect(returnFromMenu()).toBe(nextCard);
+  });
+
+  it('leaves the hero at the top if focus moved there before fresh Home arrived', async () => {
+    const cached: HomeResponse = {
+      ...home,
+      Hero: [{ Item: { Id: 'm1', Name: 'Alpha', Type: 'Movie' }, TrailerItemId: null }],
+    };
+    setCachedHome('user1', cached);
+    rememberSelection('user1', { itemId: 'e1', rowId: 'r1', scrollY: 400 });
+    const fresh = { ...cached, Rows: cached.Rows.slice(1) };
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      const ctx = makeContext(createFakeClient(routes({ 'Lumen/Home': fresh })), { layout: 'tv' });
+      const { container } = render(<HomeView ctx={ctx} />);
+      expect(scroll).toHaveBeenCalledWith({ top: 400 });
+      container.querySelector<HTMLElement>('.lmn-hero .lmn-autofocus')!.focus();
+      scroll.mockClear();
+      await waitFor(() => expect(screen.queryByRole('link', { name: /Pilot/ })).toBeNull());
+      expect(scroll).not.toHaveBeenCalledWith({ top: 400 });
+    } finally {
+      scroll.mockRestore();
+    }
   });
 
   it('renders catalog rows mixing library cards and request cards', async () => {

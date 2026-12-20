@@ -13,8 +13,7 @@ test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' });
 
 async function signInOnTv(page: Page): Promise<void> {
   await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
-  // No automatic slide changes: one would swap which slide's buttons are live partway through the walk. (The walk can
-  // still change slides itself with Left/Right on the pager, as a remote would; it only checks the current slide's.)
+  // Keep the current slide stationary while the walk visits every action.
   await page.route(/\/Lumen\/ClientConfig/, async (route) => {
     const response = await route.fetch();
     await route.fulfill({ response, json: { ...(await response.json()), HeroIntervalSeconds: 3600 } });
@@ -54,45 +53,22 @@ test("TV layout: the hero's Pause is reachable with no card below it", async ({ 
   await expect(start).toBeFocused();
   await expect(page.locator('#lmn-root .lmn-row').first()).toBeVisible();
 
-  // Along the hero as along a row: Play, More info, Pause, then the current title's bar. (On a TV Pause comes before the
-  // bars, on screen too; elsewhere it's after them.)
   const pause = hero.getByRole('button', { name: 'Pause slideshow' });
-  const bar = hero.getByRole('tab', { selected: true });
-  const pagerBox = (await hero.getByRole('tablist').boundingBox())!;
-  expect((await pause.boundingBox())!.x).toBeLessThan(pagerBox.x);
+  const bars = hero.locator('.lmn-hero__dash');
+  expect(await bars.count()).toBeGreaterThan(1);
+  await expect(hero.getByRole('tab')).toHaveCount(0);
+  await expect(bars.first()).toBeVisible();
   await page.keyboard.press('ArrowRight');
   await expect(hero.getByRole('button', { name: 'More info' })).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(pause).toBeFocused();
   await page.keyboard.press('ArrowRight');
-  await expect(bar).toBeFocused();
-  await expect(bar).toHaveAttribute('aria-label', /^Show /);
-  // The first title's bar: Left leaves the bars (no wrapping round to the last) and comes back to Pause.
-  await page.keyboard.press('ArrowLeft');
-  await expect(pause).toBeFocused();
-
-  // Every title's bar in turn; past the last, Right goes nowhere (no wrapping round to the first). Then back the same
-  // way to Pause, More info and Play.
-  const bars = hero.getByRole('tab');
-  const count = await bars.count();
-  expect(count).toBeGreaterThan(1);
-  for (let i = 0; i < count; i++) {
-    await page.keyboard.press('ArrowRight');
-    await expect(bars.nth(i)).toBeFocused();
-    await expect(bars.nth(i)).toHaveAttribute('aria-selected', 'true');
-  }
-  await page.keyboard.press('ArrowRight');
-  await expect(bars.nth(count - 1)).toBeFocused();
-  for (let i = count - 2; i >= 0; i--) {
-    await page.keyboard.press('ArrowLeft');
-    await expect(bars.nth(i)).toBeFocused();
-  }
-  await page.keyboard.press('ArrowLeft');
   await expect(pause).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(hero.getByRole('button', { name: 'More info' })).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(start).toBeFocused();
+  await expect(bars.first()).toHaveClass(/is-active/);
 
   const { unreachable } = await walkDpad(page, start);
   expect(unreachable.map((c) => c.name)).toEqual([]);
@@ -129,7 +105,7 @@ test('TV layout: Mark as unwatched asks; the D-pad moves between its buttons and
     await signInOnTv(page);
     await page.goto(`/web/#/details?id=${id}`);
     const details = page.locator('#lmn-root .lmn-details--movie');
-    // The page focuses its Play once loaded; the remote goes on from there.
+    // The page opens at the top with Back focused.
     await expect(details.locator('.lmn-autofocus')).toBeFocused();
     const watched = details.getByRole('button', { name: 'Watched', exact: true });
     await watched.focus();

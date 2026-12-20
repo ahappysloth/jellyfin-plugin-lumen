@@ -49,7 +49,7 @@ public sealed class HomeService : IHomeService
     /// The rows whose catalog titles show as landscape cards, and so get title logos over their art: Seerr's catalog rows
     /// and My Requests. (Top 10's and Trakt's are posters, which carry their titles.)
     /// </summary>
-    public static readonly IReadOnlySet<string> LogoRows = new HashSet<string>(StringComparer.Ordinal)
+    public static readonly IReadOnlySet<string> LogoRows = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         SectionTypes.CatalogTrending,
         SectionTypes.CatalogPopularMovies,

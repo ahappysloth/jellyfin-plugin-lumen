@@ -338,6 +338,10 @@ test('TV layout: Skip Intro takes the D-pad focus, OK presses it, and focus goes
   await page.keyboard.press('Shift'); // a key that does nothing: the controls are up for the arrows
   await page.locator('#lmn-root .lmn-player__next').focus();
   await page.keyboard.press('ArrowUp');
+  await expect(page.locator('#lmn-root').getByRole('slider', { name: 'Seek' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('.lmn-player__controls button').first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(skip).toBeFocused();
 
   await page.keyboard.press('Enter');
@@ -645,8 +649,13 @@ test.describe('the next-episode card', () => {
     await expect(page.locator('.lmn-player__top button:focus')).toHaveCount(1);
     const back = page.locator('#lmn-root').getByRole('button', { name: 'Back', exact: true });
     await back.focus();
+    const seek = page.locator('#lmn-root').getByRole('slider', { name: 'Seek' });
     await page.keyboard.press('ArrowDown');
-    await expect(page.locator('.lmn-player__bottom button:focus')).toHaveCount(1);
+    await expect(seek).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('.lmn-player__controls button').first()).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(seek).toBeFocused();
     await page.keyboard.press('ArrowUp');
     await expect(back).toBeFocused();
     await page.keyboard.press('ArrowRight');

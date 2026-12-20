@@ -202,6 +202,8 @@ test('TV layout: the D-pad reaches Back and Home, with Left and Right along the 
   // Home → a movie → an actor, as the remote would (OK on a card, then on the cast member).
   await page.evaluate((id) => (location.hash = `#/details?id=${id}`), items['Lumen Alpha']);
   const play = page.locator('#lmn-root .lmn-details--movie').getByRole('button', { name: 'Play', exact: true });
+  await expect(back(page)).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(play).toBeFocused();
 
   // One page in: Up from Play is Back, alone in its pill.
@@ -286,7 +288,7 @@ test("TV layout: the remote's Back on a details page opened on its own goes home
   const fresh = await page.context().newPage();
   await fresh.goto(`/web/#/details?id=${items['Lumen Alpha']}`);
   await expect(fresh.locator('html')).toHaveClass(/\blayout-tv\b/);
-  await expect(fresh.locator('#lmn-root .lmn-details--movie').getByRole('button', { name: 'Play', exact: true })).toBeFocused();
+  await expect(back(fresh)).toBeFocused();
 
   // Escape is a TV remote's Back to jellyfin-web in the TV layout (webOS's 461 and Tizen's 10009 too: the unit tests).
   await fresh.keyboard.press('Escape');

@@ -1,16 +1,19 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { registerSessionCache } from '../util/sessionCaches';
 import type { BaseItem } from '../api/types';
 import {
   FAVORITES_HASH,
   getServerName,
   HOME_HASH,
+  isBackKey,
   libraryHash,
   PREFERENCES_HASH,
+  replaceWith,
   SEARCH_HASH,
 } from '../compat/jellyfin';
 import { openContextMenu } from '../components/ContextMenu';
 import { Icon, type IconName } from '../components/icons';
+import { OPEN_POPUP } from '../components/useAutoFocus';
 import { LumenMark } from '../components/LumenMark';
 import { strings } from '../strings';
 import { rememberVeilName } from '../veil/veil';
@@ -61,6 +64,45 @@ async function loadNavData(ctx: ViewContext): Promise<NavData> {
 export function Nav({ ctx, active = 'home' }: { ctx: ViewContext; active?: NavActive }) {
   const [data, setData] = useState<NavData | null>(() => cache.get(ctx.userId) ?? null);
   const syncPlay = useSyncPlayState(ctx);
+
+  // Returning from details can reveal a cached library immediately. Register Back before paint,
+  // so a second press cannot reach the login entry while the TV handler is loading.
+  useLayoutEffect(() => {
+    if (ctx.layout !== 'tv') return;
+    let live = true;
+    let stop: (() => void) | undefined;
+    // Back must stay in Lumen even while the navigation chunk is pending or offline.
+    const fallback = (event: KeyboardEvent): void => {
+      if (
+        !isBackKey(event) ||
+        event.defaultPrevented ||
+        document.querySelector(OPEN_POPUP + ', .dialogContainer .dialog.opened')
+      )
+        return;
+      const home = document.querySelector('.lmn-home');
+      if (!home && !(ctx.config.HomeTakeover && window.history.state?.lmnPreview === location.hash)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const first = document.querySelector<HTMLElement>('.lmn-nav__pill .lmn-nav__item');
+      first?.focus({ preventScroll: true });
+      if (!home) {
+        first?.closest('.lmn-nav__pill')?.setAttribute('data-tv-browsing', '');
+        replaceWith(HOME_HASH);
+      }
+    };
+    document.addEventListener('keydown', fallback, true);
+    void import('./home/tvNavigation')
+      .then(({ tvNavigation }) => {
+        if (live) stop = tvNavigation(ctx.config);
+        document.removeEventListener('keydown', fallback, true);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      document.removeEventListener('keydown', fallback, true);
+      stop?.();
+    };
+  }, [ctx.layout, ctx.config]);
 
   // While the nav shows, phones get the tab bar: lumen.css pads pages and lifts jellyfin-web's now-playing bar.
   useEffect(() => {

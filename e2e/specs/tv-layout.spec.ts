@@ -48,6 +48,15 @@ test('TV layout: focus starts on the hero and arrow keys move through rows', asy
   await page.keyboard.press('ArrowUp');
   await expect(card).toHaveAttribute('data-item-id', id!);
 
+  await page.keyboard.press('Escape');
+  const homeTab = page.locator('.lmn-nav__pill .lmn-nav__item').first();
+  await expect(homeTab).toBeFocused();
+  await expect(homeTab).toHaveCSS('outline-style', 'none');
+  await page.keyboard.press('Escape');
+  await expect(homeTab).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(card).toHaveAttribute('data-item-id', id!);
+
   // OK resumes the selected movie directly from Continue Watching.
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(new RegExp(`#/details/video[?]id=${id}`, 'i'));
@@ -67,8 +76,8 @@ test('TV layout: D-pad Right moves from an episode row to its details link and b
   await page.goto(`/web/#/details?id=${items['Lumen Show']}`);
 
   const series = page.locator('#lmn-root .lmn-details--series');
-  // Play renders once the episodes have loaded; focus moves on to it from the Back button that stood in.
-  await expect(series.locator('.lmn-details__header .lmn-button--primary')).toBeFocused();
+  await expect(series.locator('.lmn-details__header .lmn-button--primary')).toBeVisible();
+  await expect(series.getByRole('button', { name: 'Back', exact: true })).toBeFocused();
   const row = series.locator('.lmn-episode').first();
   await expect(row).toBeVisible();
   // Start from the first episode row once focus put there stays there for a moment (nothing else takes it back
@@ -94,7 +103,7 @@ test('TV layout: a compact WebView keeps the top menu and the first row in view'
   await expect(play).toBeFocused();
   await expect(page.locator('.lmn-tabbar')).toBeHidden();
   await expect(page.locator('.lmn-nav__brand')).not.toHaveAttribute('href');
-  await expect.poll(() => page.locator('.lmn-hero').evaluate((hero) => hero.clientHeight / innerHeight)).toBeGreaterThanOrEqual(0.78);
+  await expect.poll(() => page.locator('.lmn-hero').evaluate((hero) => hero.clientHeight / innerHeight)).toBeGreaterThanOrEqual(0.91);
   await expect(page.locator('.lmn-row__title').first()).toBeInViewport();
   await page.keyboard.press('ArrowUp');
   await expect(page.locator('.lmn-nav__pill .lmn-nav__item').first()).toBeFocused();
@@ -107,4 +116,84 @@ test('TV layout: a compact WebView keeps the top menu and the first row in view'
   await page.keyboard.press('Escape');
   await page.keyboard.press('ArrowDown');
   await expect(play).toBeFocused();
+});
+
+test('TV layout: moving across the top switches libraries without leaving the menu', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  await login(page, ADMIN);
+  const tabs = page.locator('.lmn-nav__pill .lmn-nav__item');
+  await expect(page.locator('.lmn-hero__slide.is-current .lmn-autofocus')).toBeFocused();
+  await expect(tabs.nth(1)).toHaveAttribute('href', /topParentId/);
+  await page.keyboard.press('Escape');
+  await expect(tabs.first()).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(tabs.nth(1)).toHaveAttribute('aria-current', 'page');
+  await expect(tabs.nth(1)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(tabs.first()).toHaveAttribute('aria-current', 'page');
+  await expect(tabs.first()).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(tabs.nth(1)).toHaveAttribute('aria-current', 'page');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await expect(tabs.first()).toHaveAttribute('aria-current', 'page');
+  await expect(tabs.first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('.lmn-hero__slide.is-current .lmn-autofocus')).toBeFocused();
+});
+
+test('TV layout: Home Back stays in the app when the navigation chunk fails', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  let blocked = false;
+  await page.route(/lumen-chunk-tvNavigation-.*[.]js/, async (route) => {
+    blocked = true;
+    await route.abort();
+  });
+  await login(page, ADMIN);
+  await expect(page.locator('.lmn-hero__slide.is-current .lmn-autofocus')).toBeFocused();
+  await expect.poll(() => blocked).toBe(true);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.lmn-nav__pill .lmn-nav__item').first()).toBeFocused();
+  await expect(page).toHaveURL(/#\/home/);
+});
+
+test('TV layout: Home and More info open at the top without centering Play', async ({ page }) => {
+  await page.setViewportSize({ width: 854, height: 480 });
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  await login(page, ADMIN);
+  const hero = page.locator('.lmn-hero__slide.is-current');
+  await expect(hero.locator('.lmn-autofocus')).toBeFocused();
+  // Jellyfin's TV focus manager runs after focus and animates for 270ms.
+  await page.waitForTimeout(350);
+  await expect(page.locator('.lmn-hero')).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press('ArrowRight');
+  await expect(hero.getByRole('button', { name: 'More info' })).toBeFocused();
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await page.keyboard.press('Enter');
+  const header = page.locator('.lmn-details__header');
+  await expect(header.getByRole('button', { name: 'Back', exact: true })).toBeFocused();
+  await expect(header.locator('.lmn-button--primary')).toBeVisible();
+  await page.waitForTimeout(350);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await page.keyboard.press('ArrowDown');
+  await expect(header.locator('.lmn-button--primary')).toBeFocused();
+});
+
+test('TV layout: Back still returns Home after opening a title from a previewed library', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  await login(page, ADMIN);
+  await expect(page.locator('.lmn-hero .lmn-autofocus')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ArrowRight');
+  const card = page.locator('.lmn-browse-grid .lmn-card').first();
+  await expect(card).toBeVisible();
+  await card.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.lmn-details__topbar .lmn-autofocus')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(card).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.lmn-hero')).toBeVisible();
+  await expect(page.locator('.lmn-nav__pill .lmn-nav__item').first()).toBeFocused();
 });

@@ -58,6 +58,7 @@ for (const file of REQUIRED) {
 // The content-named chunks: the core, the player and the trailer preview (vite.config.ts).
 for (const chunk of [
   'main',
+  'tvNavigation',
   'PlayerView',
   'SegmentPrompts',
   'TrailerPreview',

@@ -108,11 +108,11 @@ describe('SeriesDetails', () => {
     expect(screen.getByRole('option', { name: 'Specials' })).toBeInTheDocument();
   });
 
-  it('focuses Play in TV layout once it has loaded', async () => {
+  it('keeps Back focused in TV layout when Play finishes loading', async () => {
     render(<DetailsView id="sr" ctx={makeContext(client(), { layout: 'tv' })} />);
 
-    const play = await screen.findByRole('button', { name: 'Play S1:E1' });
-    await waitFor(() => expect(play).toHaveFocus());
+    await screen.findByRole('button', { name: 'Play S1:E1' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Back' })).toHaveFocus());
   });
 });
 

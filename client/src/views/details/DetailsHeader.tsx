@@ -128,7 +128,7 @@ export function DetailsHeader(props: Props) {
       )}
       <div class="lmn-details__scrim" />
       <div class="lmn-details__topbar focuscontainer-x">
-        <BackHome onBack={props.onBack} />
+        <BackHome onBack={props.onBack} autoFocus />
         <LazyTrailerControls state={trailer} />
       </div>
       <div class="lmn-details__info">
@@ -165,7 +165,7 @@ export function DetailsHeader(props: Props) {
           {primary && (
             <button
               type="button"
-              class={`lmn-button lmn-button--primary lmn-autofocus${primary.busy ? ' is-busy' : ''}`}
+              class={`lmn-button lmn-button--primary${primary.busy ? ' is-busy' : ''}`}
               disabled={primary.busy}
               aria-busy={primary.busy ? 'true' : undefined}
               onClick={primary.onClick}

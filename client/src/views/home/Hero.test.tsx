@@ -314,12 +314,15 @@ describe('Hero', () => {
       expect(pause.parentElement!.lastElementChild).toBe(pause);
     });
 
-    it('puts Pause first on a TV, so the D-pad reaches it from the slide before the bars', () => {
+    it('shows progress without adding any TV remote stops', () => {
       document.documentElement.classList.add('layout-tv');
       try {
         const { container } = renderHero();
         const pause = screen.getByRole('button', { name: 'Pause slideshow' });
 
+        expect(screen.queryByRole('tablist')).toBeNull();
+        expect(pager(container).querySelectorAll('button, [tabindex]')).toHaveLength(0);
+        expect(pager(container).querySelectorAll('.lmn-hero__dash')).toHaveLength(2);
         expect(
           pause.compareDocumentPosition(pager(container)) & Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
@@ -331,7 +334,7 @@ describe('Hero', () => {
       }
     });
 
-    it('wraps round with the arrow keys, but on a TV lets the D-pad move on past either end', () => {
+    it('wraps round with the arrow keys on desktop', () => {
       renderHero();
       // Not consumed: jellyfin-web's D-pad (on window, skipping defaultPrevented) gets the key.
       const press = (tab: number, key: string) => fireEvent.keyDown(tabs()[tab]!, { key });
@@ -340,18 +343,6 @@ describe('Hero', () => {
       expect(tabs()[1]).toHaveAttribute('aria-selected', 'true');
       expect(press(1, 'ArrowRight')).toBe(false); // and back round to the first
       expect(tabs()[0]).toHaveAttribute('aria-selected', 'true');
-
-      document.documentElement.classList.add('layout-tv');
-      try {
-        expect(press(0, 'ArrowLeft')).toBe(true); // on to Pause
-        expect(tabs()[0]).toHaveAttribute('aria-selected', 'true');
-        expect(press(0, 'ArrowRight')).toBe(false); // the next title, as anywhere
-        expect(tabs()[1]).toHaveAttribute('aria-selected', 'true');
-        expect(press(1, 'ArrowRight')).toBe(true); // past the last: the D-pad's
-        expect(tabs()[1]).toHaveAttribute('aria-selected', 'true');
-      } finally {
-        document.documentElement.classList.remove('layout-tv');
-      }
     });
 
     it('names each bar after its title and follows the arrow keys', () => {
