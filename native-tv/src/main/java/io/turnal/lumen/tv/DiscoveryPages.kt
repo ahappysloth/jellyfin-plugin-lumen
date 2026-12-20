@@ -32,6 +32,19 @@ internal fun titleCount(count: Int) = if (count == 1) "1 title" else "$count tit
 
 private data class PageButton(val label: String, val icon: Int)
 
+@Composable
+private fun loadRelated(page: DetailPage, client: Jellyfin?, load: suspend Jellyfin.(String) -> List<Title>): (() -> Unit)? {
+    var attempt by remember { mutableIntStateOf(0) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(attempt) {
+        val id = page.original.id
+        if (page.related == null) page.related = if (client == null || id == null) emptyList()
+            else optionalSection { client.load(id) }
+        failed = page.related == null
+    }
+    return if (failed) ({ failed = false; attempt++ }) else null
+}
+
 /** An actor or crew member: portrait, life dates, biography, then the library titles they're in, newest first. */
 @Composable
 internal fun PersonDetails(page: DetailPage, client: Jellyfin?, back: () -> Unit, open: (Title) -> Unit) {
@@ -43,16 +56,12 @@ internal fun PersonDetails(page: DetailPage, client: Jellyfin?, back: () -> Unit
     LaunchedEffect(Unit) {
         if (page.info == null && client != null) page.info = optionalSection { client.info(page.original) } ?: TitleInfo(page.original)
     }
-    LaunchedEffect(Unit) {
-        val id = page.original.id
-        if (page.related == null) page.related = if (client == null || id == null) emptyList()
-            else optionalSection { client.personTitles(id) }.orEmpty()
-    }
+    val failed = loadRelated(page, client) { id -> personTitles(id) }
     val buttons = buildList {
         add(PageButton("Back", R.drawable.ic_chevron_left))
         if (long) add(PageButton(if (page.expanded) "Show less" else "Read more", R.drawable.ic_info))
     }
-    GridPage(page, client, back, open, "Known for", "Nothing with this person in your library.", buttons,
+    GridPage(page, client, back, open, failed, "Known for", "Nothing with this person in your library.", buttons,
         press = { if (it == 0) back() else page.expanded = !page.expanded }, bio = scroll.takeIf { page.expanded }) { focused ->
         Row(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 24.dp, bottom = 26.dp),
             horizontalArrangement = Arrangement.spacedBy(32.dp)) {
@@ -83,13 +92,9 @@ internal fun CollectionDetails(page: DetailPage, client: Jellyfin?, back: () -> 
     LaunchedEffect(Unit) {
         if (!genre && page.info == null && client != null) page.info = optionalSection { client.info(page.original) } ?: TitleInfo(page.original)
     }
-    LaunchedEffect(Unit) {
-        val id = page.original.id
-        if (page.related == null) page.related = if (client == null || id == null) emptyList()
-            else optionalSection { client.collectionTitles(id, genre) }.orEmpty()
-    }
+    val failed = loadRelated(page, client) { id -> collectionTitles(id, genre) }
     val buttons = listOf(PageButton("Back", R.drawable.ic_chevron_left))
-    GridPage(page, client, back, open, if (genre) "In this genre" else "In this collection", "No titles found.", buttons,
+    GridPage(page, client, back, open, failed, if (genre) "In this genre" else "In this collection", "No titles found.", buttons,
         press = { back() }, bio = null) { focused ->
         Box(Modifier.fillMaxWidth().height(360.dp)) {
             Artwork(client, if (title.backdrop != null) title else title.copy(backdrop = items.firstOrNull()?.backdrop), large = true)
@@ -132,7 +137,7 @@ private fun PageButtons(buttons: List<PageButton>, focused: Int?, press: (Int) -
  * the header's button in positions[HEADER], the grid's card in positions[RELATED].
  */
 @Composable
-private fun GridPage(page: DetailPage, client: Jellyfin?, back: () -> Unit, open: (Title) -> Unit,
+private fun GridPage(page: DetailPage, client: Jellyfin?, back: () -> Unit, open: (Title) -> Unit, retry: (() -> Unit)?,
                      label: String, empty: String, buttons: List<PageButton>, press: (Int) -> Unit,
                      bio: ScrollState?, header: @Composable (Int?) -> Unit) {
     val items = page.related
@@ -168,9 +173,11 @@ private fun GridPage(page: DetailPage, client: Jellyfin?, back: () -> Unit, open
             KeyEvent.KEYCODE_DPAD_LEFT -> page.positions[SectionRow.HEADER] = (button - 1).coerceAtLeast(0)
             KeyEvent.KEYCODE_DPAD_RIGHT -> page.positions[SectionRow.HEADER] = (button + 1).coerceAtMost(buttons.lastIndex)
             KeyEvent.KEYCODE_DPAD_UP -> scrollBio(-1)
-            KeyEvent.KEYCODE_DPAD_DOWN -> if (!scrollBio(1) && size > 0) {
-                page.row = SectionRow.RELATED
-                moveGrid(cursor)
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (!scrollBio(1)) {
+                if (retry != null) retry() else if (size > 0) {
+                    page.row = SectionRow.RELATED
+                    moveGrid(cursor)
+                }
             }
             else -> return@onPreviewKeyEvent false
         } else when (event.keyCode) {
@@ -193,6 +200,7 @@ private fun GridPage(page: DetailPage, client: Jellyfin?, back: () -> Unit, open
                         modifier = Modifier.padding(bottom = 10.dp))
                 }
                 when {
+                    retry != null -> Text("Couldn’t load titles. Press Down to retry.", Modifier.padding(start = Gutter), color = Muted)
                     items == null -> Text("Loading…", Modifier.padding(start = Gutter), color = Muted)
                     items.isEmpty() -> Text(empty, Modifier.padding(start = Gutter), color = Muted)
                 }

@@ -20,6 +20,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -65,7 +66,7 @@ internal fun TrailerPreview(title: Title, client: Jellyfin?, seconds: Int) {
         delay(seconds * 1000L)
         due = true
     }
-    if (!due || finished) return
+    if (!due || finished || LocalRevealingHome.current) return
     val trailer = title.trailer
     val uri = (trailer ?: Trailer()).uri(client) ?: return
     val player = remember {
@@ -82,16 +83,18 @@ internal fun TrailerPreview(title: Title, client: Jellyfin?, seconds: Int) {
             override fun onRenderedFirstFrame() { ready = true }
             override fun onPlayerError(error: PlaybackException) { finished = true }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) finished = true
+                if (playbackState == Player.STATE_ENDED ||
+                    (playbackState == Player.STATE_READY && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)))
+                    finished = true
             }
         })
-        player.volume = level
+        player.volume = 0f
         player.setMediaItem(MediaItem.fromUri(uri))
         player.prepare()
         player.playWhenReady = true
         onDispose { player.release() }
     }
-    SideEffect { player.volume = level }
+    SideEffect { player.volume = if (ready) level else 0f }
     // A TextureView follows Compose clipping and leaves the text, scrim and controls above the video.
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().alpha(if (ready) 1f else 0f),
         contentAlignment = Alignment.Center) {

@@ -118,7 +118,12 @@ internal fun firstRegularEpisode(data: JSONObject): Title? {
 internal fun titles(data: JSONObject) = data.availableItems().map { it.libraryTitle() }
 
 internal data class Collection(val label: String, val kind: String, val id: String? = null)
-internal data class Page(val items: List<Title>, val total: Int)
+internal data class Page(val items: List<Title>, val total: Int, val received: Int = items.size) {
+    // Server offsets include missing and virtual items even though the grid hides them.
+    fun nextOffset(start: Int) = (start + received).takeIf { received > 0 && it < total }
+}
+
+internal fun browsePage(data: JSONObject) = Page(titles(data), data.getInt("TotalRecordCount"), data.objects("Items").size)
 
 internal fun collections(data: JSONObject) = data.objects("Items").mapNotNull {
     val kind = when (it.text("CollectionType")) {

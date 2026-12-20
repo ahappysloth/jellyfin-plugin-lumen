@@ -218,7 +218,8 @@ internal fun historyDays(played: List<Played>, zone: ZoneId = ZoneId.systemDefau
             entries += if (count == 1) HistoryEntry(id, item.title, item.title)
             else {
                 val show = item.seriesName.ifBlank { item.title.name.substringBefore("  ·  ") }
-                HistoryEntry("${item.seriesId}/$id", item.title.copy(name = "$show  ·  $count episodes"),
+                HistoryEntry("${item.seriesId}/$id", Title("$show  ·  $count episodes", "Series", item.seriesId,
+                    backdrop = item.title.backdrop, poster = item.title.poster),
                     Title(show, "Series", item.seriesId))
             }
             i = end

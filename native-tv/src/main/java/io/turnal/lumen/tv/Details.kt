@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
 internal enum class SectionRow { HEADER, PLAY, SEASONS, EPISODES, ABOUT, CAST, RELATED }
 
 // Keep the cursor and loaded rows when backing out of a recommendation or the player.
-internal class DetailPage(val original: Title) {
+internal class DetailPage(val original: Title, demo: Boolean = false) {
     var action by mutableStateOf<DetailAction?>(null)
     var trailer by mutableStateOf<Trailer?>(null)
     var extraSeasons by mutableStateOf<RequestOffer?>(null)
@@ -38,7 +38,7 @@ internal class DetailPage(val original: Title) {
     var seasons by mutableStateOf<List<Title>?>(null)
     var season by mutableStateOf<Title?>(null)
     var episodes by mutableStateOf<List<Title>?>(null)
-    var row by mutableStateOf(SectionRow.HEADER)
+    var row by mutableStateOf(if (original.playable || demo) SectionRow.PLAY else SectionRow.HEADER)
     var expanded by mutableStateOf(false)
     val positions = mutableStateMapOf<SectionRow, Int>()
 
@@ -128,7 +128,7 @@ internal fun Details(page: DetailPage, client: Jellyfin?, library: Library, back
         if (related.isNotEmpty()) add(SectionRow.RELATED)
     }
     val sections = rows - SectionRow.PLAY
-    val row = page.row
+    val row = page.row.takeIf { it in rows } ?: SectionRow.HEADER
     val header = row == SectionRow.HEADER || row == SectionRow.PLAY
     val index = page.positions[row] ?: 0
     val soundFocused = row == SectionRow.PLAY && action == DetailAction.SOUND

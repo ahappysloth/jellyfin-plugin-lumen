@@ -34,9 +34,9 @@ internal fun Search(client: Jellyfin?, visible: Boolean, inMenu: Boolean, toMenu
     val list = rememberLazyListState()
     var query by remember { mutableStateOf("") }
     var inField by remember { mutableStateOf(true) }
-    var results by remember { mutableStateOf<List<SearchSection>?>(null) }
+    var results by remember(query) { mutableStateOf<List<SearchSection>?>(null) }
     var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf(false) }
+    var error by remember(query) { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     var row by remember { mutableIntStateOf(0) }
     val positions = remember { mutableStateMapOf<Int, Int>() }

@@ -1,5 +1,7 @@
 package io.turnal.lumen.tv
 
+import androidx.media3.extractor.SeekMap
+import androidx.media3.extractor.SeekPoint
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -10,6 +12,89 @@ import org.junit.Test
 import java.util.concurrent.TimeUnit
 
 class StreamingTest {
+    @Test fun resumeRetriesOnlyWhenTheFirstMatroskaFrameIsFarAhead() {
+        val startup = PlaybackStartup(false)
+        startup.firstTimestamp(31, "video/x-matroska")
+        assertFalse(startup.lateMatroskaFrame)
+        startup.firstTimestamp(4091, "video/mp4")
+        assertFalse(startup.lateMatroskaFrame)
+        startup.firstTimestamp(4091, "video/x-matroska")
+        assertTrue(startup.lateMatroskaFrame)
+    }
+
+    @Test fun prerollRetriesOnceAndPreservesPauseWithoutReusingOldReadiness() {
+        val first = PlaybackStartup(false)
+        first.ready(true)
+        first.pause()
+        first.firstTimestamp(4091, "video/x-matroska")
+        val next = requireNotNull(first.earlierCue())
+        assertTrue(next.stayPaused)
+        next.frame()
+        assertFalse(next.canStart)
+        next.ready(true)
+        assertTrue(next.canStart)
+        next.firstTimestamp(4091, "video/x-matroska")
+        assertNull(next.earlierCue())
+    }
+
+    @Test fun prerollReadsAnEarlierClusterOnlyAtTheResumePoint() {
+        val cues = object : SeekMap {
+            override fun isSeekable() = true
+            override fun getDurationUs() = 20_000_000L
+            override fun getSeekPoints(timeUs: Long): SeekMap.SeekPoints {
+                val cue = timeUs / 6_000_000
+                return SeekMap.SeekPoints(SeekPoint(cue * 6_000_000, cue * 1000))
+            }
+        }
+        val retry = ResumeSeekMap(cues, 7_909_000)
+        assertEquals(1000L, cues.getSeekPoints(7_909_000).first.position)
+        assertEquals(0L, retry.getSeekPoints(7_909_000).first.position)
+        assertEquals(1000L, retry.getSeekPoints(8_000_000).first.position)
+        assertEquals(0L, ResumeSeekMap(cues, 500_000).getSeekPoints(500_000).first.position)
+    }
+
+    @Test fun readyAudioWaitsForVideoAndAFirstFrameWaitsForBuffering() {
+        val audioFirst = PlaybackStartup(false)
+        audioFirst.ready(true)
+        assertFalse(audioFirst.canStart)
+        audioFirst.frame()
+        assertTrue(audioFirst.canStart)
+        assertFalse(audioFirst.stayPaused)
+
+        val videoFirst = PlaybackStartup(false)
+        videoFirst.frame()
+        assertFalse(videoFirst.canStart)
+        videoFirst.ready(true)
+        assertTrue(videoFirst.canStart)
+    }
+
+    @Test fun rebufferingAndLeavingTheAppDuringStartupDoNotStartAudio() {
+        val startup = PlaybackStartup(false)
+        startup.ready(true)
+        startup.ready(false)
+        startup.frame()
+        assertFalse(startup.canStart)
+        startup.pause()
+        startup.ready(true)
+        assertTrue(startup.canStart)
+        assertTrue(startup.stayPaused)
+        assertTrue(PlaybackStartup(true).stayPaused)
+    }
+
+    @Test fun audioOnlyTrailerCannotSatisfyFirstFrameGate() {
+        assertTrue(missingRenderer(false, false, listOf(true), -1))
+        assertFalse(missingRenderer(true, false, emptyList(), -1))
+    }
+
+    @Test fun persistentTimestampGapStillAllowsDirectPlayback() {
+        val retry = PlaybackStartup(false, preroll = true)
+        retry.firstTimestamp(4091, "video/x-matroska")
+        assertNull(retry.earlierCue())
+        retry.frame()
+        retry.ready(true)
+        assertTrue(retry.canStart)
+    }
+
     @Test fun audioOnlyPlaybackAndUnavailableTracksNeedFallback() {
         assertTrue(missingRenderer(false, true, listOf(true), 0))
         assertTrue(missingRenderer(true, true, listOf(true, false), 1))
@@ -21,11 +106,26 @@ class StreamingTest {
     @Test fun nextEpisodeLookupWaitsForQueuedStops() = runBlocking {
         val client = Jellyfin("https://example.com", "tv")
         val stream = Stream("", "a", "a", "session", false, emptyList(), emptyList(), null, null, null)
-        client.stopping(stream)
+        val pending = client.stopping(stream)
+        val stop = client.stopping(stream)
+        client.stopped(stream, pending, delivered = true)
         val lookup = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { client.awaitStops() }
         assertFalse(lookup.isCompleted)
-        client.stopped(stream)
+        client.stopped(stream, stop, delivered = true)
         kotlinx.coroutines.withTimeout(1000) { lookup.await() }
+    }
+
+    @Test fun failedStopKeepsLocalResumePointUntilASuccessfulReport() {
+        val client = Jellyfin("https://example.com", "tv")
+        val title = Title("Film", "Movie", "a", positionMs = 10000)
+        val stream = Stream("", "a", "a", "session", false, emptyList(), emptyList(), null, null, null)
+        client.savePosition("a", 30000)
+        client.stopped(stream, client.stopping(stream), delivered = false)
+        client.reconcile(title)
+        assertEquals(30000L, client.resumePosition(title))
+        client.stopped(stream, client.stopping(stream), delivered = true)
+        client.reconcile(title)
+        assertEquals(10000L, client.resumePosition(title))
     }
 
     @Test fun newerServerProgressWinsAfterTheStopReportFinishes() {
@@ -33,10 +133,10 @@ class StreamingTest {
         val title = Title("Film", "Movie", "a", positionMs = 30000)
         val stream = Stream("", "a", "a", "session", false, emptyList(), emptyList(), null, null, null)
         client.savePosition("a", 10000)
-        client.stopping(stream)
+        val pending = client.stopping(stream)
         client.reconcile(title)
         assertEquals(10000L, client.resumePosition(title))
-        client.stopped(stream)
+        client.stopped(stream, pending, delivered = true)
         client.reconcile(title)
         assertEquals(30000L, client.resumePosition(title))
     }

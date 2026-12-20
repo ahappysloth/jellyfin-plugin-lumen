@@ -107,6 +107,7 @@ internal fun Browse(tab: Tab, client: Jellyfin?, visible: Boolean, inMenu: Boole
     var total by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf(false) }
+    var nextOffset by remember { mutableStateOf<Int?>(null) }
     var start by remember { mutableIntStateOf(0) }
     var tool by remember { mutableIntStateOf(-1) }
     var choosing by remember { mutableIntStateOf(-1) }
@@ -123,6 +124,7 @@ internal fun Browse(tab: Tab, client: Jellyfin?, visible: Boolean, inMenu: Boole
         start = 0
         selected = 0
         items = emptyList()
+        nextOffset = null
         total = 0
     }
     fun activate(index: Int) {
@@ -158,7 +160,8 @@ internal fun Browse(tab: Tab, client: Jellyfin?, visible: Boolean, inMenu: Boole
                 ?: if (boxSets) Page(emptyList(), 0)
                 else samplePage(tab.collection, favorites, "", sort, shownFilter).narrowed(shownNarrow)
             items = if (start == 0) page.items else items + page.items
-            total = if (page.items.isEmpty()) items.size else page.total
+            nextOffset = page.nextOffset(start)
+            total = nextOffset?.let { items.size + page.total - it } ?: items.size
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
@@ -166,8 +169,8 @@ internal fun Browse(tab: Tab, client: Jellyfin?, visible: Boolean, inMenu: Boole
         }
         loading = false
     }
-    LaunchedEffect(selected, items.size) {
-        if (selected >= items.size - 12 && items.size < total && !error) start = items.size
+    LaunchedEffect(selected, nextOffset) {
+        if (selected >= items.size - 12 && !error) nextOffset?.let { start = it }
     }
     LaunchedEffect(tools.size) { if (tool > tools.lastIndex) tool = tools.lastIndex }
     if (!visible) return

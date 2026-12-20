@@ -8,7 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -31,31 +31,57 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 private val brandEase = CubicBezierEasing(.22f, 1f, .36f, 1f)
-private val liftEase = CubicBezierEasing(.76f, 0f, .24f, 1f)
+// A gentler midpoint keeps the edge from jumping across a large TV in just a few frames.
+private val liftEase = CubicBezierEasing(.55f, 0f, .35f, 1f)
+internal val LocalRevealingHome = compositionLocalOf { false }
 
-// Keep the same timing as the web veil. Home loads underneath it.
+// Allow one and a half display intervals, including TVs running their UI at 24 or 30 Hz.
+internal fun smoothFrameLimitNanos(refreshRate: Float) =
+    (1_500_000_000.0 / refreshRate.coerceIn(24f, 60f)).toLong()
+
+// Home data can be ready while the first layout and image uploads still occupy the UI thread.
+private suspend fun awaitLayoutFrames(refreshRate: Float) {
+    val limit = smoothFrameLimitNanos(refreshRate)
+    withTimeoutOrNull(350) {
+        var previous = withFrameNanos { it }
+        var smooth = 0
+        while (smooth < 4) {
+            val now = withFrameNanos { it }
+            smooth = if (now - previous <= limit) smooth + 1 else 0
+            previous = now
+        }
+    }
+}
+
 @Composable
-internal fun StartupVeil(ready: Boolean) {
-    var finished by remember { mutableStateOf(false) }
-    if (finished) return
+internal fun StartupVeil(ready: Boolean, finish: () -> Unit) {
+    val view = androidx.compose.ui.platform.LocalView.current
     val canLift by rememberUpdatedState(ready)
     val enter = remember { Animatable(0f) }
     val lift = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         enter.animateTo(1f, tween(600, easing = brandEase))
         // Reveal the existing loading and recovery UI even if the server is slow.
-        withTimeoutOrNull(7900) { snapshotFlow { canLift }.first { it } }
+        withTimeoutOrNull(7900) {
+            snapshotFlow { canLift }.first { it }
+            awaitLayoutFrames(view.display?.refreshRate ?: 60f)
+        }
+        if (BuildConfig.BUILD_TYPE == "benchmark") android.util.Log.i("LumenTV", "Veil lift ${android.os.SystemClock.uptimeMillis()}")
         lift.animateTo(1f, tween(850, easing = LinearEasing))
-        finished = true
+        if (BuildConfig.BUILD_TYPE == "benchmark") android.util.Log.i("LumenTV", "Veil gone ${android.os.SystemClock.uptimeMillis()}")
+        finish()
     }
     Box(Modifier.fillMaxSize().graphicsLayer {
         translationY = -(size.height + 40.dp.toPx()) * liftEase.transform(lift.value)
-    }.background(Color.Black).drawBehind {
+    }.background(Color.Black).drawWithCache {
         val edge = 3.dp.toPx()
         val glow = 32.dp.toPx()
-        drawRect(Accent, Offset(0f, size.height - edge), Size(size.width, edge))
-        drawRect(Brush.verticalGradient(listOf(Accent.copy(alpha = .48f), Color.Transparent),
-            size.height, size.height + glow), Offset(0f, size.height), Size(size.width, glow))
+        val brush = Brush.verticalGradient(listOf(Accent.copy(alpha = .48f), Color.Transparent),
+            size.height, size.height + glow)
+        onDrawBehind {
+            drawRect(Accent, Offset(0f, size.height - edge), Size(size.width, edge))
+            drawRect(brush, Offset(0f, size.height), Size(size.width, glow))
+        }
     }, contentAlignment = Alignment.Center) {
         Box(Modifier.graphicsLayer {
             alpha = enter.value * (1f - (lift.value * 850 / 350).coerceAtMost(1f))

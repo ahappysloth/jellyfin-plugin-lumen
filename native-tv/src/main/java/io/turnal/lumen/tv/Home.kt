@@ -23,7 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.tv.material3.Text
 
-// Opening on key-down lets the newly focused Back button receive the same press's key-up.
+// Opening on key-down lets the new page activate its focused button on the same press's key-up.
 internal inline fun handleSelect(code: Int, action: Int, canceled: Boolean, select: () -> Unit): Boolean {
     if (code != KeyEvent.KEYCODE_DPAD_CENTER && code != KeyEvent.KEYCODE_ENTER) return false
     if (action == KeyEvent.ACTION_UP && !canceled) select()
@@ -47,7 +47,7 @@ internal fun Home(initial: Library, client: Jellyfin?, launch: String? = null, c
     val poster = remember { PosterSelection() }
     val watch = LocalWatchNext.current
     val pages = remember { mutableStateListOf<DetailPage>() }
-    fun open(title: Title) { pages.add(DetailPage(title)) }
+    fun open(title: Title) { pages.add(DetailPage(title, demo = client == null)) }
     var playing by remember { mutableStateOf<PlayTarget?>(null) }
     var data by remember(initial) { mutableStateOf(initial) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -55,7 +55,7 @@ internal fun Home(initial: Library, client: Jellyfin?, launch: String? = null, c
         if (refresh == 0 || playing != null || client == null) return@LaunchedEffect
         client.awaitStops()
         // Preserve the hero and current tab while refreshing the membership of Continue Watching.
-        val updated = optionalSection { parseHome(client.request("Lumen/Home")) } ?: return@LaunchedEffect
+        val updated = optionalSection { client.homeData() } ?: return@LaunchedEffect
         data = data.copy(shelves = updated.shelves)
     }
     var launcherStart by remember { mutableIntStateOf(0) }
@@ -66,30 +66,37 @@ internal fun Home(initial: Library, client: Jellyfin?, launch: String? = null, c
         if (launch == null || client == null) return@LaunchedEffect
         val id = watch?.item(launch)
         if (id != null) {
+            client.awaitStops()
             val item = optionalSection { client.request("Items/$id").libraryTitle() }
             if (item?.playable == true) {
                 poster.menu = null
                 pages.clear()
                 account = AccountPage.CLOSED
-                client.savePosition(id, item.positionMs)
+                client.reconcile(item)
                 launcherStart++
                 playing = PlayTarget(item)
             }
         }
         consume()
     }
-    LaunchedEffect(watch?.enabled) {
-        if (watch?.enabled == true) data.shelves.firstOrNull { it.continuing }?.titles
+    val revealing = LocalRevealingHome.current
+    LaunchedEffect(watch?.enabled, revealing) {
+        // A launcher shortcut can already be playing while the veil lifts. Its player owns that slot.
+        if (!revealing && watch?.enabled == true) data.shelves.firstOrNull { it.continuing }?.titles
+            ?.filter { it.canSeedWatchNext(playing?.title) }
             ?.map { it.copy(positionMs = client?.resumePosition(it) ?: it.positionMs) }
             ?.filter { canContinue(it.positionMs, it.durationMs) }?.take(5)?.asReversed()?.forEach {
                 watch.record(it, it.positionMs, it.durationMs, false, null)
             }
     }
-    val badges = requestBadges(client, active)
-    if (active && client != null && poster.menu == null) NativeUpdates()
+    val badges = requestBadges(client, active && !revealing)
+    if (!revealing && active && client != null && poster.menu == null) NativeUpdates()
     CompositionLocalProvider(LocalArtwork provides artwork, LocalPreviewSound provides remember { PreviewSound() },
         LocalPoster provides poster, LocalBadges provides badges) {
-        Box(Modifier.fillMaxSize().onPreviewKeyEvent { playing == null && poster.intercept(it.nativeKeyEvent) }) {
+        // Cache the stationary page only during the lift so each frame can reuse the artwork.
+        val pageLayer = if (revealing) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            else Modifier
+        Box(Modifier.fillMaxSize().then(pageLayer).onPreviewKeyEvent { playing == null && poster.intercept(it.nativeKeyEvent) }) {
             Browser(data, client, active, open = ::open, play = { playing = PlayTarget(it) },
                 account = { account = AccountPage.MENU })
             if (account != AccountPage.CLOSED) {
@@ -106,7 +113,13 @@ internal fun Home(initial: Library, client: Jellyfin?, launch: String? = null, c
             key(launcherStart) {
                 Playback(target, client) {
                     playing = null
-                    if (target.title.kind != "Trailer") refresh++
+                    if (target.title.kind != "Trailer") {
+                        pages.lastOrNull()?.apply {
+                            info = null
+                            episodes = null
+                        }
+                        refresh++
+                    }
                 }
             }
         }

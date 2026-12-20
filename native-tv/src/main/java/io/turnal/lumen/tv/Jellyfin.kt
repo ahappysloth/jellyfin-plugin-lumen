@@ -1,7 +1,12 @@
 package io.turnal.lumen.tv
 
 import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
@@ -23,12 +28,44 @@ internal class Jellyfin(
     device: String,
     token: String? = null,
 ) {
+    var trackDefaults: TrackDefaults? = null
+    private val defaultsLock = Mutex()
+    private var profileLoaded = false
+
+    // Share a foreground refresh with a cold launcher start. A canceled read leaves the next caller free to retry.
+    suspend fun playbackDefaults(refresh: Boolean = false): TrackDefaults? = defaultsLock.withLock {
+        if (refresh || !profileLoaded) {
+            val previous = trackDefaults
+            try {
+                val fresh = readDefaults()
+                if (trackDefaults === previous) trackDefaults = fresh
+                profileLoaded = true
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                // Older plugins use local series preferences. A temporary failure must not revive stale picks.
+                if ((error as? ServerError)?.status == 404) profileLoaded = true
+                else {
+                    profileLoaded = false
+                    if (trackDefaults == null) trackDefaults = TrackDefaults("default", "off", false)
+                }
+            }
+        }
+        trackDefaults
+    }
+
     private val positions = androidx.compose.runtime.mutableStateMapOf<String, Long>()
-    private val pendingStops = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
+    private val pendingStops = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val unsynced = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     fun resumePosition(title: Title) = title.id?.let { positions[it] } ?: title.positionMs
     fun savePosition(id: String, ms: Long) { positions[id] = ms }
-    fun stopping(stream: Stream) { pendingStops[stream.session] = kotlinx.coroutines.CompletableDeferred() }
-    fun stopped(stream: Stream) { pendingStops.remove(stream.session)?.complete(Unit) }
+    fun stopping(stream: Stream) = CompletableDeferred<Unit>().also { pendingStops[stream.session] = it }
+    fun stopped(stream: Stream, pending: CompletableDeferred<Unit>, delivered: Boolean) {
+        // A failed report leaves the local position authoritative until a later report succeeds.
+        if (delivered) unsynced.remove(stream.itemId) else unsynced.add(stream.itemId)
+        pendingStops.remove(stream.session, pending)
+        pending.complete(Unit)
+    }
 
     // A completed episode changes Next Up as well as its own position. Wait for all queued stops.
     suspend fun awaitStops() {
@@ -38,7 +75,7 @@ internal class Jellyfin(
     // A details request racing the final report can still contain the previous position.
     fun reconcile(title: Title) {
         val id = title.id ?: return
-        if (id in positions && pendingStops.isEmpty()) positions[id] = title.positionMs
+        if (id in positions && id !in unsynced && pendingStops.isEmpty()) positions[id] = title.positionMs
     }
 
     private val auth = "MediaBrowser Client=\"Lumen Native\", Device=\"Android TV\", DeviceId=\"$device\", Version=\"${BuildConfig.VERSION_NAME}\"" +
@@ -55,10 +92,13 @@ internal class Jellyfin(
     internal suspend fun request(path: String, body: JSONObject? = null) =
         fetch(path, body) { JSONObject(it) }
 
-    internal suspend fun <T> fetch(path: String, body: JSONObject? = null, parse: (String) -> T) = withContext(Dispatchers.IO) {
+    internal suspend fun <T> fetch(path: String, body: JSONObject? = null, timeoutSeconds: Long = 0,
+                                   parse: (String) -> T) = withContext(Dispatchers.IO) {
         val request = Request.Builder().url("$base/$path")
         if (body != null) request.post(body.toString().toRequestBody("application/json".toMediaType()))
-        http.newCall(request.build()).execute().use { response ->
+        val call = http.newCall(request.build())
+        if (timeoutSeconds > 0) call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
+        call.execute().use { response ->
             if (!response.isSuccessful) throw ServerError(response.code)
             parse(response.body!!.string())
         }
@@ -83,6 +123,7 @@ internal class Jellyfin(
         if (enabled) builder.post(ByteArray(0).toRequestBody()) else builder.delete()
         http.newCall(builder.build()).execute().use {
             if (!it.isSuccessful) throw ServerError(it.code)
+            if (!favorite) unsynced.remove(id)
         }
     }
 
@@ -106,8 +147,10 @@ internal class Jellyfin(
         throw ServerError(408)
     }
 
+    suspend fun homeData() = fetch("Lumen/Home") { parseHome(JSONObject(it)) }
+
     suspend fun home(): Library {
-        val data = parseHome(request("Lumen/Home"))
+        val data = homeData()
         if (data.featured.isEmpty()) return data
         val config = try { request("Lumen/ClientConfig") } catch (_: IOException) { return data }
         return if (config.optBoolean("TrailerPreview"))
@@ -135,7 +178,7 @@ internal class Jellyfin(
         if (term.isNotBlank()) path.addQueryParameter("searchTerm", term.trim())
         path.narrow(narrow)
         val data = request(path.build().toString().removePrefix("$base/"))
-        return Page(titles(data), data.getInt("TotalRecordCount"))
+        return browsePage(data)
     }
 
     suspend fun seasons(id: String) = titles(request("Shows/$id/Seasons"))
