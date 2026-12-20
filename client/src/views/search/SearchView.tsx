@@ -243,7 +243,13 @@ export function SearchView({ initialQuery, ctx }: { initialQuery: string; ctx: V
           <LoadError
             message={secondaryStrings.searchFailed}
             onRetry={() => {
-              if (ctx.layout === 'tv') field.current?.focus();
+              if (ctx.layout === 'tv') {
+                // Keep the remote on Search without summoning the keyboard during a retry.
+                const tab = document.querySelector<HTMLElement>(
+                  '.lmn-nav__pill .lmn-nav__item[aria-current]',
+                );
+                (tab ?? field.current)?.focus();
+              }
               setResults(null);
               setAttempt((n) => n + 1);
             }}

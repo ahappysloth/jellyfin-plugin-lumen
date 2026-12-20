@@ -612,6 +612,14 @@ test('TV layout: the D-pad reaches Lumen’s settings tabs and moves between the
   await expect.poll(() => card.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   await page.keyboard.press('ArrowUp');
   await expect(storage).toBeFocused();
+
+  // During a rescan Refresh is disabled but the last report is still visible.
+  const refresh = card.getByRole('button', { name: 'Refresh' });
+  await refresh.evaluate((button: HTMLButtonElement) => { button.disabled = true; });
+  await page.keyboard.press('ArrowDown');
+  await expect(card.locator('.lmna-storage__stop').first()).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(storage).toBeFocused();
 });
 
 test('the Dashboard wears Lumen’s look, and only on admin pages', async ({ page, isMobile }) => {
