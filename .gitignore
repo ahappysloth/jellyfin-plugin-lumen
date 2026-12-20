@@ -11,3 +11,7 @@ e2e/playwright-report/
 e2e/fixtures/media/
 e2e/.state.json
 tv/DEVICES.local.md
+native-tv/.gradle/
+native-tv/.kotlin/
+native-tv/build/
+native-tv/local.properties
