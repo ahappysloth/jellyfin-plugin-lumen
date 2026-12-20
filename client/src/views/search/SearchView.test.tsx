@@ -55,7 +55,14 @@ describe('SearchView', () => {
     expect(account).toHaveFocus();
   });
 
-  it('restores TV focus before retrying a failed search', async () => {
+  it('restores TV focus to the tab without opening the keyboard on retry', async () => {
+    render(
+      <div class="lmn-nav__pill">
+        <button class="lmn-nav__item" aria-current="page">
+          Search
+        </button>
+      </div>,
+    );
     const client = createFakeClient(() => Promise.reject(new Error('offline')));
     render(<SearchView initialQuery="alp" ctx={makeContext(client, { layout: 'tv' })} />);
     await flush();
@@ -64,7 +71,7 @@ describe('SearchView', () => {
     client.respond = routes({ Items: items, Persons: { Items: [] } });
     fireEvent.click(retry);
     await flush();
-    expect(screen.getByRole('searchbox')).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Search' })).toHaveFocus();
     expect(screen.getByRole('link', { name: 'Lumen Alpha' })).toBeInTheDocument();
   });
 

@@ -43,6 +43,8 @@ interface Column {
   width: number;
 }
 
+const storageEntry = '.lmna-storage__head button:enabled, .lmna-storage__stop';
+
 export function AdminApp({
   api,
   newId = newUuid,
@@ -88,13 +90,11 @@ export function AdminApp({
   const onTabKey = (e: KeyboardEvent): void => {
     if (e.key === 'ArrowDown' && tab === 'storage' && getLayout() === 'tv') {
       // The dashboard drawer can be closer than Refresh, which sits at the far right.
-      const refresh = document
-        .getElementById(ids + '-panel-storage')
-        ?.querySelector<HTMLButtonElement>('.lmna-storage__head button:enabled');
+      const entry = document.getElementById(ids + '-panel-storage')?.querySelector<HTMLElement>(storageEntry);
       // Keep focus on Storage while its first report is still loading.
       e.preventDefault();
       e.stopPropagation();
-      refresh?.focus();
+      entry?.focus();
       return;
     }
     const at = ADMIN_TABS.indexOf(tab);
@@ -373,7 +373,7 @@ export function AdminApp({
           if (
             e.key !== 'ArrowUp' ||
             getLayout() !== 'tv' ||
-            !(e.target as HTMLElement).closest('.lmna-storage__head')
+            e.target !== e.currentTarget.querySelector(storageEntry)
           )
             return;
           e.preventDefault();
