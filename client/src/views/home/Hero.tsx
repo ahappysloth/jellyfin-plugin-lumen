@@ -7,6 +7,7 @@ import { Icon } from '../../components/icons';
 import { backdropUrl, imageUrl, resolveImage, TITLE_LOGO } from '../../components/images';
 import { usePrefersReducedMotion } from '../../components/usePrefersReducedMotion';
 import { strings } from '../../strings';
+import { useTrailerVolume } from './trailerVolume';
 import { LazyMuteButton, LazyTrailer, trailerModule } from './lazyTrailer';
 import type { SlideRun } from './heroFill';
 import type { TrailerClock } from './TrailerPreview';
@@ -75,6 +76,7 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
   const [hovered, setHovered] = useState(false);
   /** On a TV, the remote's focus is in the hero, the autofocus on Play included. */
   const [focused, setFocused] = useState(false);
+  const sound = useTrailerVolume();
   const [muted, setMutedState] = useState(heroMuted);
   const setMuted = (value: boolean): void => {
     heroMuted = value;
@@ -395,7 +397,7 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
 
   // While the trailer shows. On a wide screen it goes left of Pause, so Pause doesn't move from under the pointer as it
   // comes and goes.
-  const mute = started?.on && showTrailer && <LazyMuteButton muted={muted} onChange={setMuted} />;
+  const mute = started?.on && showTrailer && <LazyMuteButton {...sound} muted={muted} onChange={setMuted} />;
 
   return (
     // A row to jellyfin-web's D-pad (focuscontainer-x, as Lumen's rows are): Right from the slide's buttons goes to its
@@ -456,6 +458,7 @@ export function Hero({ items, client, config, badges, onPlay, onInfo, startingId
                   delaySeconds={started ? 0 : config.TrailerDelaySeconds}
                   client={client}
                   paused={stopped}
+                  volume={sound.volume}
                   muted={muted}
                   onSilenced={() => setMuted(true)}
                   // Followed whether or not the slide waits for it: the viewer may start watching it at any moment.

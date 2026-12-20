@@ -8,9 +8,21 @@ import { clearStarting, showStarting, startingFor } from './starting';
  * Plays any card's item: a series resumes or starts its next episode; anything else plays from its resume point.
  * Resolves false when there was nothing to play (a series with no episodes).
  */
-export async function startPlayback(ctx: ViewContext, item: BaseItem): Promise<boolean> {
+export async function startPlayback(
+  ctx: ViewContext,
+  item: BaseItem,
+  refreshWhile?: () => boolean,
+): Promise<boolean> {
   showStarting(startingFor(ctx.client, item));
   try {
+    // A Continue Watching card can outlive its resume position, even after Home refreshes.
+    if (refreshWhile) {
+      item = await ctx.api.getItem(item.Id);
+      if (!refreshWhile() || ctx.client.getCurrentUserId() !== ctx.userId) {
+        clearStarting();
+        return false;
+      }
+    }
     const started = await start(ctx, item);
     if (!started) clearStarting();
     return started;

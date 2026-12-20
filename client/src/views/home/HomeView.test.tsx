@@ -132,6 +132,33 @@ describe('HomeView', () => {
     );
   });
 
+  it('resumes from the latest position when OK is pressed on a cached TV card', async () => {
+    setCachedHome('user1', home);
+    const client = createFakeClient(
+      routes({
+        'Lumen/Home': home,
+        'Items/e1': { Id: 'e1', Name: 'Pilot', Type: 'Episode', UserData: { PlaybackPositionTicks: 555 } },
+        Sessions: [{ Id: 's1', DeviceId: 'dev+ice' }],
+        'Sessions/s1/Playing': {},
+      }),
+    );
+    render(<HomeView ctx={makeContext(client, { layout: 'tv' })} />);
+    fireEvent.click(screen.getByRole('link', { name: /Pilot/ }));
+    await waitFor(() => expect(client.requests.at(-1)?.url).toContain('itemIds=e1&startPositionTicks=555'));
+  });
+
+  it('keeps focus in Continue Watching when a new episode replaces the cached card on TV', async () => {
+    setCachedHome('user1', home);
+    const next = {
+      ...home,
+      Rows: [{ ...home.Rows[0]!, Items: [{ Id: 'e2', Name: 'Next', Type: 'Episode' }] }],
+    };
+    const ctx = makeContext(createFakeClient(routes({ 'Lumen/Home': next })), { layout: 'tv' });
+    render(<HomeView ctx={ctx} />);
+    screen.getByRole('link', { name: /Pilot/ }).focus();
+    expect(await screen.findByRole('link', { name: /Next/ })).toHaveFocus();
+  });
+
   it('renders catalog rows mixing library cards and request cards', async () => {
     const withCatalog: HomeResponse = {
       ConfigVersion: 1,

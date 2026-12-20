@@ -121,6 +121,12 @@ export function App({ route, ctx }: { route: TakeoverRoute; ctx: ViewContext }) 
   // The pages most visits never open come in a file of their own: fetch it as soon as the browser is idle, so they open
   // at once. That's alongside this page's own requests, not after them; measured, it doesn't slow this page.
   useEffect(prefetchSecondary, []);
+  // Parse the controls before Play on slower TV processors. No media gets requested.
+  useEffect(() => {
+    if (ctx.layout !== 'tv' || !ctx.config.StyleVideoPlayer || !window.requestIdleCallback) return;
+    const idle = window.requestIdleCallback(() => void loadPlayer().catch(() => undefined));
+    return () => window.cancelIdleCallback(idle);
+  }, [ctx.layout, ctx.config.StyleVideoPlayer]);
   // Where Seerr is set up: follow the user's requests (one check once the page is idle, more only while one is in
   // flight), for the posters' progress and the "ready to watch" pop-up.
   useEffect(() => {

@@ -524,9 +524,7 @@ test.describe('TV layout', () => {
     await page.waitForTimeout(1500);
     await expect(signInScreen(page)).toHaveCount(0);
 
-    // Down from the sign-in form reaches it.
-    await page.locator('#txtManualPassword').focus();
-    for (let i = 0; i < 8 && !(await button.evaluate((b) => b === document.activeElement)); i++) await page.keyboard.press('ArrowDown');
+    // Both the users and the Quick Connect setting have loaded. OK needs no detour through the keyboard.
     await expect(button).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(shownCode(page)).toBeVisible();

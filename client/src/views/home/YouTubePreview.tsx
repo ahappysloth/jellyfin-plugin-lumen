@@ -84,6 +84,7 @@ export function YouTubePreview({
   embedBase: baseOverride,
   delaySeconds,
   muted = true,
+  volume = 100,
   paused = false,
   class: className,
   onPlayingChange,
@@ -131,8 +132,8 @@ export function YouTubePreview({
   /** Paused by the page, or out of view: the player is paused either way. */
   const halted = paused || !visible;
   // The callbacks and flags as they are now, for the player's events (it's connected once per play).
-  const latest = useRef({ paused: halted, muted, onProgress, onSilenced });
-  latest.current = { paused: halted, muted, onProgress, onSilenced };
+  const latest = useRef({ paused: halted, muted, volume, onProgress, onSilenced });
+  latest.current = { paused: halted, muted, volume, onProgress, onSilenced };
 
   // The frame is sized in pixels: nothing in CSS covers a box with a fixed-ratio frame on Chromium 68 or Safari 13.
   useLayoutEffect(() => {
@@ -224,6 +225,7 @@ export function YouTubePreview({
       {
         // Autoplay usually has it going by now; one that hasn't begun is told to (it's muted, so it may).
         onReady: () => {
+          connected.setVolume(latest.current.volume);
           connected.hideCaptions();
           if (connected.status === 'loading' && !latest.current.paused) connected.play();
         },
@@ -292,6 +294,10 @@ export function YouTubePreview({
     if (everShown.current) connected.rewind(YOUTUBE_CHROME_MS / 1000);
     connected.play();
   }, [halted]);
+
+  useEffect(() => {
+    player.current?.setVolume(volume);
+  }, [volume]);
 
   // Mute and Unmute take effect while it shows; unseen it's muted whatever the page says (see `show`).
   useEffect(() => {

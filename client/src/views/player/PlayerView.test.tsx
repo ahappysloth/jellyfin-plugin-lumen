@@ -207,7 +207,7 @@ describe('PlayerView', () => {
     expect(pm.setSubtitleStreamIndex).toHaveBeenCalledWith(3, pm.player);
   });
 
-  it('seeks with the arrow keys from where the video is, after the controls hid', async () => {
+  it('wakes a hidden TV timeline without seeking, then previews from the live position until OK', async () => {
     const pm = fakeManager();
     vi.spyOn(compat, 'getPlaybackManager').mockReturnValue(pm as unknown as compat.PlaybackManager);
     // The TV layout: there the controls hide with focus on them (elsewhere they stay up for keyboard focus).
@@ -229,7 +229,15 @@ describe('PlayerView', () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
     fireEvent.keyDown(slider, { key: 'ArrowRight' });
-    expect(pm.seek).toHaveBeenCalledWith(610_000 * 10_000, pm.player);
+    expect(pm.seek).toHaveBeenCalledTimes(0);
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(slider).toHaveAttribute('aria-valuenow', '610');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(container.querySelector('.lmn-osd')).not.toHaveClass('is-idle');
+    fireEvent.keyDown(slider, { key: 'Enter' });
+    expect(pm.seek).toHaveBeenLastCalledWith(610_000 * 10_000, pm.player);
 
     // The seek arrives, and playback goes on, still hidden: the next press steps from there, not from 610 s.
     pm.currentTime.mockReturnValue(610_200);
@@ -241,6 +249,14 @@ describe('PlayerView', () => {
       await vi.advanceTimersByTimeAsync(30_000);
     });
     fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(pm.seek).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(slider).toHaveAttribute('aria-valuenow', '650');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(container.querySelector('.lmn-osd')).not.toHaveClass('is-idle');
+    fireEvent.keyDown(slider, { key: 'Enter' });
     expect(pm.seek).toHaveBeenLastCalledWith(650_000 * 10_000, pm.player);
   });
 
@@ -484,11 +500,57 @@ describe('PlayerView', () => {
       expect(reachedJellyfin).toEqual(['ArrowRight']);
     });
 
-    it("leave the arrow keys to jellyfin-web's D-pad navigation in the TV layout", async () => {
+    it('moves down from playback controls to Undo after an automatic skip', async () => {
+      await open('tv');
+      const play = screen.getByRole('button', { name: 'Pause' });
+      const segment = document.createElement('div');
+      segment.className = 'lmn-seg';
+      const undo = segment.appendChild(document.createElement('button'));
+      undo.textContent = 'Undo';
+      play.closest('.lmn-osd')!.appendChild(segment);
+      play.focus();
+      fireEvent.keyDown(play, { key: 'ArrowDown' });
+      expect(undo).toHaveFocus();
+    });
+
+    it('keeps TV arrows in their row and previews a seek until OK', async () => {
       const { pm } = await open('tv');
-      fireEvent.keyDown(screen.getByRole('button', { name: 'Pause' }), { key: 'ArrowRight' });
+      const key = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+      const back = screen.getByRole('button', { name: 'Back' });
+      const pause = screen.getByRole('button', { name: 'Pause' });
+      const seek = screen.getByRole('slider', { name: 'Seek' });
+      back.focus();
+      key('ArrowLeft');
+      expect(back).toHaveFocus();
+      key('ArrowRight');
+      expect(screen.getByRole('button', { name: /Quality/ })).toHaveFocus();
+      key('ArrowRight');
+      expect(screen.getByRole('button', { name: 'Audio & Subtitles' })).toHaveFocus();
+      key('ArrowRight');
+      expect(screen.getByRole('button', { name: 'Settings' })).toHaveFocus();
+      key('ArrowDown');
+      expect(seek).toHaveFocus();
+      key('ArrowRight');
+      key('ArrowRight');
+      expect(seek).toHaveAttribute('aria-valuenow', '620');
+      key('ArrowDown');
+      expect(pause).toHaveFocus();
+      expect(seek).toHaveAttribute('aria-valuenow', '600');
+      key('ArrowRight');
+      expect(screen.getByRole('button', { name: 'Back 10 seconds' })).toHaveFocus();
+      key('ArrowUp');
+      expect(seek).toHaveFocus();
+      key('ArrowUp');
+      expect(screen.getByRole('button', { name: 'Settings' })).toHaveFocus();
+      key('ArrowDown');
+      key('ArrowLeft');
+      key('Escape');
+      expect(seek).toHaveAttribute('aria-valuenow', '600');
+      key('ArrowRight');
       expect(pm.seek).not.toHaveBeenCalled();
-      expect(reachedJellyfin).toEqual(['ArrowRight']);
+      key('Enter');
+      expect(seconds(pm)).toEqual([610]);
+      expect(reachedJellyfin).toEqual([]);
     });
   });
 
@@ -644,10 +706,10 @@ describe('PlayerView', () => {
       expect(reachedJellyfin).toEqual(['k']);
     });
 
-    it('leaves up and down to D-pad navigation in the TV layout', async () => {
+    it('keeps TV volume navigation away from Jellyfin shortcuts', async () => {
       const slider = await open('tv');
       for (const key of keys) fireEvent.keyDown(slider, { key });
-      expect(reachedJellyfin).toEqual(['ArrowUp', 'ArrowDown']);
+      expect(reachedJellyfin).toEqual([]);
     });
   });
 
@@ -820,6 +882,17 @@ describe('PlayerView', () => {
       expect(osd).not.toHaveClass('is-idle');
       await idle();
       expect(osd).toHaveClass('is-idle');
+    });
+
+    it('wakes Play/Pause with Down on TV, wherever the controls last had focus', async () => {
+      const { osd } = await open('tv');
+      const rewind = screen.getByRole('button', { name: 'Back 10 seconds' });
+      keyboardFocus(rewind);
+      await idle();
+      expect(osd).toHaveClass('is-idle');
+      fireEvent.keyDown(rewind, { key: 'ArrowDown' });
+      expect(screen.getByRole('button', { name: 'Pause' })).toHaveFocus();
+      expect(osd).not.toHaveClass('is-idle');
     });
 
     it('hides the controls after a pause in the TV layout, focus or not, and brings them back on a key', async () => {
@@ -1524,11 +1597,51 @@ describe('PlayerView', () => {
       await open('tv');
       fireEvent.click(screen.getByRole('button', { name: /Audio & Subtitles/ }));
       const off = screen.getByRole('radio', { name: 'Off' });
-      off.focus();
+      expect(off).toHaveFocus();
       fireEvent.keyDown(off, { key: 'ArrowDown' });
       expect(off).toHaveFocus();
       expect(reachedJellyfin).toEqual(['ArrowDown']);
     });
+  });
+
+  it('remembers explicit Off across episodes on TV until a subtitle track is chosen', async () => {
+    const pm = fakeManager();
+    const state = pm.getPlayerState();
+    const episode = { ...state.NowPlayingItem, SeriesId: 'show1' };
+    pm.getPlayerState = () => ({ ...state, NowPlayingItem: episode });
+    vi.spyOn(compat, 'getPlaybackManager').mockReturnValue(pm as unknown as compat.PlaybackManager);
+    const tick = () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+    const next = async (id: string, series: string) => {
+      episode.Id = id;
+      episode.SeriesId = series;
+      pm.setSubtitleStreamIndex(3);
+      pm.setSubtitleStreamIndex.mockClear();
+      await tick();
+    };
+    const ctx = makeContext(createFakeClient(), { layout: 'tv' });
+    const { rerender } = render(<PlayerView ctx={ctx} />);
+    await tick();
+    fireEvent.click(screen.getByRole('button', { name: /Audio & Subtitles/ }));
+    const off = screen.getByRole('radio', { name: /Off.*For this show/ });
+    expect(off).toHaveFocus();
+    fireEvent.click(off);
+    expect(pm.setSubtitleStreamIndex).not.toHaveBeenCalled();
+    await next('e2', 'other');
+    expect(pm.setSubtitleStreamIndex).not.toHaveBeenCalled();
+    rerender(<PlayerView ctx={{ ...ctx, userId: 'other-user' }} />);
+    await next('e2a', 'show1');
+    expect(pm.setSubtitleStreamIndex).not.toHaveBeenCalled();
+    rerender(<PlayerView ctx={ctx} />);
+    await next('e3', 'show1');
+    expect(pm.setSubtitleStreamIndex).toHaveBeenCalledWith(-1, pm.player);
+    await tick();
+    expect(pm.setSubtitleStreamIndex).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('radio', { name: /Spanish/ }));
+    await next('e4', 'show1');
+    expect(pm.setSubtitleStreamIndex).not.toHaveBeenCalled();
   });
 
   it('does nothing when the current quality, audio or subtitle track is picked again', async () => {

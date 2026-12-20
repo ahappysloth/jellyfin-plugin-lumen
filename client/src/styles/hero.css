@@ -221,20 +221,6 @@
   outline: 2px solid var(--lmn-focus);
   outline-offset: 3px;
 }
-/* Read from across the room: thicker bars, and a longer current one. */
-.layout-tv .lmn-hero__dash.is-active {
-  width: 52px;
-}
-.layout-tv .lmn-hero__bar {
-  top: 10px;
-  height: 4px;
-}
-/* TV browsers (Chromium 68) have no :focus-visible, and the D-pad's focus must always show (tv.css). */
-.layout-tv .lmn-hero__dash:focus .lmn-hero__bar {
-  outline: 3px solid var(--lmn-focus);
-  outline-offset: 4px;
-}
-
 /* Small screens (official mobile apps). */
 @media (max-width: 720px) {
   .lmn-hero {

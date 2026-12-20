@@ -18,6 +18,18 @@ describe('LazyTrailer', () => {
     vi.resetModules();
   });
 
+  it('releases the trailer while a title starts and restores it if playback fails', async () => {
+    const fresh = await freshModule();
+    const { showStarting, clearStarting } = await import('../../playback/starting');
+    await fresh.loadTrailer();
+    const { container } = render(<fresh.LazyTrailer {...props} />);
+    expect(container).not.toBeEmptyDOMElement();
+    act(() => showStarting({ title: 'Movie', backdrop: null }));
+    expect(container).toBeEmptyDOMElement();
+    act(clearStarting);
+    expect(container).not.toBeEmptyDOMElement();
+  });
+
   it("shows nothing until the preview's code is in, then the preview", async () => {
     const fresh = await freshModule();
     const { container } = render(<fresh.LazyTrailer {...props} class="lmn-details__trailer" />);
@@ -143,6 +155,24 @@ describe('LazyTrailer', () => {
     expect(container.querySelector('[data-testid="online"]')).toBeNull();
   });
 
+  it('offers Play when a paused preview remounts before it can report a frame', async () => {
+    const fresh = await freshModule();
+    await fresh.loadTrailer();
+    const state = {
+      playing: false,
+      muted: true,
+      paused: true,
+      volume: 50,
+      setMuted: vi.fn(),
+      setVolume: vi.fn(),
+      setPlaying: vi.fn(),
+      setPaused: vi.fn(),
+    };
+    const view = render(<fresh.LazyTrailerControls state={state} />);
+    view.getByRole('button', { name: 'Play trailer' }).click();
+    expect(state.setPaused).toHaveBeenCalledWith(false);
+  });
+
   it('counts the delay from when the preview was asked for, the download included', async () => {
     // The code takes 1 s to arrive.
     const actual = await vi.importActual<typeof import('./TrailerPreview')>('./TrailerPreview');
@@ -187,11 +217,13 @@ describe('LazyTrailer', () => {
 
   it("renders the banner's Mute button only once the trailer's code is in", async () => {
     const { LazyMuteButton, loadTrailer: load } = await freshModule();
-    const { container, rerender } = render(<LazyMuteButton muted onChange={vi.fn()} />);
+    const { container, rerender } = render(
+      <LazyMuteButton volume={100} setVolume={vi.fn()} muted onChange={vi.fn()} />,
+    );
     expect(container.innerHTML).toBe('');
 
     await load();
-    rerender(<LazyMuteButton muted onChange={vi.fn()} />);
+    rerender(<LazyMuteButton volume={100} setVolume={vi.fn()} muted onChange={vi.fn()} />);
     expect(container.querySelector('button')).toHaveAccessibleName('Unmute trailer');
     cleanup();
   });

@@ -11,7 +11,7 @@ import { CatalogCard } from '../catalog/CatalogCard';
 import { Top10Items, isTop10Row, isTraktRow } from './Top10Item';
 
 /**
- * Next Up shows the show's own art, as the other landscape cards do (its Thumb, or its backdrop with its logo), rather
+ * An unstarted episode shows the show's own art, as the other landscape cards do (its Thumb, or its backdrop with its logo), rather
  * than the next episode's still, which looked like a title of its own: the caption says which episode it is. An episode
  * whose show has no landscape art keeps its still.
  */
@@ -75,7 +75,7 @@ export function Row(props: Props) {
   const top10 = isTop10Row(row);
   const posters = top10 || isTraktRow(row);
   const entries = posters ? null : row.Entries;
-  const nextUp = row.Type === 'NextUp';
+  const watching = row.Type === 'NextUp' || row.Type === 'ContinueWatching';
   return (
     <section
       class={`lmn-row${genres ? ' lmn-row--genres' : ''}${top10 ? ' lmn-row--top10' : posters ? ' lmn-row--trakt' : ''}`}
@@ -168,7 +168,11 @@ export function Row(props: Props) {
                     client={client}
                     variant="landscape"
                     caption={captionFor(item)}
-                    artItem={nextUp ? showArt(item) : undefined}
+                    artItem={
+                      watching && item.Type === 'Episode' && !item.UserData?.PlaybackPositionTicks
+                        ? showArt(item)
+                        : undefined
+                    }
                     badge={badges?.[item.Id]}
                     onSelect={(selected) => onSelect(selected, row)}
                     onMenu={onMenu}

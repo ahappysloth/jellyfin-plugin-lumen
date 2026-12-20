@@ -18,7 +18,7 @@ public sealed class NextUpProvider : IHomeSectionProvider
 
     public string DisplayName => "Next Up";
 
-    public string Description => "The next unwatched episode of each show the viewer is part-way through.";
+    public string Description => "The next unwatched episode of each show the viewer is partway through. Joins Continue Watching when both are enabled.";
 
     public IReadOnlyList<SectionParameter> Parameters => [];
 

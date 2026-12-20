@@ -1,3 +1,4 @@
+import { TrailerVolumePopup } from '../../components/VolumeSlider';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { Icon } from '../../components/icons';
 import { strings } from '../../strings';
@@ -23,7 +24,13 @@ export function TrailerControls({ state }: { state: TrailerControlState }) {
       >
         <Icon name={state.paused ? 'play' : 'pause'} size={20} />
       </button>
-      <MuteButton muted={state.muted} onChange={state.setMuted} large />
+      <MuteButton
+        volume={state.volume}
+        setVolume={state.setVolume}
+        muted={state.muted}
+        onChange={state.setMuted}
+        large
+      />
     </div>
   );
 }
@@ -34,20 +41,25 @@ export function TrailerControls({ state }: { state: TrailerControlState }) {
  */
 export function MuteButton({
   muted,
+  volume,
+  setVolume,
   onChange,
   large,
 }: {
   muted: boolean;
+  volume: number;
+  setVolume: (volume: number) => void;
   onChange: (muted: boolean) => void;
   large?: boolean;
 }) {
-  const button = useRef<HTMLButtonElement>(null);
+  const control = useRef<HTMLSpanElement>(null);
+  const level = muted ? 0 : volume;
   // It goes when its trailer stops showing. With focus on it, focus goes to the button beside it (Pause) rather than to
   // the page, where a TV remote would be stranded.
   useLayoutEffect(() => {
-    const element = button.current;
+    const element = control.current;
     return () => {
-      if (!element || document.activeElement !== element) return;
+      if (!element || !element.contains(document.activeElement)) return;
       const beside = [element.nextElementSibling, element.previousElementSibling].find(
         (e): e is HTMLButtonElement => e instanceof HTMLButtonElement,
       );
@@ -55,14 +67,22 @@ export function MuteButton({
     };
   }, []);
   return (
-    <button
-      ref={button}
-      type="button"
-      class={`lmn-icon-button${large ? ' lmn-icon-button--lg' : ''}`}
-      aria-label={muted ? UNMUTE : MUTE}
-      onClick={() => onChange(!muted)}
-    >
-      <Icon name={muted ? 'volumeOff' : 'volumeHigh'} size={large ? 20 : 16} />
-    </button>
+    <span class="lmn-trailer-volume" ref={control}>
+      <button
+        type="button"
+        class={`lmn-icon-button${large ? ' lmn-icon-button--lg' : ''}`}
+        aria-label={muted ? UNMUTE : MUTE}
+        onClick={() => onChange(!muted)}
+      >
+        <Icon name={muted ? 'volumeOff' : 'volumeHigh'} size={large ? 20 : 16} />
+      </button>
+      <TrailerVolumePopup
+        level={level}
+        onChange={(next) => {
+          if (next) setVolume(next);
+          onChange(next === 0);
+        }}
+      />
+    </span>
   );
 }

@@ -1,3 +1,4 @@
+import { VolumeSlider } from '../../components/VolumeSlider';
 import { SwitchOverlay, useStreamSwitch } from './streamSwitch';
 import { useTrickplay } from './trickplay';
 import { LoadingScreen } from './LoadingScreen';
@@ -13,6 +14,7 @@ import { Icon } from '../../components/icons';
 import { strings } from '../../strings';
 import type { ViewContext } from '../context';
 import { formatRuntime } from '../details/badges';
+import { useTvSubtitles, useTvControls } from './tvControls';
 import { AudioSubtitlesPanel, QualityPanel, qualityLabel } from './PlayerPanels';
 import { ARRIVED_MS, PENDING_MAX_MS, ProgressBar } from './ProgressBar';
 import { SkipIcon } from './SkipIcon';
@@ -68,6 +70,8 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
   const inGroup = useRef(false);
   inGroup.current = !!syncPlay.group;
   const [snap, setSnap] = useState<PlayerSnapshot | null>(null);
+  const tracksButton = useTvControls(ctx.layout === 'tv');
+  const rememberSubtitles = useTvSubtitles(ctx, snap, pm.current);
   const [visible, setVisible] = useState(true);
   /**
    * A tap put the controls away (while paused, they otherwise stay up). Any input brings them back, and so does a
@@ -299,8 +303,8 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
    */
   const holdsKeyboardFocus = (): boolean => {
     const focused = document.activeElement;
+    if (ctx.layout === 'tv') return !!focused?.matches('.lmn-seek.is-dragging');
     return (
-      ctx.layout !== 'tv' &&
       keyboardFocus.current &&
       !!focused &&
       focused !== surfaceRef.current &&
@@ -565,7 +569,7 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
       ? recent.ms
       : liveMs;
   };
-  /** A skip's seek (the 10 s ones, and a segment's): the next skip goes on from where this one lands. */
+  /** The next skip continues from the most recent seek, even during a stream restart. */
   const seekTo = (to: number): void => {
     lastSkip.current = { ms: to, at: Date.now() };
     seekingUntil.current = Date.now() + PENDING_MAX_MS;
@@ -716,6 +720,7 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
             type="button"
             class={`lmn-player__pill${panel === 'tracks' ? ' is-open' : ''}`}
             aria-haspopup="dialog"
+            ref={tracksButton}
             aria-expanded={panel === 'tracks'}
             onClick={() => setPanel(panel === 'tracks' ? null : 'tracks')}
           >
@@ -761,6 +766,7 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
           )}
           {panel === 'tracks' && (
             <AudioSubtitlesPanel
+              rememberSubtitles={rememberSubtitles}
               manager={manager}
               snap={snap}
               tv={ctx.layout === 'tv'}
@@ -779,17 +785,14 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
           <p class="lmn-player__ends">{endsAt(snap)}</p>
         </div>
         <ProgressBar
+          key={itemId}
           positionMs={snap.positionMs}
           durationMs={snap.durationMs}
           bufferedMs={snap.bufferedMs}
           disabled={!snap.canSeek}
-          onSeek={(ms) => {
-            lastSkip.current = null; // the next skip goes from here (a converted stream restarts: no `seeking`)
-            seekingUntil.current = Date.now() + PENDING_MAX_MS;
-            act(() => manager.seek(Math.round(ms * 10_000), player))();
-          }}
+          onSeek={seekTo}
           preview={preview}
-          livePositionMs={() => readPlayerState(manager, player).positionMs}
+          livePositionMs={positionNow}
           tv={ctx.layout === 'tv'}
         />
         <div class="lmn-player__controls">
@@ -896,9 +899,6 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
   );
 }
 
-/** The keys a range input handles itself. */
-const SLIDER_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'];
-
 /** What ends a volume drag, on `document` (and `blur` on the window). */
 const DRAG_END = ['pointerup', 'pointercancel', 'lostpointercapture'];
 /** How often a drag sends the volume to the player (each pointer move is an input). */
@@ -965,23 +965,12 @@ function Volume({ manager, snap, tv }: { manager: PlaybackManager; snap: PlayerS
       >
         <Icon name={volumeIcon(level, held === null && snap.muted)} size={26} />
       </button>
-      <input
+      <VolumeSlider
         class="lmn-player__volume-slider"
-        type="range"
-        min={0}
-        max={100}
-        step={1}
-        value={level}
-        aria-label={playerStrings.volume}
-        style={{ '--lmn-fill': `${level}%` }}
+        label={playerStrings.volume}
+        level={level}
+        tv={tv}
         onPointerDown={startDrag}
-        onKeyDown={(e) => {
-          // The slider's own keys are the slider's: jellyfin-web's shortcuts would also seek (arrows left and right,
-          // Home, End), skip chapters (Page Up and Down) or change the volume a second time (arrows up and down). In
-          // the TV layout up and down stay jellyfin-web's, which moves focus with them (and keeps them from the slider).
-          if (!SLIDER_KEYS.includes(e.key) || (tv && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))) return;
-          e.stopPropagation();
-        }}
         onInput={(e) => {
           const value = Number(e.currentTarget.value);
           setHeld(value);

@@ -75,6 +75,14 @@ test('the details trailer fades in over the backdrop once it plays, Mute in the 
 
   await unmute.click();
   await expect(header.getByRole('button', { name: 'Mute trailer' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  const slider = header.getByRole('slider', { name: 'Trailer volume' });
+  await expect(slider).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(video).toHaveJSProperty('muted', true);
+  await page.keyboard.press('ArrowRight');
+  await expect(video).toHaveJSProperty('muted', false);
+  await expect(video).toHaveJSProperty('volume', 0.01);
 });
 
 test('series details offer smart play and season browsing', { tag: '@smoke' }, async ({ page }) => {

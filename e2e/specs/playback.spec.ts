@@ -330,6 +330,69 @@ test("Lumen's player controls drive jellyfin-web's player, including subtitle tr
     .toBe(true);
 });
 
+test('TV layout: arrows move within player rows, scrubbing only seeks on OK', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  await login(page, ADMIN);
+  await page.goto(`/web/#/details?id=${loadState().items['Lumen Alpha']}`);
+  await page.locator('#lmn-root').getByRole('button', { name: 'Play' }).click();
+  const player = page.locator('.lmn-osd');
+  const video = page.locator('video.htmlvideoplayer');
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0);
+  await player.getByRole('button', { name: 'Pause' }).click();
+  const play = player.getByRole('button', { name: 'Play' });
+  await expect(play).toBeVisible();
+  const at = () => video.evaluate((v: HTMLVideoElement) => v.currentTime);
+  const before = await at();
+  await player.getByRole('button', { name: 'Back', exact: true }).focus();
+  await page.keyboard.press('ArrowRight');
+  const quality = player.getByRole('button', { name: /Quality/ });
+  await expect(quality).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  const bar = player.getByRole('slider', { name: 'Seek' });
+  await expect(bar).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(bar.locator('.lmn-seek__tip')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(play).toBeFocused();
+  await expect(bar.locator('.lmn-seek__tip')).toHaveCount(0);
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await expect(quality).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  expect(await at()).toBeCloseTo(before, 1);
+  await page.keyboard.press('Enter');
+  await expect.poll(at).toBeGreaterThan(before + 8);
+});
+
+test('TV layout: OK on Off disables an active subtitle track and Back returns to the button', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  await login(page, ADMIN);
+  await page.goto(`/web/#/details?id=${loadState().items['Lumen Alpha']}`);
+  await page.locator('#lmn-root').getByRole('button', { name: 'Play' }).click();
+  const tracks = page.getByRole('button', { name: /Audio & Subtitles/ });
+  await expect(page.locator('.lmn-osd.is-idle')).toBeAttached({ timeout: 8000 });
+  await page.keyboard.press('ArrowUp');
+  await expect(tracks).toBeFocused();
+  await page.keyboard.press('Enter');
+  const subtitles = page.getByRole('radiogroup', { name: 'Subtitles' });
+  const off = subtitles.getByRole('radio', { name: 'Off' });
+  await expect(off).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  const first = subtitles.getByRole('radio').nth(1);
+  await expect(first).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(first).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  await expect(tracks).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(off).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(off).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  await expect(tracks).toBeFocused();
+});
+
 test("the player's panels are labelled dialogs that pass axe", async ({ page }) => {
   const { items } = loadState();
   await login(page, ADMIN);

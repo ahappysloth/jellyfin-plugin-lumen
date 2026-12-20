@@ -31,8 +31,15 @@ export default defineConfig({
         // import from. Left to itself, Rolldown puts the code all three share (Preact) in a file of its own, a second
         // download the page waits for before Lumen can start. veil/stockCss.ts joins it too: the item menu's file and
         // the profile pages' file both import it, and it's too small to be a download of its own.
+        // The player and preview share the volume slider. Keep TV preferences and wake shortcuts with the other TV controls
+        // to leave room in the lazy player chunk for the controls that need the player itself.
         codeSplitting: {
-          groups: [{ name: 'main', test: /[\\/]src[\\/](main\.tsx|veil[\\/]stockCss\.ts)$/ }],
+          groups: [
+            {
+              name: 'main',
+              test: /[\\/]src[\\/](main\.tsx|veil[\\/]stockCss\.ts|components[\\/]VolumeSlider\.tsx|views[\\/]player[\\/]tvControls\.ts)$/,
+            },
+          ],
         },
         // Library mode leaves ES output unminified for bundlers downstream; this one goes straight to browsers.
         minify: true,
@@ -45,7 +52,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./test/setup.ts'],
-    include: ['src/**/*.test.{ts,tsx}'],
+    include: ['src/**/*.test.{ts,tsx,js}'],
     // Let tests read the stylesheets as text (`?raw`; compat/registry.test.ts checks the selectors they repeat).
     css: true,
   },

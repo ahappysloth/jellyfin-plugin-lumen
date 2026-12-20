@@ -137,6 +137,7 @@ export interface PlayerState {
     Id: string;
     Name?: string;
     Type?: string;
+    SeriesId?: string;
     SeriesName?: string;
     ParentIndexNumber?: number;
     IndexNumber?: number;

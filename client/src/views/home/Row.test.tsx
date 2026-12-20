@@ -105,10 +105,15 @@ describe('Row', () => {
       expect(images(container)).toEqual([expect.stringContaining('Items/e2/Images/Primary')]);
     });
 
-    it("leaves Continue Watching's episodes on their stills", () => {
+    it('leaves partially watched episodes on their stills', () => {
       const { container } = render(
         <Row
-          row={{ Id: 'c', Type: 'ContinueWatching', Title: 'Continue Watching', Items: [episode] }}
+          row={{
+            Id: 'c',
+            Type: 'ContinueWatching',
+            Title: 'Continue Watching',
+            Items: [{ ...episode, UserData: { PlaybackPositionTicks: 100 } }],
+          }}
           client={createFakeClient()}
           onSelect={vi.fn()}
         />,

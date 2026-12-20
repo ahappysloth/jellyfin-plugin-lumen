@@ -44,6 +44,8 @@ export interface TrailerProps {
   client: JellyfinApiClient;
   /** Defaults to true; the details page and the home banner offer an unmute toggle. */
   muted?: boolean;
+  /** Last audible level, as a percentage. */
+  volume?: number;
   /**
    * The browser wouldn't play it with sound (it was unmuted, but sound needs a tap there, as on iOS): it plays on muted
    * instead, and the page's Mute button should say so.
@@ -126,6 +128,7 @@ export function TrailerPreview({
   delaySeconds,
   client,
   muted = true,
+  volume = 100,
   paused = false,
   class: className,
   onPlayingChange,
@@ -432,6 +435,7 @@ export function TrailerPreview({
               ? (files.current[attempt] ?? src)
               : trailerUrl(client, trailerId!, plan.source, option, session)
           }
+          volume={volume / 100}
           muted={muted}
           playsInline
           preload="auto"

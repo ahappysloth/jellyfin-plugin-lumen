@@ -1,4 +1,4 @@
-import { getApiClient } from '../compat/jellyfin';
+import { getApiClient, getLayout } from '../compat/jellyfin';
 import { QUICK_CONNECT, STOCK_SELECTORS } from '../compat/registry';
 import { loadQuickConnect } from '../views/quickconnect/lazyQuickConnect';
 import type { SignInDeps } from '../views/quickconnect/SignInScreen';
@@ -114,11 +114,34 @@ export function createQuickConnectSignIn(
     );
   };
 
+  // Jellyfin loads its user list and Quick Connect setting independently. Its last response
+  // can focus the username even after Quick Connect appears. Yield permanently on the first input.
+  let interacted = false;
+  const settle = (): void => {
+    interacted = true;
+  };
   const showsButton = (): void => {
-    doc.documentElement.classList.toggle(
-      QUICK_CONNECT_SHOWN_CLASS,
-      !!doc.querySelector(`.page:not(.hide) ${STOCK_SELECTORS.quickConnectButton.selector}:not(.hide)`),
+    const button = doc.querySelector<HTMLElement>(
+      `.page:not(.hide) ${STOCK_SELECTORS.quickConnectButton.selector}:not(.hide)`,
     );
+    doc.documentElement.classList.toggle(QUICK_CONNECT_SHOWN_CLASS, !!button);
+    if (
+      button &&
+      !interacted &&
+      onSignInPage() &&
+      getLayout(doc) === 'tv' &&
+      (doc.activeElement === doc.body ||
+        (doc.activeElement?.closest('.page') && doc.activeElement !== button))
+    ) {
+      button.focus();
+    }
+  };
+  const unwatch = (): void => {
+    observer?.disconnect();
+    observer = null;
+    doc.removeEventListener('keydown', settle, true);
+    doc.removeEventListener('pointerdown', settle, true);
+    doc.removeEventListener('focusin', showsButton);
   };
 
   doc.addEventListener('click', onClick, true);
@@ -127,23 +150,26 @@ export function createQuickConnectSignIn(
       // Watched only on the sign-in page: jellyfin-web shows the button once the server says Quick Connect is on.
       const on = splitHash(hash).path === QUICK_CONNECT.loginRoute && !!doc.body;
       if (on && !observer) {
+        interacted = false;
+        doc.addEventListener('keydown', settle, true);
+        doc.addEventListener('pointerdown', settle, true);
+        doc.addEventListener('focusin', showsButton);
         observer = new MutationObserver(showsButton);
-        observer.observe(doc.body, {
+        observer.observe(doc.documentElement, {
           attributes: true,
           attributeFilter: ['class'],
           childList: true,
           subtree: true,
         });
       } else if (!on) {
-        observer?.disconnect();
-        observer = null;
+        unwatch();
       }
       showsButton();
     },
     stop() {
       stopped = true;
       doc.removeEventListener('click', onClick, true);
-      observer?.disconnect();
+      unwatch();
       doc.documentElement.classList.remove(QUICK_CONNECT_SHOWN_CLASS);
       close?.();
     },

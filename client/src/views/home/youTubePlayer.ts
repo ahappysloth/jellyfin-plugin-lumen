@@ -151,6 +151,7 @@ export interface YouTubePlayer {
   /** Goes back `seconds` (not past the start); the clock stays where it was until the player is there again. */
   rewind(seconds: number): void;
   setMuted(muted: boolean): void;
+  setVolume(percent: number): void;
   /**
    * Takes the player's captions off: it turns them on by itself while muted, over a picture that's a backdrop here.
    * (`cc_load_policy=0` doesn't; unloading its captions module does, as checked on the real embed.)
@@ -292,6 +293,7 @@ export function connectYouTubePlayer(
       floor = current;
       command('seekTo', [Math.max(0, current - seconds), true]);
     },
+    setVolume: (percent) => command('setVolume', [percent]),
     setMuted: (muted) => command(muted ? 'mute' : 'unMute'),
     hideCaptions: () => command('unloadModule', ['captions']),
     destroy() {

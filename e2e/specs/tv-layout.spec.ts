@@ -1,14 +1,12 @@
 import { expect, test } from '@playwright/test';
 import { ADMIN, api, loadState } from '../support/api';
 import { login } from '../support/login';
+import { forgetPlayback } from '../support/playback';
 
 /** Titles a test started: put back to never played afterwards (marking played, then unplayed, clears the date too). */
 let played: string[] = [];
-test.afterEach(async () => {
-  const { admin } = loadState();
-  for (const id of played)
-    for (const method of ['POST', 'DELETE'] as const)
-      await api(`/UserPlayedItems/${id}`, { method, token: admin.token, query: { userId: admin.userId } });
+test.afterEach(async ({ page }) => {
+  await forgetPlayback(page, played);
   played = [];
 });
 
@@ -34,16 +32,32 @@ test('TV layout: focus starts on the hero and arrow keys move through rows', asy
   await expect(page.getByRole('region', { name: 'Continue Watching' }).locator('.lmn-card:focus')).toHaveCount(1);
   const first = await page.locator('#lmn-root .lmn-card:focus').getAttribute('data-item-id');
 
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('.lmn-nav__pill .lmn-nav__item').first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('#lmn-root .lmn-card:focus')).toHaveAttribute('data-item-id', first!);
   await page.keyboard.press('ArrowRight');
   const card = page.locator('#lmn-root .lmn-card:focus');
   await expect(card).not.toHaveAttribute('data-item-id', first!);
   // The remote's Menu key and long-press open a card's menu on TV: no More button as a second stop per card.
   await expect(page.locator('#lmn-root .lmn-card__more').first()).toBeHidden();
 
-  // OK opens the focused card's page.
   const id = await card.getAttribute('data-item-id');
+  await page.keyboard.press('ArrowDown');
+  await expect(card).not.toHaveAttribute('data-item-id', id!);
+  await page.keyboard.press('ArrowUp');
+  await expect(card).toHaveAttribute('data-item-id', id!);
+
+  // OK resumes the selected movie directly from Continue Watching.
   await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(new RegExp(`#/(details|list)\\?.*Id=${id}`, 'i'));
+  await expect(page).toHaveURL(new RegExp(`#/details/video[?]id=${id}`, 'i'));
+  await expect.poll(
+    () => page.locator('video').first().evaluate((video: HTMLVideoElement) => video.currentTime),
+    { timeout: 3000 },
+  ).toBeGreaterThanOrEqual(5);
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/#\/home/);
+  await expect(page.getByRole('region', { name: 'Continue Watching' }).locator('.lmn-card:focus')).toHaveAttribute('data-item-id', id!);
 });
 
 test('TV layout: D-pad Right moves from an episode row to its details link and back', async ({ page }) => {
@@ -70,4 +84,27 @@ test('TV layout: D-pad Right moves from an episode row to its details link and b
   await expect(series.locator('.lmn-episodes__details').first()).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(row).toBeFocused();
+});
+
+test('TV layout: a compact WebView keeps the top menu and the first row in view', async ({ page }) => {
+  await page.setViewportSize({ width: 854, height: 480 });
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  await login(page, ADMIN);
+  const play = page.locator('.lmn-hero__slide.is-current .lmn-autofocus');
+  await expect(play).toBeFocused();
+  await expect(page.locator('.lmn-tabbar')).toBeHidden();
+  await expect(page.locator('.lmn-nav__brand')).not.toHaveAttribute('href');
+  await expect.poll(() => page.locator('.lmn-hero').evaluate((hero) => hero.clientHeight / innerHeight)).toBeGreaterThanOrEqual(0.78);
+  await expect(page.locator('.lmn-row__title').first()).toBeInViewport();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.locator('.lmn-nav__pill .lmn-nav__item').first()).toBeFocused();
+  const account = page.locator('.lmn-account button[aria-haspopup="menu"]');
+  const items = await page.locator('.lmn-nav__pill .lmn-nav__item').count();
+  for (let i = 1; i < items; i++) await page.keyboard.press('ArrowRight');
+  await expect(account).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.lmn-account [role="menu"]')).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ArrowDown');
+  await expect(play).toBeFocused();
 });
