@@ -150,17 +150,25 @@ private fun Lumen(settings: SharedPreferences, launch: String?, consume: () -> U
                 try {
                     if (page == Screen.CONNECT) {
                         val key = client!!.signIn { code = it }
-                        val me = Jellyfin(address, device, key).request("Users/Me")
-                        ensureActive()
-                        val id = me.getString("Id")
-                        val known = profiles.saved.find { it.address == address && it.user == id }
-                        // Quick Connect issued the token for this device, even for an existing user.
-                        val profile = Profile(device, address, me.getString("Name"), id)
-                        known?.let { old ->
-                            profiles.token(old)?.let { Jellyfin(old.address, old.device, it).logout() }
-                            context.getSharedPreferences("tv-${old.device}", 0).edit().clear().apply()
+                        val session = Jellyfin(address, device, key)
+                        val profile = try {
+                            ensureActive()
+                            val me = session.request("Users/Me")
+                            ensureActive()
+                            val id = me.getString("Id")
+                            val known = profiles.saved.find { it.address == address && it.user == id }
+                            // Quick Connect issued the token for this device, even for an existing user.
+                            val profile = Profile(device, address, me.getString("Name"), id)
+                            known?.let { old ->
+                                profiles.token(old)?.let { Jellyfin(old.address, old.device, it).logout() }
+                                context.getSharedPreferences("tv-${old.device}", 0).edit().clear().apply()
+                            }
+                            profiles.save(profile, key, replacing = known)
+                            profile
+                        } catch (failure: Exception) {
+                            session.logout()
+                            throw failure
                         }
-                        profiles.save(profile, key, replacing = known)
                         current = profile
                         token = key
                         page = Screen.LOAD

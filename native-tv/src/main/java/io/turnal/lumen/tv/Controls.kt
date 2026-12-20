@@ -145,7 +145,7 @@ internal fun Controls(player: Player, title: Title, stream: Stream?, options: Op
     fun rowsOf(of: Panel): List<Entry> = when (of) {
         Panel.QUALITY -> qualityChoices(stream?.sourceHeight ?: 0, options.quality).map { mode ->
             Entry(mode.label, mode.detail, checked = mode == options.quality) {
-                if (mode == options.quality) panel = null else pick(options.copy(quality = mode, fallback = false))
+                if (mode == options.quality) panel = null else pick(options.copy(quality = mode, fallback = false, convertAudio = false))
             }
         }
         Panel.TRACKS -> listOf(

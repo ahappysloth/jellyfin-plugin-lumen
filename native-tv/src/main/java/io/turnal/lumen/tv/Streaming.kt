@@ -35,10 +35,15 @@ internal fun qualityChoices(height: Int, selected: Quality) =
     Quality.entries.filter { height <= 0 || it.minHeight <= height || it == selected }
 
 internal data class Options(val quality: Quality = Quality.AUTO, val audio: Int? = null, val sub: Track? = null,
-                            val fallback: Boolean = false) {
-    val forceHls get() = quality == Quality.COMPATIBILITY || fallback || sub?.text == false
-    val bitrate get() = minOf(quality.mbps, if (forceHls) 8 else 120) * 1_000_000
+                            val fallback: Boolean = false, val convertAudio: Boolean = false) {
+    val convertVideo get() = quality == Quality.COMPATIBILITY || fallback || sub?.text == false
+    val forceHls get() = convertVideo || convertAudio
+    val bitrate get() = minOf(quality.mbps, if (convertVideo) 8 else 120) * 1_000_000
 }
+
+internal fun Options.audioFallback(videoMime: String?): Options =
+    if (videoMime == androidx.media3.common.MimeTypes.VIDEO_H264) copy(convertAudio = true)
+    else copy(fallback = true, convertAudio = false)
 
 internal fun missingRenderer(video: Boolean, hasAudio: Boolean, audio: List<Boolean>, requested: Int): Boolean =
     !video || (hasAudio && (if (requested >= 0) audio.getOrNull(requested) != true else true !in audio))
@@ -66,7 +71,7 @@ internal fun playbackRequest(options: Options): JSONObject {
         put("EnableDirectPlay", !force)
         put("EnableDirectStream", !force)
         put("EnableTranscoding", true)
-        put("AllowVideoStreamCopy", !force)
+        put("AllowVideoStreamCopy", !options.convertVideo)
         put("AllowAudioStreamCopy", !force)
         put("MaxStreamingBitrate", options.bitrate)
         options.audio?.let { put("AudioStreamIndex", it) }

@@ -1,5 +1,6 @@
 package io.turnal.lumen.tv
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -15,6 +16,16 @@ class StreamingTest {
         assertFalse(missingRenderer(true, true, listOf(false, true), 1))
         assertFalse(missingRenderer(true, false, emptyList(), -1))
         assertFalse(missingRenderer(true, true, listOf(true), -1))
+    }
+
+    @Test fun nextEpisodeLookupWaitsForQueuedStops() = runBlocking {
+        val client = Jellyfin("https://example.com", "tv")
+        val stream = Stream("", "a", "a", "session", false, emptyList(), emptyList(), null, null, null)
+        client.stopping(stream)
+        val lookup = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { client.awaitStops() }
+        assertFalse(lookup.isCompleted)
+        client.stopped(stream)
+        kotlinx.coroutines.withTimeout(1000) { lookup.await() }
     }
 
     @Test fun newerServerProgressWinsAfterTheStopReportFinishes() {
@@ -51,6 +62,21 @@ class StreamingTest {
             assertEquals(quality != Quality.COMPATIBILITY, body.getBoolean("EnableDirectPlay"))
             assertEquals(3, body.getInt("AudioStreamIndex"))
         }
+    }
+
+    @Test fun audioFallbackAllowsVideoCopyAndRespectsQuality() {
+        val options = Options().audioFallback("video/avc")
+        for (mime in listOf("video/hevc", "video/av01", null)) {
+            val fallback = Options().audioFallback(mime)
+            assertTrue(fallback.convertVideo)
+            assertTrue(fallback.bitrate <= 8_000_000)
+        }
+        val request = playbackRequest(options)
+        assertFalse(request.getBoolean("EnableDirectPlay"))
+        assertFalse(request.getBoolean("AllowAudioStreamCopy"))
+        assertTrue(request.getBoolean("AllowVideoStreamCopy"))
+        assertEquals(Options().bitrate, options.bitrate)
+        assertFalse(playbackRequest(options.copy(quality = Quality.COMPATIBILITY)).getBoolean("AllowVideoStreamCopy"))
     }
 
     @Test fun fallbackAndBurnInNeverRaiseTheSelectedCap() {
