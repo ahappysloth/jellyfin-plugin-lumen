@@ -53,6 +53,10 @@ const ADMIN: readonly Entry[] = [
  * account menu does (on phones, the Me tab opens this page instead of that menu).
  */
 export function ProfileView({ ctx }: { ctx: ViewContext }) {
+  const [defaults, setDefaults] = useState<typeof import('../../components/TrackDefaults')>();
+  useEffect(() => {
+    void import('../../components/TrackDefaults').then(setDefaults).catch(() => undefined);
+  }, []);
   const [account, setAccount] = useState<Account | null>(null);
   const [serverName, setServerName] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -144,6 +148,7 @@ export function ProfileView({ ctx }: { ctx: ViewContext }) {
           {setting('profile', 'user')}
           {access.quickConnect && setting('quickConnect', 'key')}
         </Group>
+        {defaults && <defaults.PersonalTracks key={user.Id} client={ctx.client} userId={user.Id} />}
         <Group title={profileStrings.preferences}>
           {PREFERENCES.map(({ key, icon }) => setting(key, icon))}
           {/* Controls (remote/D-pad settings) only matter on TVs, as in jellyfin-web. */}

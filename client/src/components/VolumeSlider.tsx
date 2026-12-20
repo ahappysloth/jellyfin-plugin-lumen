@@ -1,4 +1,32 @@
 import type { ComponentProps } from 'preact';
+import type { Layout } from '../compat/jellyfin';
+import type { PlaybackManager, Player } from '../compat/playbackManager';
+
+/** Only the full desktop player uses wheel steps. Sliders keep their one-point precision. */
+export function playerVolumeWheel(layout: Layout, manager: PlaybackManager, player: Player) {
+  if (layout !== 'desktop' || player.isLocalPlayer === false) return;
+  return (e: WheelEvent) => {
+    // Jellyfin listens on document. Keep it from adding another step or changing volume as a menu scrolls.
+    e.stopPropagation();
+    if (
+      e.defaultPrevented ||
+      e.ctrlKey ||
+      e.metaKey ||
+      Math.abs(e.deltaY) <= Math.abs(e.deltaX) ||
+      (e.target as Element).closest('.lmn-panel, .lmn-player-info') ||
+      document.querySelector('.dialogContainer .dialog.opened')
+    )
+      return;
+    e.preventDefault();
+    try {
+      // Wheel events can arrive faster than the player's UI refreshes.
+      const level = manager.getVolume(player) + (e.deltaY < 0 ? 5 : -5);
+      manager.setVolume(Math.max(0, Math.min(100, level)), player);
+    } catch {
+      // The player may have closed or have no software volume control.
+    }
+  };
+}
 
 /** The keys a range input handles itself. */
 const SLIDER_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'];

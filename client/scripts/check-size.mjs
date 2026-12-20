@@ -30,6 +30,7 @@ const segmentsChunk = oneChunk('SegmentPrompts');
 const trailerChunk = oneChunk('TrailerPreview');
 const restartChunk = oneChunk('RestartBanner');
 const titleChunk = oneChunk('TitleView');
+const tracksChunk = oneChunk('TrackDefaults');
 const profileChunk = oneChunk('ProfilePages');
 const itemMenuChunk = oneChunk('itemMenu');
 const secondaryChunk = oneChunk('SecondaryViews');
@@ -50,6 +51,7 @@ const others = chunks.filter(
       restartChunk,
       titleChunk,
       profileChunk,
+      tracksChunk,
       itemMenuChunk,
       secondaryChunk,
       chartsChunk,
@@ -124,6 +126,9 @@ const title = gz(`dist/${titleChunk}`) + gz('dist/lumen-requests.css');
 console.log(
   `lumen catalog title + my requests styles: ${kb(title)} gzipped (budget ${TITLE_BUDGET / 1024} KB)`,
 );
+// Only the profile menu loads the personal track pickers.
+const tracks = gz(`dist/${tracksChunk}`);
+console.log(`lumen track defaults: ${kb(tracks)} gzipped (budget 2 KB)`);
 // Loads on the profile page or a stock settings page (views/profile/lazyProfile.tsx). With its stylesheet since 0.6.5,
 // when it moved out of lumen.css (about 0.9 KB) to make room at startup for the home screen's polish: still in budget.
 const PROFILE_BUDGET = 5 * 1024;
@@ -217,6 +222,7 @@ if (
   trailer > TRAILER_BUDGET ||
   restart > RESTART_BUDGET ||
   title > TITLE_BUDGET ||
+  tracks > 2 * 1024 ||
   profile > PROFILE_BUDGET ||
   itemMenu > ITEM_MENU_BUDGET ||
   trailerInfo > TRAILER_INFO_BUDGET ||

@@ -78,7 +78,11 @@ export function GeneralSettings({
           placeholder="https://jellyfin.example.com"
           aria-invalid={addressOk ? undefined : 'true'}
           value={address}
-          onInput={(e) => update({ QuickConnectAddress: inputValue(e) })}
+          onInput={(e) => {
+            // A browser's Home URL includes the web route. Keep rejecting arbitrary fragments and queries.
+            const value = inputValue(e);
+            update({ QuickConnectAddress: value.replace(/(\/web\/(?:index\.html)?)#\/home\/?$/i, '$1') });
+          }}
         />
       </Field>
       <Field label="Accent color" hint="Badges, ratings, progress bars and this page's buttons.">

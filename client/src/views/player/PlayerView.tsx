@@ -1,4 +1,4 @@
-import { VolumeSlider } from '../../components/VolumeSlider';
+import { playerVolumeWheel, VolumeSlider } from '../../components/VolumeSlider';
 import { SwitchOverlay, useStreamSwitch } from './streamSwitch';
 import { useTrickplay } from './trickplay';
 import { LoadingScreen } from './LoadingScreen';
@@ -324,8 +324,7 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
   };
   useEffect(() => {
     wake();
-    // Not the wheel: jellyfin-web turns it into volume changes, which get the volume pill instead. Keys in the capture
-    // phase, as jellyfin-web's controls count them: the ones a slider keeps to itself are input too.
+    // Wheel input shows only the volume pill. Capture keys so a slider's own keys count as input too.
     const events = ['pointermove', 'pointerdown'] as const;
     events.forEach((e) => document.addEventListener(e, wake, { passive: true }));
     document.addEventListener('keydown', wake, { passive: true, capture: true });
@@ -336,7 +335,7 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
     };
   }, []);
 
-  // A volume change (jellyfin-web's wheel and keyboard shortcuts, or Lumen's mute) shows the volume pill, not the
+  // A volume change (wheel, keyboard shortcuts or mute) shows the volume pill, not the
   // controls. <video> volume events don't bubble, so listen in the capture phase. The first reading is only the
   // starting point: jellyfin-web sets the volume as playback starts.
   const [volume, setVolume] = useState<{ level: number; muted: boolean; shownAt: number } | null>(null);
@@ -594,6 +593,7 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
   return (
     <div
       ref={osdRef}
+      onWheel={playerVolumeWheel(ctx.layout, manager, player)}
       onKeyDown={(e) => {
         // Space presses a button the keyboard is on, as anywhere else: jellyfin-web's shortcut would play or pause
         // instead, and keep the press from the button. It still gets the key, as one it ignores (registry.ts

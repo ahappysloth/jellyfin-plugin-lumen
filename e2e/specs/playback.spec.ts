@@ -42,7 +42,7 @@ test('Play starts in the tab it was pressed in, even with another Jellyfin tab o
   await expect(other.locator('video')).toHaveCount(0);
 });
 
-test("the scroll wheel shows Lumen's volume pill, not jellyfin-web's card or the controls", async ({ page }) => {
+test("the scroll wheel moves volume by five points and shows only Lumen's volume pill", async ({ page }) => {
   const { items } = loadState();
   await login(page, ADMIN);
   await page.goto(`/web/#/details?id=${items['Lumen Alpha']}`);
@@ -50,14 +50,21 @@ test("the scroll wheel shows Lumen's volume pill, not jellyfin-web's card or the
   await expect(page).toHaveURL(/#\/(details\/)?video/);
   await expect(page.locator('video.htmlvideoplayer')).toBeVisible();
 
-  // Leave the controls to hide, then scroll over the picture: jellyfin-web turns the wheel into volume steps.
+  // Read the player's percentage rather than the media element's nonlinear gain.
+  const slider = page.getByRole('slider', { name: 'Volume' });
+  const before = Number(await slider.inputValue());
+  expect(before).toBeGreaterThanOrEqual(5);
   await page.mouse.move(640, 360);
   await expect(page.locator('.lmn-osd')).toHaveClass(/is-idle/, { timeout: 6000 });
   await page.mouse.wheel(0, 120);
 
   const pill = page.getByRole('status', { name: 'Volume' });
   await expect(pill).toHaveClass(/is-shown/);
-  await expect(pill).toContainText(/\d+%|Muted/);
+  await expect(pill).toContainText(`${before - 5}%`);
+  await expect(slider).toHaveValue(String(before - 5));
+  await page.mouse.wheel(0, -120);
+  await expect(pill).toContainText(`${before}%`);
+  await expect(slider).toHaveValue(String(before));
   await expect(page.locator('.lmn-osd')).toHaveClass(/is-idle/);
   // jellyfin-web shows its own card (taking its `hide` class off) and hides it itself after 3 s, so check once, while
   // it would be up (an auto-retrying toBeHidden() would just wait for that).

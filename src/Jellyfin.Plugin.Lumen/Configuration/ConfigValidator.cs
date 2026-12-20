@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.Lumen.Home;
+using MediaBrowser.Model.Globalization;
 
 namespace Jellyfin.Plugin.Lumen.Configuration;
 
@@ -17,8 +18,11 @@ public sealed partial class ConfigValidator
 
     private readonly Dictionary<string, IHomeSectionProvider> _providers;
 
-    public ConfigValidator(IEnumerable<IHomeSectionProvider> providers)
+    private readonly ILocalizationManager? _languages;
+
+    public ConfigValidator(IEnumerable<IHomeSectionProvider> providers, ILocalizationManager? languages = null)
     {
+        _languages = languages;
         _providers = providers.ToDictionary(p => p.Type, StringComparer.OrdinalIgnoreCase);
     }
 
@@ -65,6 +69,12 @@ public sealed partial class ConfigValidator
     public IReadOnlyList<string> Validate(PluginConfiguration config)
     {
         var errors = new List<string>();
+
+        if (config.SeedTrackDefaults && (_languages is null || config.DefaultAudio is null || config.DefaultSubtitles is null
+            || !TrackDefaults.Valid(TrackDefaults.Template(config), _languages)))
+        {
+            errors.Add("Choose supported audio and subtitle defaults.");
+        }
 
         if (!HexColor().IsMatch(config.AccentColor ?? string.Empty))
         {

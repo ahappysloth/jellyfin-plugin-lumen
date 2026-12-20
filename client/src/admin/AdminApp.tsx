@@ -5,6 +5,7 @@ import { LumenMark } from '../components/LumenMark';
 import { newUuid } from '../util/uuid';
 import type { AdminApi } from './adminApi';
 import { ADMIN_TABS, type AdminTab, initialTab, rememberTab, TAB_LABELS } from './adminTabs';
+import { TrackSettings } from './TrackSettings';
 import { GeneralSettings } from './GeneralSettings';
 import { HealthTab } from './health/HealthTab';
 import { useHealth } from './health/useHealth';
@@ -15,7 +16,7 @@ import { StorageSettings } from './StorageSettings';
 import { Top10Settings } from './Top10Settings';
 import { UpdatesSettings } from './UpdatesSettings';
 import { wantsCheck } from './updatesLink';
-import { isBusy, RESET_FAILED, useAdminConfig } from './useAdminConfig';
+import { isBusy, RELOAD_AFTER_SAVE_FAILED, RESET_FAILED, useAdminConfig } from './useAdminConfig';
 
 interface AdminAppProps {
   api: AdminApi;
@@ -333,6 +334,13 @@ export function AdminApp({
           onInstalled={health.refresh}
         />
         <GeneralSettings key={`general-${revision}`} config={config} update={update} />
+        <TrackSettings
+          config={config}
+          update={update}
+          api={api}
+          confirm={confirm}
+          disabled={busy || dirty || warnings.includes(RELOAD_AFTER_SAVE_FAILED)}
+        />
         <HeroSettings key={`hero-${revision}`} config={config} lookups={admin.lookups} update={update} />
         <HomeSectionsSettings
           key={`sections-${revision}`}

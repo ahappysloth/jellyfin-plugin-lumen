@@ -98,6 +98,11 @@ function move(name: string, direction: 'up' | 'down'): void {
 
 function fakeApi(overrides: Partial<AdminApi> = {}): AdminApi {
   return {
+    languages: vi.fn(async () => [
+      { value: 'eng', label: 'English' },
+      { value: 'spa', label: 'Spanish' },
+    ]),
+    applyTracks: vi.fn(async () => ({ Updated: 2 })),
     getConfig: vi.fn(async () => config()),
     saveConfig: vi.fn(async () => ({ ok: true as const })),
     reset: vi.fn(async () => undefined),
@@ -307,6 +312,9 @@ describe('AdminApp', () => {
     expect(field).toHaveAccessibleDescription(
       /open: http:\/\/tv\.tail1234\.ts\.net:8096\/jf\/web\/#\/quickconnect$/,
     );
+    fireEvent.input(field, { target: { value: 'http://tv.tail1234.ts.net:8096/jf/web/#/home' } });
+    expect(field).toHaveValue('http://tv.tail1234.ts.net:8096/jf/web/');
+    expect(field).not.toHaveAttribute('aria-invalid');
     fireEvent.input(field, { target: { value: 'http://tv.tail1234.ts.net:8096/jf' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveConfig).toHaveBeenCalledTimes(1));
@@ -1332,4 +1340,48 @@ describe('Health tab', () => {
       Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
     }
   });
+});
+
+it('applies saved track defaults only after confirmation and blocks unsaved edits', async () => {
+  const api = fakeApi({ getConfig: async () => ({ ...config(), SeedTrackDefaults: true }) });
+  const confirm = vi.fn(() => false);
+  render(<AdminApp api={api} confirm={confirm} />);
+  await screen.findByRole('button', { name: 'Subtitles Off' });
+  const apply = screen.getByText('Apply to existing accounts');
+  expect(apply).toBeEnabled();
+  fireEvent.click(apply);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(api.applyTracks).not.toHaveBeenCalled();
+  confirm.mockReturnValue(true);
+  fireEvent.click(apply);
+  await screen.findByText('Updated 2 accounts.');
+  expect(api.applyTracks).toHaveBeenCalledWith(4);
+  fireEvent.click(screen.getByRole('button', { name: 'Audio English' }));
+  fireEvent.click(screen.getByRole('option', { name: 'Spanish' }));
+  expect(apply).toBeDisabled();
+});
+
+it('blocks bulk changes when a successful save could not reload the current version', async () => {
+  const getConfig = vi.fn(async () => ({ ...config(), SeedTrackDefaults: true }));
+  const api = fakeApi({ getConfig });
+  render(<AdminApp api={api} />);
+  await screen.findByRole('button', { name: 'Subtitles Off' });
+  getConfig.mockRejectedValueOnce(new Error('offline'));
+  move('Continue Watching', 'down');
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText(/Settings saved, but they couldn't be reloaded/);
+  expect(screen.getByText('Apply to existing accounts')).toBeDisabled();
+});
+
+it('distinguishes a rejected settings version from a partial update', async () => {
+  const api = fakeApi({
+    getConfig: async () => ({ ...config(), SeedTrackDefaults: true }),
+    applyTracks: async () => {
+      throw new Response(null, { status: 409 });
+    },
+  });
+  render(<AdminApp api={api} confirm={() => true} />);
+  await screen.findByRole('button', { name: 'Subtitles Off' });
+  fireEvent.click(screen.getByText('Apply to existing accounts'));
+  await screen.findByText(/No accounts were updated/);
 });
