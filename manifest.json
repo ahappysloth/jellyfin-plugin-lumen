@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/ahappysloth/jellyfin-plugin-lumen/main/assets/lumen-plugin.png",
     "versions": [
       {
+        "version": "0.6.10.0",
+        "changelog": "\n### Changed\n- On TV, move between tabs with Left and Right and press OK to open one. Focused tabs use a white pill.\n- Home scrolls rows and Top 10 posters together with their ranks. Up returns to the trailer.\n- Down from Search reaches the search field. Returning from a title restores saved search results.\n\n### Fixed\n- TV navigation reaches the first genre without a hero, the Storage controls and Request on short screens.",
+        "targetAbi": "12.1.0.0",
+        "sourceUrl": "https://github.com/ahappysloth/jellyfin-plugin-lumen/releases/download/v0.6.10/lumen_0.6.10.0.zip",
+        "checksum": "4bc81473f643901dc7b590355905ea6a",
+        "timestamp": "2026-12-20T18:22:32Z"
+      },
+      {
         "version": "0.6.9.0",
         "changelog": "\n### Added\n- Lumen TV is available as a separate Android TV app. It supports Jellyfin discovery, manual server entry and GitHub update checks. The server plugin supplies the TV interface.\n- On TV, use Up and Down to move between the player's top controls, timeline and playback buttons. On the timeline, Left and Right preview 10-second steps. Press OK to seek or Back to cancel.\n- Choose **Off** in Audio & Subtitles to remember that choice for the series on this TV.\n- Hover over the trailer volume button or focus it with the keyboard to adjust the volume.\n\n### Changed\n- When both sections are enabled, Continue Watching includes Next Up. Unfinished titles appear first, followed by the next episode of each remaining show. On TV, press OK to play directly from this row.\n- Back from a Home card moves to the menu. Press Down to return to the same card or use Left and Right to switch browsing tabs. A second Back stays in Lumen.\n- Home keeps the full featured trailer in view. On TV, the progress bars no longer take focus, and More Info opens with Back selected. Press Down to reach Play.\n- TV sign-in opens with Quick Connect selected when available. The TV layout has a taller featured area, smoother row navigation and a smaller sign-in form.\n- Lumen prepares the TV player in advance and stops the trailer when playback starts.",
         "targetAbi": "12.1.0.0",
