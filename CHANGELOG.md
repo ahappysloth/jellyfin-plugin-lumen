@@ -12,6 +12,8 @@ All notable changes to Lumen are documented here. Versions follow SemVer; Jellyf
 
 ### Changed
 - When both sections are enabled, Continue Watching includes Next Up. Unfinished titles appear first, followed by the next episode of each remaining show. On TV, press OK to play directly from this row.
+- Back from a Home card moves to the menu. Press Down to return to the same card or use Left and Right to switch browsing tabs. A second Back stays in Lumen.
+- Home keeps the full featured trailer in view. On TV, the progress bars no longer take focus, and More Info opens with Back selected. Press Down to reach Play.
 - TV sign-in opens with Quick Connect selected when available. The TV layout has a taller featured area, smoother row navigation and a smaller sign-in form.
 - Lumen prepares the TV player in advance and stops the trailer when playback starts.
 

@@ -200,8 +200,9 @@ test.describe("the hero's trailer, held while the viewer watches", () => {
     expect(await page.locator('#lmn-root .lmn-hero__controls :is([role=tablist], .lmn-icon-button)').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))).toEqual([
       'Pause slideshow',
       'Unmute trailer',
-      'Featured titles',
     ]);
+    await expect(page.locator('#lmn-root .lmn-hero__pager')).toHaveAttribute('aria-hidden', 'true');
+    await expect(page.locator('#lmn-root .lmn-hero__dash.is-active')).toBeVisible();
     await expect.poll(() => page.locator('#lmn-root .lmn-hero__slide.is-current video').evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 10_000 }).toBeGreaterThan(4);
     expect(await title(page)).toBe(showing);
 

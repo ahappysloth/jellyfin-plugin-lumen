@@ -369,8 +369,10 @@ public sealed class HomeServiceTests : IDisposable
         Assert.Equal([movie, owned1, owned2], badged);
     }
 
-    [Fact]
-    public async Task LandscapeCatalogRows_GetTheirTitlesLogos_PosterRowsAreNotAskedFor()
+    [Theory]
+    [InlineData(SectionTypes.CatalogTrending)]
+    [InlineData("catalogtrending")]
+    public async Task LandscapeCatalogRows_GetTheirTitlesLogos_PosterRowsAreNotAskedFor(string sectionType)
     {
         var trending = new CatalogItemDto("movie-1", "movie", 1, "One", null, null, null, [], null, "bd.jpg", "None", null);
         var unknown = new CatalogItemDto("movie-2", "movie", 2, "Two", null, null, null, [], null, "bd.jpg", "None", null);
@@ -378,7 +380,7 @@ public sealed class HomeServiceTests : IDisposable
         IReadOnlyList<CatalogItemDto>? asked = null;
         _logos.GetAsync(Arg.Do<IEnumerable<CatalogItemDto>>(i => asked = i.ToList()), Arg.Any<CancellationToken>())
             .Returns(new CatalogLogoResult(new Dictionary<string, string> { ["movie-1"] = "logo.png" }, false));
-        Add(SectionTypes.CatalogTrending);
+        Add(sectionType);
         Add(SectionTypes.Top10Movies);
         var service = Create(
             new FakeSectionProvider(SectionTypes.CatalogTrending)

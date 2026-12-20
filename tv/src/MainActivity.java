@@ -29,6 +29,7 @@ public final class MainActivity extends Activity {
     private Updates updates;
     private String pageState;
     private WebView browser;
+    private boolean connecting;
     private Discovery discovery;
     private boolean active;
     private View fullscreen;
@@ -135,6 +136,7 @@ public final class MainActivity extends Activity {
         stopDiscovery();
         WebView web = new WebView(this);
         browser = web;
+        connecting = true;
         web.setBackgroundColor(Color.rgb(15, 15, 15));
         WebSettings prefs = web.getSettings();
         prefs.setJavaScriptEnabled(true);
@@ -177,6 +179,7 @@ public final class MainActivity extends Activity {
             @Override public void onPageFinished(WebView view, String url) {
                 if (browser == view && server.allows(url)
                         && android.net.Uri.parse(url).getPath().startsWith(server.web.getPath())) {
+                    connecting = false;
                     loading.setVisibility(View.GONE);
                     settings.edit().putString("server", server.web.toString()).apply();
                     view.requestFocus();
@@ -235,13 +238,14 @@ public final class MainActivity extends Activity {
             hideVideo();
         } else if (browser == null) {
             finish();
+        } else if (connecting) {
+            setup(settings.getString("server", ""), null);
         } else {
             // Let the TV layout close its own panels and unwind the player before leaving the app.
             WebView web = browser;
             web.evaluateJavascript(pageState, page -> {
                 if (browser != web) return;
-                if ("\"home\"".equals(page)) finish();
-                else if ("\"login\"".equals(page)) setup(settings.getString("server", ""), null);
+                if ("\"login\"".equals(page)) setup(settings.getString("server", ""), null);
                 else {
                     web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE));
                     web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE));

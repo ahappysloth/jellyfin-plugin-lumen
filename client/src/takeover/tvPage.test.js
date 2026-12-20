@@ -24,3 +24,12 @@ it.each(['alertdialog', 'listbox', 'dialog', 'menu'])('leaves Back to the open %
   document.body.appendChild(document.createElement('div')).setAttribute('role', role);
   expect(state('#/home')).toBe('overlay');
 });
+
+it('keeps the install offer off Home while the player is starting', () => {
+  const starting = document.createElement('div');
+  starting.className = 'lmn-starting';
+  document.body.appendChild(starting);
+  expect(state('#/home')).toBe('overlay');
+  starting.remove();
+  expect(state('#/home')).toBe('home');
+});

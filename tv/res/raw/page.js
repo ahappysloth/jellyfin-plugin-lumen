@@ -1,5 +1,5 @@
 (() => {
-  if (document.querySelector('[role=dialog],[role=alertdialog],[role=menu],[role=listbox],.dialog.opened'))
+  if (document.querySelector('.lmn-starting,[role=dialog],[role=alertdialog],[role=menu],[role=listbox],.dialog.opened'))
     return 'overlay';
   const classes = document.documentElement.classList;
   if (classes.contains('lmn-signin')) return 'login';

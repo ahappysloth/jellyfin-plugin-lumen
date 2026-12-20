@@ -586,6 +586,8 @@ test('TV layout: More opens with the D-pad, and focus comes back to it when the 
   await page.goto(`/web/#/details?id=${items['Lumen Alpha']}`);
 
   const play = page.locator('#lmn-root .lmn-details__header').getByRole('button', { name: 'Play' });
+  await expect(page.locator('.lmn-details__topbar .lmn-autofocus')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(play).toBeFocused();
   // On a TV: no collection or playlist pickers and no downloads, like jellyfin-web.
   for (let i = 0; i < 4 && !(await more(page).evaluate((b) => b === document.activeElement)); i++)

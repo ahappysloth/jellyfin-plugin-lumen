@@ -204,9 +204,13 @@ export function navigateTo(hash: string, win: Window = window): void {
  * Shows `hash` in place of the entry on screen, so Back doesn't return to it. jellyfin-web's router only follows
  * popstate, so it gets one.
  */
-export function replaceWith(hash: string, win: Window = window): void {
+export function replaceWith(
+  hash: string,
+  win: Window = window,
+  state: Record<string, unknown> | null = null,
+): void {
   try {
-    win.history.replaceState(null, '', hash);
+    win.history.replaceState(state, '', hash);
     win.dispatchEvent(new PopStateEvent('popstate'));
   } catch {
     // Safari refuses more than 100 history changes in 30 s: replaced all the same, as a navigation

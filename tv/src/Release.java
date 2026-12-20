@@ -58,11 +58,13 @@ final class Release {
                     || "objects.githubusercontent.com".equals(uri.getHost()));
     }
 
+    static final class TooLarge extends IOException {}
+
     static void copy(InputStream source, OutputStream target, long limit) throws IOException {
         byte[] buffer = new byte[16384];
         for (int count; (count = source.read(buffer)) != -1; ) {
             limit -= count;
-            if (limit < 0) throw new IOException("Response too large");
+            if (limit < 0) throw new TooLarge();
             target.write(buffer, 0, count);
         }
     }

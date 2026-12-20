@@ -176,6 +176,8 @@ test('TV layout: the D-pad reaches Check again in Media info', async ({ page }) 
   const { items } = loadState();
   await page.goto(`/web/#/details?id=${items[MOVIE]}`);
   const play = page.locator('#lmn-root .lmn-details__header').getByRole('button', { name: 'Play' });
+  await expect(page.locator('#lmn-root .lmn-details__topbar .lmn-autofocus')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(play).toBeFocused();
   for (let i = 0; i < 4 && !(await more(page).evaluate((b) => b === document.activeElement)); i++)
     await page.keyboard.press('ArrowRight');

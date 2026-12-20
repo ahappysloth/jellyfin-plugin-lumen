@@ -113,9 +113,11 @@ export function startLumen(options: BootstrapOptions): () => void {
 
   // lumen.js is running: it decides when the veil lifts. Its own safety net only lifts a veil nothing has claimed.
   win.clearTimeout((win as unknown as Record<string, number | undefined>)[SAFETY_TIMER_KEY]);
-  const safety = win.setTimeout(() => {
-    if (!doc.documentElement.classList.contains('lmn-active')) liftVeilNow(doc);
-  }, LUMEN_SAFETY_MS);
+  const armSafety = () =>
+    win.setTimeout(() => {
+      if (!doc.documentElement.classList.contains('lmn-active')) liftVeilNow(doc);
+    }, LUMEN_SAFETY_MS);
+  let safety = armSafety();
 
   const createSession = async (client: JellyfinApiClient, userId: string): Promise<Session> => {
     const api = new LumenApi(client);
@@ -196,6 +198,9 @@ export function startLumen(options: BootstrapOptions): () => void {
     // The account can already exist when login navigates home. Hide stock chrome before
     // awaiting that account's config, just as when the account arrives after navigation.
     if (signingIn && parseRoute(win.location.hash).kind !== 'other') {
+      // Time spent approving Quick Connect must not count against the new page's config fetch.
+      win.clearTimeout(safety);
+      safety = armSafety();
       doc.documentElement.classList.add(PENDING_CLASS);
     }
     signingIn = isSignInRoute(win.location.hash);

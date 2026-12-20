@@ -477,7 +477,7 @@ test('TV layout: the ready pop-up takes the remote’s focus to Open, and gives 
   await expect(open).toBeFocused({ timeout: 10_000 });
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(new RegExp(`#/details\\?id=${loadState().items['Lumen Alpha']!.replace(/-/g, '')}`));
-  await expect(page.locator('#lmn-root .lmn-details--movie').getByRole('button', { name: 'Play', exact: true })).toBeFocused();
+  await expect(page.locator('#lmn-root .lmn-details--movie').getByRole('button', { name: 'Back', exact: true })).toBeFocused();
 });
 
 test('on a phone held sideways the ready pop-up sits just above the tab bar, clear of the page’s toolbar', async ({ page }) => {

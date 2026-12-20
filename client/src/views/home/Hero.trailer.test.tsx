@@ -453,7 +453,7 @@ describe('Hero: holding the slide while the viewer watches its trailer', () => {
   const unmute = () => fireEvent.click(screen.getByRole('button', { name: 'Unmute trailer' }));
   const mute = () => fireEvent.click(screen.getByRole('button', { name: 'Mute trailer' }));
   const controls = (container: Element) =>
-    [...container.querySelector('.lmn-hero__controls')!.children].map(
+    [...container.querySelectorAll('.lmn-hero__controls > :not([aria-hidden="true"])')].map(
       (el) => el.getAttribute('aria-label') ?? el.getAttribute('role'),
     );
 
@@ -495,7 +495,7 @@ describe('Hero: holding the slide while the viewer watches its trailer', () => {
       advance(4000);
       start(video());
 
-      expect(controls(container)).toEqual(['Pause slideshow', 'Unmute trailer', 'Featured titles']);
+      expect(controls(container)).toEqual(['Pause slideshow', 'Unmute trailer']);
     });
 
     it('says the trailer is muted again when the browser would only play it without sound', () => {

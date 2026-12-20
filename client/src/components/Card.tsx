@@ -153,6 +153,7 @@ export function Card({
         aria-label={rank === undefined ? undefined : strings.rankOf(rank) + name}
         aria-describedby={description ? descriptionId : undefined}
         data-item-id={item.Id}
+        data-series={item.SeriesId}
         onClick={(e) => {
           const longPress = consumeClick();
           // Ctrl/Cmd/Shift-click: the browser opens the link in a new tab or window. (Alt-click would download it.)

@@ -324,6 +324,25 @@ describe('startLumen', () => {
     expect(document.documentElement).not.toHaveClass('lmn-pending');
   });
 
+  it('keeps stock Home hidden when sign-in straddles the startup safety timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      history.replaceState(null, '', '#/login');
+      client.userId = null;
+      const { mount } = start();
+      await vi.advanceTimersByTimeAsync(14_000);
+      client.respond = () => new Promise((resolve) => setTimeout(() => resolve(clientConfig), 2000));
+      client.userId = 'user1';
+      history.pushState(null, '', '#/home');
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(document.documentElement).toHaveClass('lmn-pending');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(mount).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('takes over when jellyfin-web sets the user just after navigating home from sign-in', async () => {
     const { mount, unmount } = start();
     await vi.waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
