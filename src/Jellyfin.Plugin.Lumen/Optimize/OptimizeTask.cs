@@ -20,7 +20,7 @@ public sealed class OptimizeTask : IScheduledTask
 
     public string Key => "LumenOptimize";
 
-    public string Description => "Re-encodes video files that would be much smaller in the format chosen in Lumen's settings, checks each new file and keeps the original. Does nothing unless it's turned on there.";
+    public string Description => "Re-encodes video files that would be much smaller in the format chosen in Lumen's settings, checks each new file and keeps the original. Optimizes nothing unless it's turned on there.";
 
     public string Category => "Lumen";
 

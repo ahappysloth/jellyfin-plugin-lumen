@@ -136,7 +136,8 @@ type OptimizeApi = Pick<
   | 'undoOptimize'
   | 'retryOptimize'
   | 'deleteOptimizeOriginals'
-  | 'deleteReplacedOriginals'
+  | 'holdReplacedOriginals'
+  | 'keepHeldOriginals'
 >;
 
 function fakeApi(overrides: Partial<OptimizeApi> = {}) {
@@ -152,10 +153,14 @@ function fakeApi(overrides: Partial<OptimizeApi> = {}) {
       Freed: 0,
       Problems: [],
     })),
-    deleteReplacedOriginals: vi.fn<AdminApi['deleteReplacedOriginals']>(async () => ({
+    holdReplacedOriginals: vi.fn<AdminApi['holdReplacedOriginals']>(async () => ({
       Deleted: 0,
       Freed: 0,
       Problems: [],
+    })),
+    keepHeldOriginals: vi.fn<AdminApi['keepHeldOriginals']>(async () => ({
+      ok: true as const,
+      status: status(),
     })),
     ...overrides,
   };
@@ -569,8 +574,14 @@ describe('OptimizeSettings activity', () => {
       }),
     );
 
-  it('names every original of a file since replaced before deleting it, and deletes exactly those once agreed', async () => {
-    const deleteReplaced = vi.fn(async () => ({ Deleted: 2, Freed: 40 * GB, Problems: [] }));
+  it('names every original of a file since replaced before deleting it, and holds exactly those for a day once agreed', async () => {
+    const deleteReplaced = vi.fn(async () => ({
+      Deleted: 0,
+      Freed: 0,
+      Problems: [],
+      Held: 2,
+      HeldSize: 40 * GB,
+    }));
     const api = fakeApi({
       getOptimizeStatus: keptStatus(4),
       deleteOptimizeOriginals: vi.fn(async () => ({
@@ -580,14 +591,18 @@ describe('OptimizeSettings activity', () => {
         Replaced: [replacedOne, replacedTwo],
         ReplacedMore: 3,
       })),
-      deleteReplacedOriginals: deleteReplaced,
+      holdReplacedOriginals: deleteReplaced,
     });
     const confirm = vi.fn<(message: string) => boolean>(() => true);
     render(<Page api={api} confirm={confirm} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Delete kept originals…' }));
 
-    expect(await screen.findByText('Deleted 4 originals, freeing 80 GB.')).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        'Deleted 2 originals, freeing 40 GB. 2 originals (40 GB) will be deleted in a day, unless you keep them after all.',
+      ),
+    ).toBeInTheDocument();
     expect(confirm).toHaveBeenCalledTimes(2);
     const asked = confirm.mock.calls[1]![0];
     // Two versions of one film are told apart by their files.
@@ -597,6 +612,9 @@ describe('OptimizeSettings activity', () => {
     );
     expect(asked).toContain('replaced or changed in your library');
     expect(asked).toContain('Delete these originals too (40 GB)?');
+    expect(asked).toContain(
+      'They’re kept one more day first, and “Keep them after all” on this page stops it until then.',
+    );
     expect(asked).toContain(
       '3 more like these are asked about when you choose “Delete kept originals” again.',
     );
@@ -623,7 +641,7 @@ describe('OptimizeSettings activity', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       '2 originals were kept: their files were replaced or changed in your library.',
     );
-    expect(api.deleteReplacedOriginals).not.toHaveBeenCalled();
+    expect(api.holdReplacedOriginals).not.toHaveBeenCalled();
   });
 
   it('asks about the replaced files after the ones just kept, then starts over past the last', async () => {
@@ -677,7 +695,7 @@ describe('OptimizeSettings activity', () => {
         Problems: [],
         Replaced: [replacedOne],
       })),
-      deleteReplacedOriginals: vi.fn(async () => {
+      holdReplacedOriginals: vi.fn(async () => {
         throw new Error('network');
       }),
     });
@@ -690,6 +708,64 @@ describe('OptimizeSettings activity', () => {
     expect(await screen.findByText('Deleted 2 originals, freeing 40 GB.')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('didn’t answer about the replaced files');
     await waitFor(() => expect(getStatus.mock.calls.length).toBeGreaterThan(before));
+  });
+
+  it('shows the originals held to be deleted apart, and keeps them after all on asking', async () => {
+    const heldStatus = (held: number) =>
+      status({
+        Totals: totals({
+          Files: 3,
+          OriginalsKept: 3,
+          OriginalsSize: 60 * GB,
+          OriginalsSet: 'A1B2',
+          OriginalsHeld: held,
+          OriginalsHeldSize: held * 20 * GB,
+          OriginalsHeldUntil: held ? '2026-12-25T02:00:00Z' : null,
+        }),
+      });
+    const keep = vi.fn<AdminApi['keepHeldOriginals']>(async () => ({
+      ok: true as const,
+      status: heldStatus(0),
+    }));
+    const api = fakeApi({ getOptimizeStatus: vi.fn(async () => heldStatus(2)), keepHeldOriginals: keep });
+    const confirm = vi.fn<(message: string) => boolean>(() => false);
+    render(<Page api={api} confirm={confirm} />);
+
+    const button = await screen.findByRole('button', { name: 'Keep them after all' });
+    expect(
+      screen.getByText(/in 2 originals you agreed to delete though their files were replaced/),
+    ).toHaveTextContent(
+      /Each is deleted a day after you agreed to it, the first at the first run after .*2026.* only if the files there now are still the same/,
+    );
+    // The ones held aren't asked about again.
+    fireEvent.click(screen.getByRole('button', { name: 'Delete kept originals…' }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Delete 1 kept original (20 GB)?'));
+
+    fireEvent.click(button);
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep them after all' })).toBeNull());
+    expect(keep).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers nothing more to delete when every kept original is already held', async () => {
+    const api = fakeApi({
+      getOptimizeStatus: vi.fn(async () =>
+        status({
+          Totals: totals({
+            Files: 1,
+            OriginalsKept: 1,
+            OriginalsSize: 20 * GB,
+            OriginalsHeld: 1,
+            OriginalsHeldSize: 20 * GB,
+            OriginalsHeldUntil: '2026-12-25T02:00:00Z',
+          }),
+        }),
+      ),
+    });
+    render(<Page api={api} />);
+
+    expect(await screen.findByRole('button', { name: 'Keep it after all' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete kept originals…' })).toBeNull();
   });
 
   it('deletes nothing and asks again when the kept originals changed since the page loaded', async () => {

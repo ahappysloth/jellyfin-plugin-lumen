@@ -380,8 +380,13 @@ real phone shows what the installer and the launch do.
       same size: **Undo** and **Delete kept originals…** both refuse it ("isn't the original as it was").
 - [ ] Optimize, test copies only: replace an optimized file in the library with a different video (as an upgrade by
       Radarr would). **Undo** refuses and says the original is still kept; a nightly run with "Delete after" set
-      leaves that original; **Delete kept originals…** asks about that title by name in a second question, deletes
-      its original only on OK, and never touches the file now in the library.
+      leaves that original; **Delete kept originals…** asks about that title by name, with its file, in a second
+      question. On OK nothing is deleted yet: the page shows it held to be deleted, with when, and **Keep it after
+      all** takes that back. Left held, the first nightly run a day later deletes the original and never touches
+      the file now in the library.
+- [ ] Optimize, test copies only: hold an original as above, then remove the replacement file from the library
+      (an import that fell through). The next nightly run keeps the original (Jellyfin's log says why), it's no
+      longer shown as held, and **Undo** puts it back in the library.
 - [ ] Optimize, on a test library: replace `<library folder>/.lumen` with a symlink to another folder and run: no
       file of that library is optimized, and nothing in the linked folder is touched. With kept originals there,
       Undo and Delete kept originals… are refused, naming the link.

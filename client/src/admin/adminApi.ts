@@ -286,8 +286,15 @@ export interface OptimizeStatus {
     Interrupted: number;
     /** Results that can be marked to be tried again, listed or not. */
     Retryable: number;
-    /** Stands for exactly the originals kept now: sent back with a request to delete them all. */
+    /** Stands for exactly the originals kept now and not yet held: sent back with a request to delete them all. */
     OriginalsSet: string;
+    /**
+     * Of the kept originals, those held to be deleted: agreed to though their file was since replaced, and kept one
+     * more day in which that can be taken back. With their bytes, and from when the first of them may go.
+     */
+    OriginalsHeld?: number;
+    OriginalsHeldSize?: number;
+    OriginalsHeldUntil?: string | null;
   };
   Recent: OptimizeResult[];
 }
@@ -304,6 +311,9 @@ export interface OptimizeDeleted {
   Replaced?: OptimizeReplaced[] | null;
   /** How many of those come after the ones named here. */
   ReplacedMore?: number;
+  /** Originals of replaced files now held to be deleted a day from now, and their bytes. */
+  Held?: number;
+  HeldSize?: number;
 }
 
 /** A kept original whose optimized file was since replaced in the library (OptimizeReplacedDto). */
@@ -398,8 +408,13 @@ export interface AdminApi {
    * names the ones after those.
    */
   deleteOptimizeOriginals(set: string, skipReplaced?: number): Promise<OptimizeDeleted | null>;
-  /** Deletes the originals the admin agreed to by name, each only if its library file is still the one they saw. */
-  deleteReplacedOriginals(agreed: OptimizeReplaced[]): Promise<OptimizeDeleted>;
+  /**
+   * Holds the originals the admin agreed to by name, to be deleted a day from now: each only if its library file is
+   * still the one they saw, then and when the day is up.
+   */
+  holdReplacedOriginals(agreed: OptimizeReplaced[]): Promise<OptimizeDeleted>;
+  /** Keeps after all every original that is held to be deleted. */
+  keepHeldOriginals(): Promise<OptimizeAction>;
   /**
    * Where a restart has got to: 'down' while Jellyfin doesn't answer; 'up' when it answers, with whether it still has
    * a restart pending (it does until it has actually restarted).
@@ -546,10 +561,11 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
     stopOptimize: () => optimizeAction('Lumen/Admin/Optimize/Stop'),
     undoOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Undo`),
     retryOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Retry`),
-    deleteReplacedOriginals: async (agreed) =>
+    keepHeldOriginals: () => optimizeAction('Lumen/Admin/Optimize/Originals/Keep'),
+    holdReplacedOriginals: async (agreed) =>
       (await client.ajax({
         type: 'POST',
-        url: client.getUrl('Lumen/Admin/Optimize/Originals/DeleteReplaced'),
+        url: client.getUrl('Lumen/Admin/Optimize/Originals/HoldReplaced'),
         data: JSON.stringify(agreed),
         contentType: 'application/json',
         dataType: 'json',

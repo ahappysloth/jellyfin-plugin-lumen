@@ -19,6 +19,11 @@ public sealed class OptimizeService
     /// so no more than can be read in one dialog.</summary>
     public const int ReplacedPerQuestion = 10;
 
+    /// <summary>How long the original of a file since replaced is held after the admin agrees to delete it. Lumen
+    /// never checked the file that replaced its own, and something else (an importer) may still be changing it: for
+    /// this long the agreement can be taken back, and the original goes only if that same file is still there after.</summary>
+    public static readonly TimeSpan HoldFor = TimeSpan.FromDays(1);
+
     private static readonly TimeSpan PlaybackCheck = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ScanCheck = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan EncoderTestLimit = TimeSpan.FromSeconds(30);
@@ -32,6 +37,10 @@ public sealed class OptimizeService
     private readonly OptimizeActivity _activity;
     private readonly TimeProvider _time;
     private readonly ILogger<OptimizeService> _logger;
+
+    // Originals kept after all whose record couldn't be written just then. None is deleted while this is running,
+    // whatever the journal still says, and each run tries the write again.
+    private readonly HashSet<string> _keptUnsaved = new(StringComparer.Ordinal);
 
     public OptimizeService(
         ILumenConfigReader config,
@@ -66,6 +75,7 @@ public sealed class OptimizeService
         var now = _activity.Snapshot();
         var records = _journal.All();
         var kept = records.Where(r => r.OriginalKept).ToList();
+        var held = kept.Where(r => r.Held).ToList();
         var copies = records.Where(r => r.Copy).ToList();
 
         // A swap (or an Undo) that's open while nothing is running is one that was interrupted: shown, with where its
@@ -105,7 +115,10 @@ public sealed class OptimizeService
                 shown.Count(Undoable),
                 open.Count,
                 shown.Count(Retryable),
-                SetOf(kept)),
+                SetOf(kept.Where(r => !r.Held)),
+                held.Count,
+                held.Sum(r => r.SourceSize),
+                held.Count > 0 ? held.Min(r => r.OriginalDueAt) : null),
             listed
                 .Select(r => new OptimizeResultDto(
                     r.Id,
@@ -140,6 +153,7 @@ public sealed class OptimizeService
             if (_journal.Usable && !_activity.Snapshot().Running)
             {
                 Reconcile();
+                FinishHeld(cancellationToken);
             }
 
             return;
@@ -225,21 +239,24 @@ public sealed class OptimizeService
 
             // On record before a file moves, like a swap: an Undo that Jellyfin stopping, or a move failing, cut off
             // is then finished at the next run, not left with the title missing and nothing to say why.
+            // Asking for the original back also takes back an agreement to delete it, from the moment the Undo is on
+            // record: however the Undo ends, the agreement doesn't come back with it.
             record = seen;
+            var unheld = record with { ReplacedSeen = null };
             var began = false;
-            var outcome = OptimizeFiles.Undo(record, () => began = Save(record with { Undoing = true }, "Nothing was changed") is null);
+            var outcome = OptimizeFiles.Undo(record, () => began = Save(unheld with { Undoing = true }, "Nothing was changed") is null);
             if (outcome.Problem is { } problem)
             {
                 if (began)
                 {
-                    Save(outcome.Open ? record with { Undoing = true, Reason = problem } : record, "Nothing was changed");
+                    Save(outcome.Open ? unheld with { Undoing = true, Reason = problem } : unheld, "Nothing was changed");
                 }
 
                 return (true, problem);
             }
 
             Changed(record);
-            return (true, Save(record with { State = OptimizeState.Undone, Reason = null, At = now }, "The original is back"));
+            return (true, Save(record with { State = OptimizeState.Undone, Reason = null, At = now, OriginalDueAt = null, ReplacedSeen = null }, "The original is back"));
         }
     }
 
@@ -290,7 +307,8 @@ public sealed class OptimizeService
                 return new OptimizeDeletedDto(0, 0, ["Stop the optimizer first."]);
             }
 
-            var kept = _journal.All().Where(r => r.OriginalKept && (id is null || r.Id == id)).ToList();
+            // Not the ones already held to be deleted: those were agreed to, and go (or are kept) at their time.
+            var kept = _journal.All().Where(r => r.OriginalKept && !r.Held && (id is null || r.Id == id)).ToList();
             if (id is null && set is not null && !string.Equals(set, SetOf(kept), StringComparison.Ordinal))
             {
                 return null;
@@ -308,14 +326,16 @@ public sealed class OptimizeService
     }
 
     /// <summary>
-    /// Deletes the kept originals of files that were since replaced in the library, which the admin was asked about by
-    /// name and agreed to. Each goes only if the file the admin was shown is still the one in the library, and the
-    /// file kept aside is the original as it was; never one whose optimized file is in place, missing or unreadable.
+    /// Holds, to be deleted a day from now, the kept originals of files that were since replaced in the library, which
+    /// the admin was asked about by name and agreed to. Nothing is deleted here. Each is held only if the file the
+    /// admin was shown is still the one in the library and the file kept aside is the original as it was; never one
+    /// whose optimized file is in place, missing or unreadable. A run after the day deletes it if all of that still
+    /// holds, and keeps it otherwise; <see cref="KeepHeld"/> takes the agreement back before then.
     /// </summary>
     /// <param name="agreed">What the admin agreed to: each as <see cref="DeleteOriginals(string?, string?, int)"/> named
     /// it.</param>
-    /// <returns>How many were deleted, the bytes freed, and why any were kept.</returns>
-    public OptimizeDeletedDto DeleteReplaced(IReadOnlyList<OptimizeReplacedDto> agreed)
+    /// <returns>How many are held, their bytes, and why any were not.</returns>
+    public OptimizeDeletedDto HoldReplaced(IReadOnlyList<OptimizeReplacedDto> agreed)
     {
         lock (OptimizeFiles.Gate)
         {
@@ -325,40 +345,74 @@ public sealed class OptimizeService
             }
 
             var problems = new List<string>();
-            var deleted = new List<OptimizeRecord>();
-            long bytes = 0;
-            try
+            var held = new List<OptimizeRecord>();
+            var due = _time.GetUtcNow() + HoldFor;
+            foreach (var one in agreed.DistinctBy(a => a.Id))
             {
-                foreach (var one in agreed.DistinctBy(a => a.Id))
+                if (_journal.Find(one.Id) is not { OriginalKept: true } record)
                 {
-                    if (_journal.Find(one.Id) is not { OriginalKept: true } record)
-                    {
-                        problems.Add($"{one.Name ?? one.Id}: No original is kept for this file any more.");
-                        continue;
-                    }
-
-                    var problem = string.IsNullOrEmpty(one.Seen)
-                        ? "It wasn't said which file in the library this was agreed for."
-                        : OptimizeFiles.DeleteOriginal(record, one.Seen);
-                    if (problem is not null)
-                    {
-                        problems.Add($"{record.Name}: {problem}");
-                        continue;
-                    }
-
-                    bytes += record.SourceSize;
-                    deleted.Add(record with { OriginalDeletedAt = _time.GetUtcNow(), Reason = null });
+                    problems.Add($"{one.Name ?? one.Id}: No original is kept for this file any more.");
+                    continue;
                 }
-            }
-            finally
-            {
-                if (deleted.Count > 0 && SaveAll(deleted) is { } unsaved)
+
+                if (record.Held && !_keptUnsaved.Contains(record.Id))
                 {
-                    problems.Add(unsaved);
+                    problems.Add($"{record.Name}: Its original is already held to be deleted.");
+                    continue;
                 }
+
+                var problem = string.IsNullOrEmpty(one.Seen)
+                    ? "It wasn't said which file in the library this was agreed for."
+                    : OptimizeFiles.ReplacedProblem(record, one.Seen);
+                if (problem is not null)
+                {
+                    problems.Add($"{record.Name}: {problem}");
+                    continue;
+                }
+
+                held.Add(record with { OriginalDueAt = due, ReplacedSeen = one.Seen });
             }
 
-            return new OptimizeDeletedDto(deleted.Count, bytes, problems);
+            if (held.Count > 0 && Record(held) is { } unsaved)
+            {
+                problems.Add($"Lumen couldn't update its history, so no original is held to be deleted: {unsaved}");
+                held.Clear();
+            }
+
+            _keptUnsaved.ExceptWith(held.Select(r => r.Id));
+            return new OptimizeDeletedDto(0, 0, problems, Held: held.Count, HeldSize: held.Sum(r => r.SourceSize));
+        }
+    }
+
+    /// <summary>
+    /// Takes back the agreement to delete the originals of replaced files: every original held to be deleted is kept
+    /// after all, as if it had never been agreed to. No file is touched, so it works while the optimizer is running.
+    /// </summary>
+    /// <returns>Null when they're kept (or none was held), else what to tell the admin.</returns>
+    public string? KeepHeld()
+    {
+        lock (OptimizeFiles.Gate)
+        {
+            // With no history to read there's none to change, and the agreements in the file are in force again once
+            // it reads (after a restart: it's read once): saying "kept" here would be a promise nothing keeps.
+            if (!_journal.Usable)
+            {
+                return "Lumen can't read its optimizer history, so it couldn't take back what's held to be deleted. Check the file lumen/optimize.json in Jellyfin's data folder, restart Jellyfin, then press this again.";
+            }
+
+            // Every agreement on record, not only the ones in force: one whose original is out of reach just now (and
+            // so isn't counted as kept, or held) must not come back into force when the original does. The day stays
+            // on the record: "delete after" leaves the original alone until it's over, as the admin was told.
+            var held = _journal.All().Where(r => r.ReplacedSeen is not null).Select(r => r with { ReplacedSeen = null }).ToList();
+            var ids = held.Select(r => r.Id).ToList();
+            if (held.Count > 0 && Record(held) is { } unsaved)
+            {
+                _keptUnsaved.UnionWith(ids);
+                return $"Lumen couldn't update its history, so those originals are kept only until Jellyfin restarts. Try again once this is fixed: {unsaved}";
+            }
+
+            _keptUnsaved.ExceptWith(ids);
+            return null;
         }
     }
 
@@ -428,7 +482,7 @@ public sealed class OptimizeService
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        Settle();
+        var keptAfterAll = Settle(cancellationToken);
         if (!settings.Enabled)
         {
             return null;
@@ -442,11 +496,14 @@ public sealed class OptimizeService
         Sweep(settings);
         if (settings.OriginalsDays > 0)
         {
-            var cutoff = _time.GetUtcNow().AddDays(-settings.OriginalsDays);
+            var now = _time.GetUtcNow();
+            var cutoff = now.AddDays(-settings.OriginalsDays);
             var problems = new List<string>();
             lock (OptimizeFiles.Gate)
             {
-                DeleteOriginals(_journal.All().Where(r => r.OriginalKept && r.At <= cutoff).ToList(), problems, cancellationToken);
+                // Not one whose day isn't over, held or since kept after all (the admin was told it stays that day),
+                // nor one this run has just kept after all.
+                DeleteOriginals(_journal.All().Where(r => r.OriginalKept && !r.Held && !(r.OriginalDueAt > now) && !keptAfterAll.Contains(r.Id) && r.At <= cutoff).ToList(), problems, cancellationToken);
             }
 
             foreach (var problem in problems)
@@ -557,7 +614,8 @@ public sealed class OptimizeService
     /// delete left behind back in line with the disk. A swap that can't be settled yet (its drive is offline) stays
     /// open, with why, and is no reason to hold up every other file.
     /// </summary>
-    private void Settle()
+    /// <returns>The ids of the held originals this run kept after all.</returns>
+    private HashSet<string> Settle(CancellationToken cancellationToken)
     {
         lock (OptimizeFiles.Gate)
         {
@@ -599,6 +657,75 @@ public sealed class OptimizeService
             }
 
             Reconcile();
+            return FinishHeld(cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Deals with the originals held to be deleted. One whose library file is no longer the file the admin agreed for
+    /// (gone, changed again, unreadable), or that is no longer the original as it was, is kept after all, whenever
+    /// that's seen. One whose day has passed with everything as it was is deleted. Done whether or not the optimizer
+    /// is turned on: the admin agreed to these, as with any other delete.
+    /// </summary>
+    /// <param name="cancellationToken">Stops before the first and between two: a run that was stopped deletes no more.</param>
+    /// <returns>The ids of the ones kept after all.</returns>
+    private HashSet<string> FinishHeld(CancellationToken cancellationToken)
+    {
+        lock (OptimizeFiles.Gate)
+        {
+            var now = _time.GetUtcNow();
+            var settled = new List<OptimizeRecord>();
+            var kept = new HashSet<string>(StringComparer.Ordinal);
+            try
+            {
+                foreach (var record in _journal.All().Where(r => r.Held))
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    if (_keptUnsaved.Contains(record.Id))
+                    {
+                        // Kept after all already, by a write that failed: written now, and not acted on.
+                        settled.Add(record with { ReplacedSeen = null });
+                        kept.Add(record.Id);
+                        continue;
+                    }
+
+                    var due = now >= record.OriginalDueAt;
+                    var problem = due
+                        ? OptimizeFiles.DeleteOriginal(record, record.ReplacedSeen)
+                        : OptimizeFiles.ReplacedProblem(record, record.ReplacedSeen!);
+                    if (problem is not null)
+                    {
+                        _logger.LogWarning("Lumen optimizer kept the original of {Name} after all: {Problem}", record.Name, problem);
+                        settled.Add(record with { ReplacedSeen = null });
+                        kept.Add(record.Id);
+                    }
+                    else if (due)
+                    {
+                        settled.Add(record with { OriginalDeletedAt = now, OriginalDueAt = null, ReplacedSeen = null, Reason = null });
+                    }
+                }
+            }
+            finally
+            {
+                // One write for the lot. Should it fail, the next run sees an original gone and corrects its record.
+                // One it kept is still held on record, and the file that failed its check may be back by then: so
+                // it's remembered here as kept, and written at a later run.
+                if (settled.Count > 0)
+                {
+                    // Remembered first, and forgotten only once written: however the write fails.
+                    _keptUnsaved.UnionWith(kept);
+                    if (SaveAll(settled) is null)
+                    {
+                        _keptUnsaved.ExceptWith(kept);
+                    }
+                }
+            }
+
+            return kept;
         }
     }
 
@@ -714,6 +841,21 @@ public sealed class OptimizeService
         }
 
         return (deleted.Count, bytes);
+    }
+
+    /// <summary>Writes records that say what is to be done, no file having changed; null when written, else why not.</summary>
+    private string? Record(IReadOnlyList<OptimizeRecord> records)
+    {
+        try
+        {
+            _journal.SaveAll(records);
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError("Lumen couldn't write its optimizer history: {Message}", e.Message);
+            return e.Message;
+        }
     }
 
     private string? SaveAll(IReadOnlyList<OptimizeRecord> records)

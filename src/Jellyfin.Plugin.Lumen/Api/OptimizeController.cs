@@ -112,7 +112,7 @@ public sealed class OptimizeController : ControllerBase
 
     /// <summary>Deletes kept originals, which is what frees the space: one result's, or all of them. An original is
     /// deleted only while its optimized file is still in place, unchanged and smaller; those whose file was since
-    /// replaced are named in the answer instead, for <see cref="DeleteReplaced"/>.</summary>
+    /// replaced are named in the answer instead, for <see cref="HoldReplaced"/>.</summary>
     /// <param name="id">One result's id; every kept original when absent.</param>
     /// <param name="set">With no id: the <see cref="OptimizeDoneDto.OriginalsSet"/> from the status the admin was shown
     /// and agreed to. Deleting can't be undone, so when the originals kept now aren't exactly those, nothing is
@@ -132,19 +132,26 @@ public sealed class OptimizeController : ControllerBase
             : Conflict(new ValidationErrorsDto(["The kept originals have changed since this page loaded. Check the new total and confirm again."]));
     }
 
-    /// <summary>Deletes the kept originals of files that were since replaced in the library (an upgrade by Radarr or
-    /// Sonarr, or an edit), which <see cref="DeleteOriginals"/> never does: it names them instead, and the admin
-    /// agrees to those by name. Each is deleted only if the file the admin was shown is still the one there.</summary>
+    /// <summary>Holds, to be deleted a day from now, the kept originals of files that were since replaced in the
+    /// library (an upgrade by Radarr or Sonarr, or an edit), which <see cref="DeleteOriginals"/> never deletes: it
+    /// names them instead, and the admin agrees to those by name. Each is held only if the file the admin was shown
+    /// is still the one there, and deleted after the day only if it still is; <see cref="KeepOriginals"/> takes the
+    /// agreement back.</summary>
     /// <param name="agreed">The entries of <see cref="OptimizeDeletedDto.Replaced"/> the admin agreed to, as they
     /// were given.</param>
-    [HttpPost("Originals/DeleteReplaced")]
-    public ActionResult<OptimizeDeletedDto> DeleteReplaced([FromBody] IReadOnlyList<OptimizeReplacedDto>? agreed)
+    [HttpPost("Originals/HoldReplaced")]
+    public ActionResult<OptimizeDeletedDto> HoldReplaced([FromBody] IReadOnlyList<OptimizeReplacedDto>? agreed)
     {
         if (agreed is not { Count: > 0 and <= OptimizeService.ReplacedPerQuestion } || agreed.Any(a => a is null || string.IsNullOrEmpty(a.Id) || string.IsNullOrEmpty(a.Seen)))
         {
             return BadRequest(new ValidationErrorsDto(["Say which originals are to be deleted, as the page was given them."]));
         }
 
-        return _optimizer.DeleteReplaced(agreed);
+        return _optimizer.HoldReplaced(agreed);
     }
+
+    /// <summary>Keeps after all every original that is held to be deleted (see <see cref="HoldReplaced"/>).</summary>
+    [HttpPost("Originals/Keep")]
+    public ActionResult<OptimizeStatusDto> KeepOriginals() =>
+        _optimizer.KeepHeld() is { } problem ? Conflict(new ValidationErrorsDto([problem])) : _optimizer.Status();
 }

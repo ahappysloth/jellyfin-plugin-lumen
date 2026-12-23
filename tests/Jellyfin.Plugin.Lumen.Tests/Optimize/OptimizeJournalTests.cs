@@ -22,6 +22,25 @@ public sealed class OptimizeJournalTests : IDisposable
     }
 
     [Fact]
+    public void AJournalWrittenBeforeOriginalsCouldBeHeld_ReadsWithNothingHeld()
+    {
+        var kept = Record("a", OptimizeState.Done) with { Original = "/media/.lumen/originals/a.mkv" };
+        Journal().Save(kept);
+        var text = File.ReadAllText(_path);
+        var older = System.Text.RegularExpressions.Regex.Replace(text, "\\s*\"(OriginalDueAt|ReplacedSeen)\"\\s*:\\s*null\\s*,?", string.Empty);
+        older = System.Text.RegularExpressions.Regex.Replace(older, ",(\\s*})", "$1");
+        Assert.NotEqual(text, older);
+        Assert.DoesNotContain("OriginalDueAt", older, StringComparison.Ordinal);
+        File.WriteAllText(_path, older);
+
+        var read = Journal();
+
+        Assert.True(read.Usable);
+        Assert.Equal(kept, read.Find("a"));
+        Assert.Equal((true, false), (read.Find("a")!.OriginalKept, read.Find("a")!.Held));
+    }
+
+    [Fact]
     public void Records_SurviveARestart_AndASaveReplacesByItsId()
     {
         var journal = Journal();

@@ -67,8 +67,10 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   If something else replaces an optimized file (an upgrade by Radarr or Sonarr, or an edit), Undo no longer applies
   and Lumen never deletes that original by itself; **Delete kept originals** names those titles and their files (ten at
   a time) and asks about them separately, since Lumen hasn't checked the file that's there now. Only the ones named
-  are deleted, and only if the file you were asked about is still the one in the library. Keep the ones you're
-  asked about and the next ask moves on to the ones after them.
+  are deleted, and not at once: Lumen keeps each one more day, then deletes it at its next nightly run only if the
+  file you were asked about is still the one in the library. Until then **Keep them after all** takes it back; and
+  if that file goes missing or changes in the meantime (an import that fell through), the original is kept, and
+  once nothing is in its place Undo can put it back. Keep the ones you're asked about and the next ask moves on to the ones after them.
   Where `.lumen` is on a different disk from the file, a move is a copy, and the first file is removed only once the
   copy is whole and safely on that disk (on Linux and macOS; on Windows, keep a library folder on one volume).
 - **Optimized files go** in place of the originals, or in another folder: then your library isn't touched at all, and
@@ -81,8 +83,9 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   off: the swap is finished if the new file had arrived whole, and the original is put back if it hadn't. An **Undo**
   that was cut off is finished the same way. Only a leftover Lumen can show to be its own (byte for byte the start of
   the file it was moving, or an empty file) is deleted to do that; with any other file in the way, the card says
-  where the original is instead. Beyond that settling, a nightly run with the optimizer off changes no file; it
-  does correct a result that says an original is gone when its disk was only offline (so does running "Optimize
+  where the original is instead. Beyond that settling, a nightly run with the optimizer off changes no file but
+  one kind: an original you agreed to delete, once it has been held its day, is still deleted. It also
+  corrects a result that says an original is gone when its disk was only offline (so does running "Optimize
   library" from Jellyfin's Scheduled Tasks).
 - Lumen doesn't encode, move or delete through a `.lumen` folder (or a folder in it) that is a link to another
   folder: make it a real folder, or choose another folder for the optimized files.

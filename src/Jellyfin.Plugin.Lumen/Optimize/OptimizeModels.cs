@@ -86,7 +86,13 @@ public sealed record OptimizeStatusDto(
 /// <param name="Interrupted">Files whose swap was interrupted and is put right at the next run.</param>
 /// <param name="Retryable">How many results an admin can ask to have tried again, listed or not.</param>
 /// <param name="OriginalsSet">Stands for exactly the originals kept now. Deleting them all takes it back, so what's
-/// deleted is what the admin was shown and agreed to, not what's there by the time the request arrives.</param>
+/// deleted is what the admin was shown and agreed to, not what's there by the time the request arrives. Leaves out
+/// the ones already held to be deleted.</param>
+/// <param name="OriginalsHeld">How many of the kept originals are held to be deleted: agreed to though their file was
+/// since replaced, and kept one more day in which that can be taken back.</param>
+/// <param name="OriginalsHeldSize">The held originals' bytes.</param>
+/// <param name="OriginalsHeldUntil">From when the first of them may be deleted, at the first run after it: each has
+/// its own day, counted from when it was agreed to.</param>
 public sealed record OptimizeDoneDto(
     int Files,
     long Saved,
@@ -97,7 +103,10 @@ public sealed record OptimizeDoneDto(
     int Undoable,
     int Interrupted,
     int Retryable = 0,
-    string OriginalsSet = "");
+    string OriginalsSet = "",
+    int OriginalsHeld = 0,
+    long OriginalsHeldSize = 0,
+    DateTimeOffset? OriginalsHeldUntil = null);
 
 /// <summary>What became of one file.</summary>
 /// <param name="Id">The result's id, for Undo and deleting its original.</param>
@@ -133,12 +142,16 @@ public sealed record OptimizeResultDto(
 /// <param name="Replaced">Originals kept because another file is now where the optimized one was (an upgrade, or
 /// an edit): at most as many as one question can name. Each is deleted only when the admin agrees to that one.</param>
 /// <param name="ReplacedMore">How many such originals come after these, to be asked about next.</param>
+/// <param name="Held">How many originals of replaced files are now held to be deleted, a day from now.</param>
+/// <param name="HeldSize">The bytes those take until then.</param>
 public sealed record OptimizeDeletedDto(
     int Deleted,
     long Freed,
     IReadOnlyList<string> Problems,
     IReadOnlyList<OptimizeReplacedDto>? Replaced = null,
-    int ReplacedMore = 0);
+    int ReplacedMore = 0,
+    int Held = 0,
+    long HeldSize = 0);
 
 /// <summary>A kept original whose optimized file was since replaced in the library: what the admin is asked about,
 /// and what they send back to agree.</summary>
