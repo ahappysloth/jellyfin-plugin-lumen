@@ -288,6 +288,10 @@ export function OptimizeSettings({
 
   const status = activity.value;
   const running = !!status?.Running;
+  // Originals agreed to be deleted though their file was since replaced: kept one more day first.
+  const heldCount = status?.Totals.OriginalsHeld ?? 0;
+  const heldSize = status?.Totals.OriginalsHeldSize ?? 0;
+  const heldUntil = status?.Totals.OriginalsHeldUntil;
   // Older results the latest ones leave out, that something can still be done with.
   const hiddenUndo = !!status && status.Totals.Undoable > status.Recent.filter((r) => r.CanUndo).length;
   const hiddenRetry = !!status && status.Totals.Retryable > status.Recent.filter((r) => r.CanRetry).length;
@@ -311,7 +315,10 @@ export function OptimizeSettings({
 
   const deleteOriginals = async (): Promise<void> => {
     if (!status) return;
-    const { OriginalsKept: kept, OriginalsSize: size, OriginalsSet: set } = status.Totals;
+    const set = status.Totals.OriginalsSet;
+    // The ones already held to be deleted were agreed to: they're not asked about again.
+    const kept = status.Totals.OriginalsKept - heldCount;
+    const size = status.Totals.OriginalsSize - heldSize;
     if (
       !confirm(
         `Delete ${formatNumber(kept)} kept ${kept === 1 ? 'original' : 'originals'} (${formatBytes(size)})? ` +
@@ -332,6 +339,8 @@ export function OptimizeSettings({
         ]);
       else {
         let { Deleted: deleted, Freed: freed } = done;
+        let held = 0;
+        let heldBytes = 0;
         const problems = [...done.Problems];
         // An original whose file was since replaced in the library (an upgrade does this) isn't deleted with the
         // rest: Lumen never checked the file that's there now. Every one that would go is named, and only those go.
@@ -349,7 +358,8 @@ export function OptimizeSettings({
             `${one ? 'One kept original belongs to a file that was' : `${formatNumber(replaced.length)} kept originals belong to files that were`} ` +
               `since replaced or changed in your library (an upgrade by Radarr or Sonarr does this):\n\n${names.join('\n')}\n\n` +
               `Undo can’t put ${one ? 'it' : 'them'} back. Lumen hasn’t checked the ${one ? 'file' : 'files'} there now, so make sure ${one ? 'it plays' : 'they play'}. ` +
-              `Delete ${one ? 'this original' : 'these originals'} too (${formatBytes(size)})? This can’t be undone.` +
+              `Delete ${one ? 'this original' : 'these originals'} too (${formatBytes(size)})? ` +
+              `${one ? 'It’s' : 'They’re'} kept one more day first, and “Keep ${one ? 'it' : 'them'} after all” on this page stops it until then. After that it can’t be undone.` +
               (more > 0 ? ` ${again}` : ''),
           );
           // Past the last of them, the next ask starts from the top.
@@ -361,22 +371,30 @@ export function OptimizeSettings({
             );
           else
             try {
-              const also = await api.deleteReplacedOriginals(replaced);
+              const also = await api.holdReplacedOriginals(replaced);
               deleted += also.Deleted;
               freed += also.Freed;
+              held = also.Held ?? 0;
+              heldBytes = also.HeldSize ?? 0;
               problems.push(...also.Problems);
             } catch {
               // What the first request deleted is still said below.
               problems.push(
-                'Jellyfin didn’t answer about the replaced files, so some of their originals may already be deleted. Check the total below before trying again.',
+                'Jellyfin didn’t answer about the replaced files, so some of their originals may already be held to be deleted. Check below before trying again.',
               );
             }
         }
         setProblems(problems);
-        if (deleted > 0)
-          setNotice(
-            `Deleted ${formatNumber(deleted)} ${deleted === 1 ? 'original' : 'originals'}, freeing ${formatBytes(freed)}.`,
-          );
+        setNotice(
+          [
+            deleted > 0 &&
+              `Deleted ${formatNumber(deleted)} ${deleted === 1 ? 'original' : 'originals'}, freeing ${formatBytes(freed)}.`,
+            held > 0 &&
+              `${formatNumber(held)} ${held === 1 ? 'original' : 'originals'} (${formatBytes(heldBytes)}) will be deleted in a day, unless you keep ${held === 1 ? 'it' : 'them'} after all.`,
+          ]
+            .filter(Boolean)
+            .join(' '),
+        );
       }
       activity.reload();
     } catch {
@@ -557,7 +575,38 @@ export function OptimizeSettings({
                   </span>
                 </p>
               )}
-              {status.Totals.OriginalsKept > 0 && (
+              {heldCount > 0 && (
+                <>
+                  <p class="lmna-optimize__totals">
+                    <strong>{formatBytes(heldSize)}</strong>{' '}
+                    <span class="lmna-storage__files">
+                      in {formatNumber(heldCount)} {heldCount === 1 ? 'original' : 'originals'} you agreed to
+                      delete though {heldCount === 1 ? 'its file was' : 'their files were'} replaced in your
+                      library.{' '}
+                      {heldCount === 1
+                        ? 'It is deleted'
+                        : 'Each is deleted a day after you agreed to it, the first'}{' '}
+                      at the first run
+                      {heldUntil
+                        ? ` after ${formatDateTime(new Date(heldUntil))}`
+                        : ' a day after you agreed'}
+                      , and only if the {heldCount === 1 ? 'file' : 'files'} there now{' '}
+                      {heldCount === 1 ? 'is' : 'are'} still the same.
+                    </span>
+                  </p>
+                  <div class="lmna-row">
+                    <button
+                      type="button"
+                      class="lmna-btn"
+                      disabled={acting}
+                      onClick={() => void act(() => api.keepHeldOriginals())}
+                    >
+                      Keep {heldCount === 1 ? 'it' : 'them'} after all
+                    </button>
+                  </div>
+                </>
+              )}
+              {status.Totals.OriginalsKept - heldCount > 0 && (
                 <div class="lmna-row">
                   <button
                     type="button"

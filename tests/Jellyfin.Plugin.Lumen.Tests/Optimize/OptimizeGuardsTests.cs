@@ -511,15 +511,20 @@ public sealed class OptimizeGuardsTests : IDisposable
         var controller = Controller(Substitute.For<ITaskManager>());
         var asked = Assert.Single(controller.DeleteOriginals(null, _h.Service.Status().Totals.OriginalsSet).Value!.Replaced!);
 
-        Assert.IsType<BadRequestObjectResult>(controller.DeleteReplaced(null).Result);
-        Assert.IsType<BadRequestObjectResult>(controller.DeleteReplaced([]).Result);
-        Assert.IsType<BadRequestObjectResult>(controller.DeleteReplaced([asked with { Seen = string.Empty }]).Result);
-        Assert.IsType<BadRequestObjectResult>(controller.DeleteReplaced([asked with { Id = string.Empty }]).Result);
-        Assert.IsType<BadRequestObjectResult>(controller.DeleteReplaced(Enumerable.Repeat(asked, OptimizeService.ReplacedPerQuestion + 1).ToList()).Result);
+        Assert.IsType<BadRequestObjectResult>(controller.HoldReplaced(null).Result);
+        Assert.IsType<BadRequestObjectResult>(controller.HoldReplaced([]).Result);
+        Assert.IsType<BadRequestObjectResult>(controller.HoldReplaced([asked with { Seen = string.Empty }]).Result);
+        Assert.IsType<BadRequestObjectResult>(controller.HoldReplaced([asked with { Id = string.Empty }]).Result);
+        Assert.IsType<BadRequestObjectResult>(controller.HoldReplaced(Enumerable.Repeat(asked, OptimizeService.ReplacedPerQuestion + 1).ToList()).Result);
         Assert.True(File.Exists(record.Original));
 
-        Assert.Equal(1, controller.DeleteReplaced([asked]).Value!.Deleted);
-        Assert.False(File.Exists(record.Original));
+        // Held, not deleted; and kept after all on asking.
+        var held = controller.HoldReplaced([asked]).Value!;
+        Assert.Equal((0, 1), (held.Deleted, held.Held));
+        Assert.True(File.Exists(record.Original));
+        Assert.Equal(1, _h.Service.Status().Totals.OriginalsHeld);
+        Assert.Equal(0, controller.KeepOriginals().Value!.Totals.OriginalsHeld);
+        Assert.False(_h.Journal.Find(record.Id)!.Held);
         Assert.Equal((byte)'U', TempLibrary.First(ronin.Path!));
     }
 

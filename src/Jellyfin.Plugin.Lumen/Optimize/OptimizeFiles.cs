@@ -539,22 +539,9 @@ public static class OptimizeFiles
 
             if (seen is not null)
             {
-                // Size alone doesn't show the kept file is the original, and here nothing else vouches for it.
-                if (!KeepsOriginal(record))
+                if (ReplacedProblem(record, seen) is { } problem)
                 {
-                    return $"The file kept at {record.Original} isn't the original as it was, so it was left alone.";
-                }
-
-                // The library's file is looked at last, straight before the original goes: something else may be
-                // writing there (an importer), and what was true a moment ago is the best that can be had.
-                if (ReplacedBy(record) is not { } now)
-                {
-                    return "There's no other file that can be read where its optimized file was, so its original was kept.";
-                }
-
-                if (!string.Equals(now, seen, StringComparison.Ordinal))
-                {
-                    return "The file in the library changed again after you were asked, so its original was kept. Ask again.";
+                    return problem;
                 }
 
                 File.Delete(record.Original!);
@@ -580,6 +567,55 @@ public static class OptimizeFiles
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return $"Jellyfin couldn't delete the original: {e.Message}";
+        }
+    }
+
+    /// <summary>
+    /// Why the original of a file since replaced can't go on the admin's say for the file they were shown; null when it
+    /// can. Changes nothing: asked when the admin agrees (the original is then held, not deleted), and again straight
+    /// before it's deleted.
+    /// </summary>
+    /// <param name="record">The job.</param>
+    /// <param name="seen">What <see cref="ReplacedBy"/> answered when the admin was asked.</param>
+    public static string? ReplacedProblem(OptimizeRecord record, string seen)
+    {
+        if (record.Undoing)
+        {
+            return "An Undo of this file was interrupted and is finished at the next run.";
+        }
+
+        if (!record.OriginalKept)
+        {
+            return "No original is kept for this file.";
+        }
+
+        try
+        {
+            if (Linked(record) is { } link)
+            {
+                return $"{link} is a link to another folder, so Lumen didn't delete anything through it.";
+            }
+
+            // Size alone doesn't show the kept file is the original, and here nothing else vouches for it.
+            if (!KeepsOriginal(record))
+            {
+                return $"The file kept at {record.Original} isn't the original as it was, so it was left alone.";
+            }
+
+            // The library's file is looked at last: something else may be writing there (an importer), and what was
+            // true a moment ago is the best that can be had.
+            if (ReplacedBy(record) is not { } now)
+            {
+                return "There's no other file that can be read where its optimized file was, so its original was kept.";
+            }
+
+            return string.Equals(now, seen, StringComparison.Ordinal)
+                ? null
+                : "The file in the library changed again after you were asked, so its original was kept. Ask again.";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return $"Jellyfin couldn't check the files, so the original was kept: {e.Message}";
         }
     }
 
@@ -721,7 +757,8 @@ public static class OptimizeFiles
         }
 
         // Closed without the original going back: the result says why, where a later look can find it.
-        return outcome.Open ? record with { Reason = outcome.Problem } : record with { Undoing = false, Reason = outcome.Problem };
+        // An agreement to delete the original, given before the Undo, is not in force again either.
+        return outcome.Open ? record with { Reason = outcome.Problem } : record with { Undoing = false, ReplacedSeen = null, Reason = outcome.Problem };
     }
 
     /// <summary>
@@ -747,7 +784,9 @@ public static class OptimizeFiles
             // On record as deleted, yet there as it was: it was only out of reach (its disk offline for a moment) when
             // the record was made. It's kept after all, and Undo works again; all the more needed if the optimized
             // file has gone meanwhile.
-            return IsOriginal(record, record.Original) ? record with { OriginalDeletedAt = null } : record;
+            // An agreement to delete it doesn't come back with it: that was given for the files as they then were.
+            // The day it was promised does stay on the record, for "delete after" to leave it until then.
+            return IsOriginal(record, record.Original) ? record with { OriginalDeletedAt = null, ReplacedSeen = null } : record;
         }
 
         // Lumen's folder itself out of reach says nothing about what's in it.
@@ -761,10 +800,10 @@ public static class OptimizeFiles
         // nothing.
         if (IsOriginal(record, record.Source) && (OptimizePaths.Same(record.Final, record.Source) || !File.Exists(record.Final)))
         {
-            return record with { State = OptimizeState.Undone, At = now };
+            return record with { State = OptimizeState.Undone, At = now, OriginalDueAt = null, ReplacedSeen = null };
         }
 
-        return IsOptimized(record, record.Final) || Replaced(record) ? record with { OriginalDeletedAt = now } : record;
+        return IsOptimized(record, record.Final) || Replaced(record) ? record with { OriginalDeletedAt = now, ReplacedSeen = null } : record;
     }
 
     /// <summary>

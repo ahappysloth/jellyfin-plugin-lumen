@@ -74,6 +74,12 @@ public interface IOptimizeJournal
 /// <param name="OptimizedPrint">The new file's, likewise.</param>
 /// <param name="Undoing">Whether an Undo of this job was begun and isn't known to have finished: like a swap, it's on
 /// record before a file moves, and is settled from what's on disk if it's still here at the next run.</param>
+/// <param name="OriginalDueAt">Set when an admin agreed to delete this original although its optimized file was since
+/// replaced in the library: from when a run may delete it. Until then it's only held, and can be kept after all. It
+/// stays when the agreement is taken back, and no original is deleted for its age before it either.</param>
+/// <param name="ReplacedSeen">The agreement itself: the <see cref="OptimizeFiles.ReplacedBy"/> of the file the admin
+/// agreed for. The original goes only while that same file is still the one in the library; null once the agreement
+/// is taken back.</param>
 public sealed record OptimizeRecord(
     string Id,
     Guid ItemId,
@@ -94,12 +100,18 @@ public sealed record OptimizeRecord(
     bool Retry = false,
     string? SourcePrint = null,
     string? OptimizedPrint = null,
-    bool Undoing = false)
+    bool Undoing = false,
+    DateTimeOffset? OriginalDueAt = null,
+    string? ReplacedSeen = null)
 {
     /// <summary>Gets a value indicating whether the original is still kept aside, to be put back or deleted. Not while
     /// an Undo of it is half-done: where it is then is for recovery to find out.</summary>
     [JsonIgnore]
     public bool OriginalKept => State == OptimizeState.Done && Original is not null && OriginalDeletedAt is null && !Undoing;
+
+    /// <summary>Gets a value indicating whether the kept original is held to be deleted: agreed to, and not yet gone.</summary>
+    [JsonIgnore]
+    public bool Held => OriginalKept && OriginalDueAt is not null && ReplacedSeen is not null;
 
     /// <summary>Gets a value indicating whether the optimized file is a copy in another folder, the library's own
     /// file left where it was.</summary>
