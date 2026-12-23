@@ -1,6 +1,7 @@
 import type { JellyfinApiClient } from '../compat/jellyfin';
 import { languages, type Languages } from '../components/TrackDefaults';
 import type { HealthReport } from './health/healthModel';
+import type { PlaybackProblem } from './playback/playbackModel';
 import { restartServer, serverState, type ServerState } from './restart';
 
 export interface SectionParamDef {
@@ -225,6 +226,9 @@ export interface AdminApi {
   getSectionTypes(): Promise<SectionTypeDef[]>;
   /** The Health tab's server-side checks and device reports; `refresh` runs every check again (nothing cached). */
   getHealth(refresh: boolean): Promise<HealthReport>;
+  /** What the Playback tab lists, newest first. */
+  getPlaybackProblems(): Promise<PlaybackProblem[]>;
+  clearPlaybackProblems(): Promise<void>;
   /** The server's URL for an API path (the Health tab's browser-side checks fetch it themselves). */
   url(path: string, params?: Record<string, unknown>): string;
   /** A plain fetch, for those checks: they read raw headers, which ApiClient's ajax doesn't give. */
@@ -304,6 +308,10 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
     },
     getSectionTypes: () => getJson('Lumen/Admin/SectionTypes'),
     getHealth: (refresh) => getJson('Lumen/Admin/Health', refresh ? { refresh: true } : undefined),
+    getPlaybackProblems: () => getJson('Lumen/Admin/PlaybackProblems'),
+    async clearPlaybackProblems() {
+      await client.ajax({ type: 'DELETE', url: client.getUrl('Lumen/Admin/PlaybackProblems') });
+    },
     url: (path, params) => client.getUrl(path, params),
     fetch: (url, init) => window.fetch(url, init),
     getLibraries: async () =>

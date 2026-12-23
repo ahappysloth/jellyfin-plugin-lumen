@@ -108,6 +108,8 @@ function fakeApi(overrides: Partial<AdminApi> = {}): AdminApi {
     reset: vi.fn(async () => undefined),
     getSectionTypes: vi.fn(async () => types),
     getHealth: vi.fn(async () => health()),
+    getPlaybackProblems: vi.fn(async () => []),
+    clearPlaybackProblems: vi.fn(async () => undefined),
     url: (path: string) => `http://jf.test/${path}`,
     fetch: vi.fn(() => Promise.reject(new TypeError('offline'))),
     getLibraries: vi.fn(async () => [{ id: 'lib1', name: 'Movies' }]),
@@ -1161,6 +1163,8 @@ describe('AdminApp tabs', () => {
     expect(tab('Storage')).toHaveAttribute('aria-selected', 'true');
     expect(tab('Storage')).toHaveFocus();
     fireEvent.keyDown(tab('Storage'), { key: 'ArrowRight' });
+    expect(tab('Playback')).toHaveFocus();
+    fireEvent.keyDown(tab('Playback'), { key: 'ArrowRight' });
     expect(tab('Health')).toHaveFocus();
     fireEvent.keyDown(tab('Health'), { key: 'ArrowRight' });
     expect(tab('Settings')).toHaveFocus();
@@ -1184,6 +1188,7 @@ describe('AdminApp tabs', () => {
       expect(fireEvent.keyDown(tab('Storage'), { key: 'ArrowDown' })).toBe(false);
       expect(tab('Storage')).toHaveFocus();
       expect(fireEvent.keyDown(tab('Storage'), { key: 'ArrowRight' })).toBe(false);
+      expect(fireEvent.keyDown(tab('Playback'), { key: 'ArrowRight' })).toBe(false);
       expect(tab('Health')).toHaveFocus();
       // Past the end it's jellyfin-web's: the event is left alone.
       expect(fireEvent.keyDown(tab('Health'), { key: 'ArrowRight' })).toBe(true);

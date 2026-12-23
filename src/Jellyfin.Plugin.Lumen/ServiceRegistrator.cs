@@ -45,6 +45,8 @@ public sealed class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddTransient<TrackDefaults>();
         serviceCollection.AddTransient<IEventConsumer<UserCreatedEventArgs>, TrackDefaults>();
         serviceCollection.AddSingleton<DiagnosticsStore>();
+        serviceCollection.AddSingleton<PlaybackProblemStore>();
+        serviceCollection.AddSingleton<PlaybackProblemLimiter>();
         serviceCollection.AddSingleton<UpdateChecker>();
         serviceCollection.AddSingleton<IStorageScanner, StorageScanner>();
         serviceCollection.AddSingleton<StorageReportService>();

@@ -3,6 +3,7 @@ package io.turnal.lumen.tv
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.C
@@ -26,6 +27,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -211,6 +213,7 @@ private fun PlayOne(request: PlayTarget, client: Jellyfin?, prefs: PlayerPrefere
     }
     var paused by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf(false) }
+    var log by remember(title) { mutableStateOf(PlaybackLog()) }
     var attempt by remember { mutableIntStateOf(0) }
     if (libraryItem && (!resolvedDefaults || (needTracks && selected == null && metadata == null && !skipMetadata))) {
         PlaybackLoading(original, client)
@@ -241,19 +244,40 @@ private fun PlayOne(request: PlayTarget, client: Jellyfin?, prefs: PlayerPrefere
                 queue.markers = optionalSection { client.request("MediaSegments/${source.sourceId}").segments() }.orEmpty()
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {
-                if (options.convertAudio && !options.convertVideo)
-                    selected = options.copy(fallback = true, convertAudio = false)
-                else failure = true
+                val retry = if (options.convertAudio && !options.convertVideo)
+                    options.copy(fallback = true, convertAudio = false) else null
+                log.add(PlaybackProblem(ProblemKind.SERVER, null, null, null, null, true, nextStep(options, retry), position))
+                if (retry != null) selected = retry else failure = true
             }
+        }
+        // For the settings page's Playback tab. An older Lumen, or none, has nowhere to put it.
+        LaunchedEffect(log.problems, startedState.value, failure) {
+            val id = title?.id
+            if (log.problems.isEmpty() || client == null || clip || id == null) return@LaunchedEffect
+            if (log.recovered === log.problems) return@LaunchedEffect
+            val outcome = when {
+                failure -> "notRetried"
+                startedState.value -> "recovered"
+                else -> "retrying"
+            }
+            if (outcome == "recovered") log.recovered = log.problems
+            val body = log.report(id, deviceName(Build.MODEL, Build.VERSION.RELEASE), outcome)
+            log.send { optionalSection { client.fetch("Lumen/PlaybackProblems", body) {} } }
         }
         when {
             failure -> Welcome {
                 Heading("Playback unavailable")
                 Text("Try again or check Jellyfin’s transcoding settings.", color = Muted)
+                // The last streams that were tried, so a photo of the screen says what happened.
+                log.problems.takeLast(3).forEach { problem ->
+                    Text(problem.summary)
+                    Text(listOf(problem.details, problem.next.label).filter { it.isNotBlank() }.joinToString(" · "), color = Muted)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                     Action("Back", first = true, click = close)
                     Action("Retry") {
                         pendingTracks = null
+                        log = PlaybackLog()
                         selected = Options()
                         failure = false
                         attempt++
@@ -262,7 +286,7 @@ private fun PlayOne(request: PlayTarget, client: Jellyfin?, prefs: PlayerPrefere
             }
             title != null && (client == null || clip || stream != null) ->
                 Video(surface, title, client, stream, options, position, paused, startedAt, startedState,
-                    prefs, queue, metadata, ::advance, close) { choice, at, stopped ->
+                    prefs, queue, metadata, log, ready != null, ::advance, close) { choice, at, stopped ->
                     if (choice != null && series != null && (choice.audio != options.audio || choice.sub != options.sub))
                         pendingTracks = options
                     position = at
@@ -283,8 +307,8 @@ private fun PlayOne(request: PlayTarget, client: Jellyfin?, prefs: PlayerPrefere
 @Composable
 private fun Video(surface: PlaybackSurface, title: Title, client: Jellyfin?, stream: Stream?, options: Options, start: Long,
                   paused: Boolean, startedAt: Long, startedState: MutableState<Boolean>,
-                  prefs: PlayerPreferences, queue: EpisodeQueue, metadata: org.json.JSONObject?, advance: () -> Unit,
-                  close: () -> Unit, change: (Options?, Long, Boolean) -> Unit) {
+                  prefs: PlayerPreferences, queue: EpisodeQueue, metadata: org.json.JSONObject?, log: PlaybackLog, prepared: Boolean,
+                  advance: () -> Unit, close: () -> Unit, change: (Options?, Long, Boolean) -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val player = surface.player
     if (stream == null && title.kind == "Trailer") {
@@ -349,8 +373,8 @@ private fun Video(surface: PlaybackSurface, title: Title, client: Jellyfin?, str
                 startup.frame()
                 startIfReady()
             }
-            override fun onPlayerError(error: PlaybackException) = retry(error.errorCodeName)
-            private fun retry(reason: String, videoSelected: Boolean = false) {
+            override fun onPlayerError(error: PlaybackException) = retry(error.errorCodeName, error)
+            private fun retry(reason: String, error: PlaybackException? = null, videoSelected: Boolean = false) {
                 if (failed) return
                 failed = true
                 Log.w("LumenTV", "Player error $reason")
@@ -362,6 +386,13 @@ private fun Video(surface: PlaybackSurface, title: Title, client: Jellyfin?, str
                         options.copy(fallback = true, convertAudio = false)
                     else -> null
                 }
+                // A prepared stream that never started is asked for again (PlayOne).
+                val next = if (retry == null && prepared && !started) NextStep.REFRESH else nextStep(options, retry)
+                // Media3 has let go of the video's format by the time it reports an error, which carries its own. A missing renderer
+                // has no error, and the video's format would be the wrong track's.
+                val format = error?.let { (it as? ExoPlaybackException)?.rendererFormat ?: player.videoFormat }
+                log.add(playerProblem(error?.errorCode, error, stream, format?.sampleMimeType, started, next,
+                    if (started) player.currentPosition else start))
                 change(retry, if (started) player.currentPosition else start,
                     if (started) !player.playWhenReady else startup.stayPaused)
             }
@@ -392,7 +423,7 @@ private fun Video(surface: PlaybackSurface, title: Title, client: Jellyfin?, str
                         else stream.audio.indexOfFirst { it.index == stream.audioIndex }
                     val video = tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
                     if (missingRenderer(video, !stream?.audio.isNullOrEmpty(), audio, expected))
-                        retry("Missing playback track", video)
+                        retry("Missing playback track", videoSelected = video)
                 }
                 startup.ready(state == Player.STATE_READY)
                 startIfReady()
@@ -443,7 +474,7 @@ private fun Video(surface: PlaybackSurface, title: Title, client: Jellyfin?, str
         }
     }
     if (started) EpisodeOverlay(player, queue, prefs, surface.overlay, advance) {
-        Controls(player, title, stream, options, !player.playWhenReady, prefs, client, metadata, queue,
+        Controls(player, title, stream, options, !player.playWhenReady, prefs, client, metadata, queue, log,
             advance.takeIf { queue.next != null }, { surface.overlay = it }, close) { next ->
             change(next, player.currentPosition, !player.playWhenReady)
         }

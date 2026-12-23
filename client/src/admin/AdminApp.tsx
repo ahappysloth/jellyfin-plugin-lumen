@@ -11,6 +11,7 @@ import { HealthTab } from './health/HealthTab';
 import { useHealth } from './health/useHealth';
 import { HeroSettings } from './HeroSettings';
 import { HomeSectionsSettings } from './HomeSectionsSettings';
+import { PlaybackTab } from './playback/PlaybackTab';
 import { RequestsSettings } from './RequestsSettings';
 import { StorageSettings } from './StorageSettings';
 import { Top10Settings } from './Top10Settings';
@@ -265,7 +266,7 @@ export function AdminApp({
         </div>
       </header>
 
-      {/* Settings, and Storage and Health on tabs of their own. The save bar and Reset belong to Settings, but unsaved
+      {/* Settings, and Storage, Playback and Health on tabs of their own. The save bar and Reset belong to Settings, but unsaved
           changes aren't lost on the way to another tab: they stay, and so does the bar, saying where they are. */}
       <div class="lmna-tabs focuscontainer-x" role="tablist" aria-label="Lumen" onKeyDown={onTabKey}>
         {ADMIN_TABS.map((t) => (
@@ -390,6 +391,19 @@ export function AdminApp({
         }}
       >
         {storageOpened && <StorageSettings api={api} />}
+      </div>
+
+      <div
+        role="tabpanel"
+        id={`${ids}-panel-playback`}
+        aria-labelledby={`${ids}-tab-playback`}
+        class="lmna-tabpanel"
+        hidden={tab !== 'playback'}
+      >
+        {/* Mounted while open: problems arrive all the time, so opening the tab loads them again. */}
+        {tab === 'playback' && (
+          <PlaybackTab api={api} confirm={confirm} onUpFromTop={() => tabRefs.current.playback?.focus()} />
+        )}
       </div>
 
       <div

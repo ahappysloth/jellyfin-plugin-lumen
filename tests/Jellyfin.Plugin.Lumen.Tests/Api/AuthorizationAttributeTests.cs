@@ -41,6 +41,17 @@ public class AuthorizationAttributeTests
     }
 
     [Fact]
+    public void PlaybackProblems_AreReportedByAnyone_AndReadByAdmins()
+    {
+        var type = typeof(PlaybackProblemsController);
+        Assert.Null(Assert.Single(type.GetCustomAttributes<AuthorizeAttribute>()).Policy);
+        foreach (var name in new[] { nameof(PlaybackProblemsController.GetAll), nameof(PlaybackProblemsController.Clear) })
+        {
+            Assert.Equal(Policies.RequiresElevation, Assert.Single(type.GetMethod(name)!.GetCustomAttributes<AuthorizeAttribute>()).Policy);
+        }
+    }
+
+    [Fact]
     public void CacheProbe_IsAnonymous()
     {
         Assert.NotNull(typeof(LumenController).GetMethod(nameof(LumenController.GetCacheProbe))!.GetCustomAttribute<AllowAnonymousAttribute>());

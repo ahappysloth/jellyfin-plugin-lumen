@@ -321,12 +321,14 @@ test('TV layout: the D-pad reaches the Health tab and every control on it', asyn
   const health = root.getByRole('tab', { name: /^Health/ });
   await expect(root.getByRole('tab', { name: 'Settings' })).toBeVisible();
 
-  // From the header to the tabs, then Right twice to Health, and Down into it.
+  // From the header to the tabs, then Right to Health, and Down into it.
   await page.getByRole('button', { name: 'Back', exact: true }).first().focus();
   await page.keyboard.press('ArrowDown');
   await expect(root.getByRole('tab', { name: 'Settings' })).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(root.getByRole('tab', { name: 'Storage' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(root.getByRole('tab', { name: 'Playback' })).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(health).toBeFocused();
   await expect(health).toHaveAttribute('aria-selected', 'true');

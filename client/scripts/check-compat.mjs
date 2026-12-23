@@ -66,6 +66,7 @@ for (const chunk of [
   'ChartsView',
   'QuickConnect',
   'PushSettings',
+  'PlaybackDiagnostics',
 ]) {
   if (!readdirSync('dist').some((f) => f.startsWith(`lumen-chunk-${chunk}-`) && f.endsWith('.js'))) {
     failures.push(`no lumen-chunk-${chunk}-*.js in dist: run \`npm run build\` first`);

@@ -1,0 +1,482 @@
+import { act, fireEvent, render, screen } from '@testing-library/preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createFakeClient } from '../../../test/fakeClient';
+import { makeContext } from '../../../test/viewContext';
+import * as compat from '../../compat/playbackManager';
+import { WEB_PLUGIN_KEY } from '../../compat/webPlugin';
+import { ToastHost } from '../../components/Toast';
+import { clearStarting, showStarting, startingInfo } from '../starting';
+import { watchPlayback } from './lazyDiagnostics';
+import { ProblemRows, watch } from './PlaybackDiagnostics';
+import { resetSessionCaches } from '../../util/sessionCaches';
+import { currentReport, forget, resetWatch, RETRY_WAIT_MS, STALL_MS } from './watch';
+
+const direct = {
+  PlayState: { PlayMethod: 'DirectPlay', PlaySessionId: 'one', AudioStreamIndex: 1, SubtitleStreamIndex: -1 },
+  NowPlayingItem: { Id: 'item1', Name: 'Private Title' },
+  MediaSource: {
+    Container: 'mkv',
+    SupportsTranscoding: true,
+    MediaStreams: [
+      { Type: 'Video', Index: 0, Codec: 'hevc' },
+      { Type: 'Audio', Index: 1, Codec: 'ac3' },
+    ],
+  },
+};
+const converted = {
+  ...direct,
+  PlayState: { ...direct.PlayState, PlayMethod: 'Transcode', PlaySessionId: 'two' },
+};
+
+let video: HTMLVideoElement;
+let media: {
+  error: { code: number; message: string } | null;
+  currentTime: number;
+  paused: boolean;
+  readyState: number;
+};
+let state: compat.PlayerState;
+let handlers: Map<string, (event: unknown, arg?: unknown) => void>;
+const player = { isLocalPlayer: true };
+const pm = {
+  getCurrentPlayer: vi.fn((): compat.Player | null => player),
+  getPlayerState: () => state,
+  stop: vi.fn(),
+  syncPlayEnabled: false,
+};
+const client = createFakeClient(() => [
+  {
+    DeviceId: 'dev+ice',
+    UserId: 'user1',
+    TranscodingInfo: { VideoCodec: 'av1', HardwareAccelerationType: 'nvenc' },
+  },
+]);
+
+const pass = (ms: number): Promise<void> => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+const fail = (
+  code = 3,
+  message = 'PipelineStatus::PIPELINE_ERROR_DECODE: http://nas/x?ApiKey=TOKEN',
+): void => {
+  media.error = { code, message };
+  media.paused = true;
+  video.dispatchEvent(new Event('error'));
+};
+/** Playback moves on for `s` seconds. */
+const play = async (s: number): Promise<void> => {
+  Object.assign(media, { error: null, paused: false, readyState: 4 });
+  for (let i = 0; i < s; i++) {
+    media.currentTime += 1;
+    await pass(1000);
+  }
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  location.hash = '#/details/video';
+  state = direct;
+  handlers = new Map();
+  pm.getCurrentPlayer.mockReturnValue(player);
+  pm.stop.mockClear();
+  pm.syncPlayEnabled = false;
+  vi.spyOn(compat, 'getPlaybackManager').mockReturnValue(pm as unknown as compat.PlaybackManager);
+  (window as unknown as Record<string, unknown>)[WEB_PLUGIN_KEY] = {
+    deps: { events: { on: (_t: unknown, name: string, fn: () => void) => handlers.set(name, fn) } },
+  };
+  media = { error: null, currentTime: 0, paused: false, readyState: 1 };
+  video = document.createElement('video');
+  video.className = 'htmlvideoplayer';
+  video.setAttribute('src', 'http://nas/stream?ApiKey=TOKEN');
+  for (const key of Object.keys(media) as (keyof typeof media)[])
+    Object.defineProperty(video, key, { get: () => media[key] });
+  document.body.append(video);
+  render(<ToastHost />);
+  watch(makeContext(client));
+});
+afterEach(() => {
+  resetWatch();
+  video.remove();
+  Reflect.deleteProperty(window, WEB_PLUGIN_KEY);
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('playback diagnostics', () => {
+  it('tells the server when it fails and how it ended, with nothing private but the id it asks for', async () => {
+    const sent = () =>
+      client.requests
+        .filter((r) => r.url.endsWith('Lumen/PlaybackProblems'))
+        .map((r) => JSON.parse(r.data as string) as Record<string, unknown>);
+    client.requests.length = 0;
+    fail();
+    await pass(0);
+    expect(sent()).toMatchObject([
+      {
+        ItemId: 'item1',
+        Outcome: 'checking',
+        Failures: [{ Kind: 'decoder', Code: 'PIPELINE_ERROR_DECODE', Method: 'DirectPlay', AtStart: true }],
+      },
+    ]);
+    state = converted;
+    media.error = null;
+    await play(3);
+    expect(sent().map((r) => r.Outcome)).toEqual(['checking', 'retrying', 'recovered']);
+    expect(sent()[2]).toMatchObject({ Id: sent()[0]!.Id, Now: 'Transcode, av1 (converted, nvenc)' });
+    expect(JSON.stringify(sent())).not.toMatch(/Private|TOKEN|http|nas|user1/);
+    // One report per change, not per second.
+    await pass(RETRY_WAIT_MS * 2);
+    expect(sent()).toHaveLength(3);
+  });
+
+  it('notes a decoder error, and that another stream took over', async () => {
+    await play(5);
+    fail();
+    expect(currentReport('item1')).toMatchObject({
+      outcome: 'checking',
+      problems: [{ kind: 'decoder', code: 'PIPELINE_ERROR_DECODE', atStart: false }],
+    });
+    state = converted;
+    media.error = null;
+    await pass(1000);
+    expect(currentReport('item1')?.outcome).toBe('retrying');
+    await play(2);
+    const report = currentReport('item1')!;
+    expect(report.outcome).toBe('recovered');
+    expect(report.now).toMatchObject({ method: 'Transcode', sent: 'av1 (converted, nvenc)' });
+    // Playback goes on: nothing to interrupt it for.
+    await pass(RETRY_WAIT_MS * 2);
+    expect(screen.queryByText('Details')).toBeNull();
+  });
+
+  it('explains a decoder that failed before the player opened, and puts the dead player away', async () => {
+    location.hash = '#/details?id=item1';
+    showStarting({ title: 'Private Title', backdrop: null });
+    pm.getCurrentPlayer.mockReturnValue(null); // jellyfin-web names it once play() has answered
+    fail();
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await pass(RETRY_WAIT_MS + 1000);
+    const dialog = screen.getByRole('alertdialog', { name: 'Playback problem' });
+    expect(dialog).toHaveTextContent('before the first frame');
+    expect(dialog).toHaveTextContent('no other stream was tried');
+    expect(dialog).toHaveTextContent('have the server convert the video');
+    expect(dialog.textContent).not.toMatch(/Private|item1|TOKEN|http|nas/);
+    await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(pm.stop).toHaveBeenCalledWith(player);
+    expect(startingInfo()).toBeNull();
+  });
+
+  it('goes away without stopping anything when a late retry plays after all', async () => {
+    location.hash = '#/details?id=item1';
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    state = converted;
+    await play(3);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(pm.stop).not.toHaveBeenCalled();
+  });
+
+  it('calls a stall a stall, not a decoder error', async () => {
+    await play(3);
+    await pass(STALL_MS - 5000);
+    expect(currentReport('item1')).toBeNull();
+    await pass(6000);
+    expect(currentReport('item1')).toMatchObject({ outcome: 'checking', problems: [{ kind: 'stall' }] });
+    expect(currentReport('item1')!.problems[0]!.code).toBeUndefined();
+    expect(screen.getByText('Playback has stopped moving.')).toBeInTheDocument();
+    await play(2);
+    expect(currentReport('item1')?.outcome).toBe('resumed');
+  });
+
+  it('leaves a pause, a stop and other videos alone', async () => {
+    await play(2);
+    media.paused = true;
+    await pass(STALL_MS * 2);
+    fail(1, '');
+    video.removeAttribute('src'); // jellyfin-web clears its element as playback ends
+    fail(4, 'MEDIA_ELEMENT_ERROR: Empty src attribute');
+    const trailer = document.body.appendChild(document.createElement('video'));
+    Object.defineProperty(trailer, 'error', { value: { code: 3, message: '' } });
+    trailer.dispatchEvent(new Event('error'));
+    trailer.remove();
+    expect(currentReport('item1')).toBeNull();
+  });
+
+  it('counts an error that keeps coming back on one stream', async () => {
+    fail();
+    fail();
+    fail();
+    expect(currentReport('item1')?.problems).toHaveLength(1);
+    expect(currentReport('item1')?.problems[0]?.count).toBe(3);
+  });
+
+  it('reports jellyfin-web giving up, once, though the browser reported the error too', async () => {
+    await play(2);
+    fail();
+    handlers.get('error')!({}, { type: 'MEDIA_DECODE_ERROR' });
+    await act(() => handlers.get('playbackerror')!({}, 'MEDIA_DECODE_ERROR'));
+    expect(currentReport('item1')).toMatchObject({
+      outcome: 'gaveUp',
+      problems: [{ kind: 'decoder', count: 1 }],
+    });
+    expect(screen.getByText('Playback ran into a problem.')).toBeInTheDocument();
+  });
+
+  it("notes an HLS error the browser doesn't report, by jellyfin-web's name for it", async () => {
+    await play(2);
+    handlers.get('error')!({}, { type: 'SERVER_ERROR', url: 'http://nas/?ApiKey=TOKEN' });
+    expect(currentReport('item1')?.problems).toMatchObject([{ kind: 'network', code: 'SERVER_ERROR' }]);
+  });
+
+  it('names an error whose player jellyfin-web is slow to name, or never does', async () => {
+    location.hash = '#/details?id=item1';
+    video.setAttribute('src', 'http://nas/Videos/0123456789abcdef0123456789abcdef/stream.mkv?ApiKey=TOKEN');
+    pm.getCurrentPlayer.mockReturnValue(null);
+    fail();
+    await pass(2000);
+    expect(currentReport('item1')).toBeNull();
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await pass(1000);
+    expect(currentReport('item1')?.outcome).toBe('checking');
+    await pass(RETRY_WAIT_MS);
+    expect(currentReport('item1')?.outcome).toBe('notRetried');
+    act(() => forget());
+
+    pm.getCurrentPlayer.mockReturnValue(null);
+    fail();
+    await pass(RETRY_WAIT_MS * 2);
+    expect(currentReport('0123456789abcdef0123456789abcdef')?.outcome).toBe('notRetried');
+    expect(screen.getByRole('alertdialog').textContent).not.toMatch(/0123456789|TOKEN|nas/);
+    await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('notices a start that hangs before jellyfin-web names a player', async () => {
+    location.hash = '#/details?id=item1';
+    pm.getCurrentPlayer.mockReturnValue(null);
+    await pass(STALL_MS + 2000);
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('no error reported');
+    // It was only slow. The server hears of it once there's a title to name.
+    client.requests.length = 0;
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await play(3);
+    expect(currentReport('item1')?.outcome).toBe('resumed');
+    const sent = client.requests.map((r) => JSON.parse(r.data as string) as Record<string, unknown>);
+    expect(sent.map((r) => [r.ItemId, r.Outcome])).toEqual([
+      ['item1', 'checking'],
+      ['item1', 'resumed'],
+    ]);
+  });
+
+  it("doesn't call a failure recovered because the next title plays", async () => {
+    client.requests.length = 0;
+    fail();
+    state = { ...converted, NowPlayingItem: { Id: 'item2' } };
+    await play(3);
+    expect(currentReport('item1')).toBeNull();
+    expect(client.requests.filter((r) => r.data).map((r) => JSON.parse(r.data as string).Outcome)).toEqual([
+      'checking',
+    ]);
+  });
+
+  it("leaves music's errors alone", async () => {
+    await play(2);
+    client.requests.length = 0;
+    state = { ...direct, NowPlayingItem: { Id: 'song', MediaType: 'Audio' } };
+    await act(() => handlers.get('playbackerror')!({}, 'SERVER_ERROR'));
+    await act(() => handlers.get('error')!({}, { type: 'SERVER_ERROR' }));
+    expect(currentReport('song')).toBeNull();
+    expect(client.requests).toHaveLength(0);
+  });
+
+  /** jellyfin-web makes a new <video> for each playback, and names its player later. */
+  const nextVideo = (src: string): void => {
+    pm.getCurrentPlayer.mockReturnValue(null);
+    video.remove();
+    video = document.createElement('video');
+    video.className = 'htmlvideoplayer';
+    video.setAttribute('src', src);
+    media = { error: null, currentTime: 0, paused: false, readyState: 1 };
+    for (const key of Object.keys(media) as (keyof typeof media)[])
+      Object.defineProperty(video, key, { get: () => media[key] });
+    document.body.append(video);
+  };
+
+  it("keeps the next title's early error when it lets go of the last title's report", async () => {
+    fail();
+    nextVideo('blob:x');
+    fail();
+    await pass(2000);
+    expect(currentReport('item1')?.problems).toHaveLength(1);
+    state = { ...direct, NowPlayingItem: { Id: 'item2' } };
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await pass(1000);
+    expect(currentReport('item2')).toMatchObject({ problems: [{ kind: 'decoder' }] });
+  });
+
+  it("doesn't take a new video for the failed one while it has no name", async () => {
+    fail();
+    nextVideo('blob:x');
+    await play(3);
+    expect(currentReport('item1')?.outcome).toBe('checking');
+    // It was the retry.
+    state = converted;
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await play(2);
+    expect(currentReport('item1')?.outcome).toBe('recovered');
+
+    fail();
+    nextVideo('http://nas/Videos/0123456789abcdef0123456789abcdef/stream.mkv');
+    await play(1);
+    expect(currentReport('item1')).toBeNull();
+  });
+
+  it('leaves a newer Play click alone when the old report is closed', async () => {
+    location.hash = '#/details?id=item1';
+    showStarting({ title: 'old', backdrop: null });
+    fail();
+    const newer = { title: 'new', backdrop: null };
+    showStarting(newer);
+    await pass(RETRY_WAIT_MS + 1000);
+    await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
+    expect(startingInfo()).toBe(newer);
+    expect(pm.stop).not.toHaveBeenCalled();
+    clearStarting();
+  });
+
+  it("doesn't start watching for a session that ended while its file loaded", async () => {
+    resetSessionCaches();
+    client.requests.length = 0;
+    watchPlayback(makeContext(client));
+    resetSessionCaches();
+    await vi.dynamicImportSettled();
+    fail();
+    await pass(RETRY_WAIT_MS * 2);
+    expect(client.requests).toHaveLength(0);
+
+    watchPlayback(makeContext(client));
+    await vi.dynamicImportSettled();
+    fail();
+    await pass(0);
+    expect(client.requests).toHaveLength(1);
+  });
+
+  it('explains a second failure of the same title', async () => {
+    location.hash = '#/details?id=item1';
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(currentReport('item1')?.problems).toHaveLength(1);
+  });
+
+  it('never stops a playback that started since, or a group', async () => {
+    location.hash = '#/details?id=item1';
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    state = { ...converted, NowPlayingItem: { Id: 'item2' } };
+    await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
+    expect(pm.stop).not.toHaveBeenCalled();
+
+    state = direct;
+    pm.syncPlayEnabled = true;
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
+    expect(pm.stop).not.toHaveBeenCalled();
+  });
+
+  it('goes with the session, or when jellyfin-web takes the page back', async () => {
+    location.hash = '#/details?id=item1';
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    await act(() => resetSessionCaches());
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    client.requests.length = 0;
+    fail();
+    handlers.get('playbackerror')?.({}, 'SERVER_ERROR');
+    await pass(RETRY_WAIT_MS * 2);
+    expect(client.requests).toHaveLength(0);
+    watch(makeContext(client));
+
+    const root = document.body.appendChild(document.createElement('div'));
+    root.id = 'lmn-root';
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    expect(root.querySelector('[role=alertdialog]')).not.toBeNull();
+    root.style.display = 'none';
+    await pass(1000);
+    expect(root.querySelector('[role=alertdialog]')).toBeNull();
+    expect(pm.stop).not.toHaveBeenCalled();
+    root.remove();
+  });
+
+  it("doesn't take a seek for playback, or slow playback for a stall", async () => {
+    await play(3);
+    fail();
+    state = converted;
+    Object.assign(media, { error: null, paused: false, currentTime: 60 });
+    video.dispatchEvent(new Event('seeking'));
+    await pass(3000);
+    expect(currentReport('item1')?.outcome).toBe('retrying');
+    for (let i = 0; i < 60; i++) {
+      media.currentTime += 0.2;
+      await pass(1000);
+    }
+    expect(currentReport('item1')).toMatchObject({ outcome: 'recovered', problems: [{ kind: 'decoder' }] });
+  });
+
+  it("ignores a late error from a player that isn't playing any more, and anything while casting", async () => {
+    await play(2);
+    pm.getCurrentPlayer.mockReturnValue({ isLocalPlayer: true });
+    handlers.get('error')!({}, { type: 'SERVER_ERROR' });
+    pm.getCurrentPlayer.mockReturnValue({ isLocalPlayer: false });
+    await act(() => handlers.get('playbackerror')!({}, 'SERVER_ERROR'));
+    expect(currentReport('item1')).toBeNull();
+    expect(screen.queryByText('Details')).toBeNull();
+  });
+
+  it("notes a retry that's refused at once as a failure of its own", async () => {
+    await play(2);
+    fail();
+    state = converted;
+    media.error = null;
+    handlers.get('error')!({}, { type: 'SERVER_ERROR' });
+    expect(currentReport('item1')?.problems.map((p) => p.kind)).toEqual(['decoder', 'network']);
+  });
+
+  it('starts afresh once playback is over', async () => {
+    fail();
+    pm.getCurrentPlayer.mockReturnValue(null);
+    video.removeAttribute('src');
+    await pass(4000);
+    expect(currentReport('item1')).toBeNull();
+  });
+
+  it('shows the problem in Playback info, with its details to copy', async () => {
+    const written: string[] = [];
+    vi.stubGlobal('navigator', {
+      userAgent: 'Firefox/145.0',
+      clipboard: { writeText: (t: string) => Promise.resolve(void written.push(t)) },
+    });
+    fail();
+    render(
+      <dl>
+        <ProblemRows build="b1" item="item1" />
+      </dl>,
+    );
+    expect(screen.getByText("This device's decoder failed (PIPELINE_ERROR_DECODE)")).toBeInTheDocument();
+    await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Details' })));
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Copy details' })));
+    await pass(20);
+    expect(screen.getByRole('button', { name: 'Copied' })).toBeInTheDocument();
+    expect(written[0]).toContain('Method: DirectPlay');
+    expect(written[0]).not.toMatch(/Private|TOKEN|http/);
+    await act(() => void fireEvent.keyDown(document.body, { key: 'Escape' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(pm.stop).not.toHaveBeenCalled(); // asked for, not a dead start
+    vi.unstubAllGlobals();
+  });
+});

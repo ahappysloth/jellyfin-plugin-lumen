@@ -5,6 +5,7 @@ import type { MediaStreamInfo, PlaybackManager, RepeatMode } from '../../compat/
 import { type MenuEntry, openContextMenu } from '../../components/ContextMenu';
 import { Icon } from '../../components/icons';
 import { showToast } from '../../components/Toast';
+import { diagnostics } from '../../playback/diagnostics/lazyDiagnostics';
 import { findOwnSession } from '../../playback/play';
 import { strings } from '../../strings';
 import { formatTime } from '../../util/locale';
@@ -337,6 +338,7 @@ export function PlaybackInfoCard({
             <dd>{r.value}</dd>
           </div>
         ))}
+        {diagnostics && <diagnostics.ProblemRows build={ctx.config.BuildHash} item={snap.item?.Id} />}
       </dl>
     </aside>
   );

@@ -1,11 +1,12 @@
 /** The settings page's tabs, and how the open one is kept across a reload. */
 
-export const ADMIN_TABS = ['settings', 'storage', 'health'] as const;
+export const ADMIN_TABS = ['settings', 'storage', 'playback', 'health'] as const;
 export type AdminTab = (typeof ADMIN_TABS)[number];
 
 export const TAB_LABELS: Record<AdminTab, string> = {
   settings: 'Settings',
   storage: 'Storage',
+  playback: 'Playback',
   health: 'Health',
 };
 

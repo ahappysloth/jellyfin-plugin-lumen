@@ -108,6 +108,7 @@ export interface MediaStreamInfo {
   Width?: number;
   BitRate?: number;
   Channels?: number;
+  BitDepth?: number;
   VideoRangeType?: string;
   Language?: string;
   Index?: number;
@@ -129,6 +130,10 @@ export interface PlayerState {
   PlayState?: {
     /** DirectPlay, DirectStream or Transcode. */
     PlayMethod?: string;
+    /** New for every stream jellyfin-web asks the server for. */
+    PlaySessionId?: string;
+    AudioStreamIndex?: number;
+    SubtitleStreamIndex?: number;
     PositionTicks?: number;
     BufferedRanges?: { start: number; end: number }[];
     CanSeek?: boolean;
@@ -136,6 +141,8 @@ export interface PlayerState {
   NowPlayingItem?: {
     Id: string;
     Name?: string;
+    /** Video, Audio… */
+    MediaType?: string;
     Type?: string;
     SeriesId?: string;
     SeriesName?: string;
@@ -156,6 +163,8 @@ export interface PlayerState {
     MediaStreams?: MediaStreamInfo[];
     /** Whether the server has media segments for it (registry.ts MEDIA_SEGMENTS.hasSegments). */
     HasSegments?: boolean;
+    /** Whether the server may convert it for this user. */
+    SupportsTranscoding?: boolean;
     /** How a converted stream is sent: `hls` (which seeks in place) or `http` (one file, which starts again to seek). */
     TranscodingSubProtocol?: string;
   };
