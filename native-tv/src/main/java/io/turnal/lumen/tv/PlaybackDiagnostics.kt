@@ -26,7 +26,7 @@ internal enum class NextStep(val label: String) {
     CONVERT_AUDIO("Asked Jellyfin to convert the audio"),
     CONVERT_VIDEO("Asked Jellyfin to convert the video"),
     REFRESH("Asked Jellyfin for a new stream"),
-    NONE("No other stream was tried"),
+    NONE("No further stream was tried"),
 }
 
 /**

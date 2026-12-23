@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeClient } from '../../../test/fakeClient';
 import { makeContext } from '../../../test/viewContext';
 import * as compat from '../../compat/playbackManager';
+import * as session from '../play';
 import { WEB_PLUGIN_KEY } from '../../compat/webPlugin';
 import { ToastHost } from '../../components/Toast';
 import { clearStarting, showStarting, startingInfo } from '../starting';
 import { watchPlayback } from './lazyDiagnostics';
 import { ProblemRows, watch } from './PlaybackDiagnostics';
+import * as page from '../../util/reloadPage';
 import { resetSessionCaches } from '../../util/sessionCaches';
 import { currentReport, forget, resetWatch, RETRY_WAIT_MS, STALL_MS } from './watch';
 
@@ -29,6 +31,7 @@ const converted = {
 };
 
 let video: HTMLVideoElement;
+let reload: ReturnType<typeof vi.spyOn>;
 let media: {
   error: { code: number; message: string } | null;
   currentTime: number;
@@ -89,6 +92,7 @@ beforeEach(() => {
   for (const key of Object.keys(media) as (keyof typeof media)[])
     Object.defineProperty(video, key, { get: () => media[key] });
   document.body.append(video);
+  reload = vi.spyOn(page, 'reloadPage').mockImplementation(() => undefined);
   render(<ToastHost />);
   watch(makeContext(client));
 });
@@ -119,12 +123,12 @@ describe('playback diagnostics', () => {
     state = converted;
     media.error = null;
     await play(3);
-    expect(sent().map((r) => r.Outcome)).toEqual(['checking', 'retrying', 'recovered']);
-    expect(sent()[2]).toMatchObject({ Id: sent()[0]!.Id, Now: 'Transcode, av1 (converted, nvenc)' });
+    expect(sent().map((r) => r.Outcome)).toEqual(['checking', 'retrying', 'recovered', 'recovered']);
+    expect(sent()[3]).toMatchObject({ Id: sent()[0]!.Id, Now: 'Transcode, av1 (converted, nvenc)' });
     expect(JSON.stringify(sent())).not.toMatch(/Private|TOKEN|http|nas|user1/);
     // One report per change, not per second.
     await pass(RETRY_WAIT_MS * 2);
-    expect(sent()).toHaveLength(3);
+    expect(sent()).toHaveLength(4);
   });
 
   it('notes a decoder error, and that another stream took over', async () => {
@@ -156,7 +160,7 @@ describe('playback diagnostics', () => {
     await pass(RETRY_WAIT_MS + 1000);
     const dialog = screen.getByRole('alertdialog', { name: 'Playback problem' });
     expect(dialog).toHaveTextContent('before the first frame');
-    expect(dialog).toHaveTextContent('no other stream was tried');
+    expect(dialog).toHaveTextContent('no further stream was tried');
     expect(dialog).toHaveTextContent('have the server convert the video');
     expect(dialog.textContent).not.toMatch(/Private|item1|TOKEN|http|nas/);
     await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
@@ -249,6 +253,8 @@ describe('playback diagnostics', () => {
     expect(screen.getByRole('alertdialog').textContent).not.toMatch(/0123456789|TOKEN|nas/);
     await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
     expect(screen.queryByRole('alertdialog')).toBeNull();
+    // No player to stop: a reload clears its black page.
+    expect(reload).toHaveBeenCalled();
   });
 
   it('notices a start that hangs before jellyfin-web names a player', async () => {
@@ -335,12 +341,14 @@ describe('playback diagnostics', () => {
     location.hash = '#/details?id=item1';
     showStarting({ title: 'old', backdrop: null });
     fail();
+    await pass(RETRY_WAIT_MS + 1000);
     const newer = { title: 'new', backdrop: null };
     showStarting(newer);
-    await pass(RETRY_WAIT_MS + 1000);
     await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
     expect(startingInfo()).toBe(newer);
     expect(pm.stop).not.toHaveBeenCalled();
+    await pass(1000);
+    expect(currentReport('item1')).toBeNull();
     clearStarting();
   });
 
@@ -361,6 +369,183 @@ describe('playback diagnostics', () => {
     expect(client.requests).toHaveLength(1);
   });
 
+  it('keeps a failure together with a retry that has no name yet', async () => {
+    fail();
+    nextVideo('blob:x');
+    fail();
+    await pass(RETRY_WAIT_MS * 2);
+    expect(currentReport('item1')?.problems).toHaveLength(2);
+    state = converted;
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await pass(1000);
+    expect(currentReport('item1')?.problems.map((p) => p.stream.method)).toEqual(['DirectPlay', 'Transcode']);
+  });
+
+  it("doesn't call it a recovery when Play is clicked again", async () => {
+    location.hash = '#/details?id=item1';
+    fail();
+    await pass(1000);
+    // Its loading screen may come and go between two looks.
+    showStarting({ title: 'again', backdrop: null });
+    clearStarting();
+    nextVideo('blob:x');
+    pm.getCurrentPlayer.mockReturnValue(player);
+    client.requests.length = 0;
+    await play(3);
+    expect(currentReport('item1')).toBeNull();
+    // Its own failure is its own report, and Close puts it away.
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    expect(currentReport('item1')?.problems).toHaveLength(1);
+    await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
+    expect(pm.stop).toHaveBeenCalledWith(player);
+    expect(startingInfo()).toBeNull();
+  });
+
+  it("closing an old report keeps the next video's error", async () => {
+    location.hash = '#/details?id=item1';
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    nextVideo('blob:x');
+    fail();
+    await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
+    expect(pm.stop).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    state = { ...direct, NowPlayingItem: { Id: 'item2' } };
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await pass(1000);
+    expect(currentReport('item2')?.problems).toHaveLength(1);
+  });
+
+  it("gives an unnamed video's error to its own title once it has a name", async () => {
+    client.requests.length = 0;
+    fail();
+    nextVideo('blob:x');
+    fail();
+    await pass(RETRY_WAIT_MS * 2);
+    state = { ...direct, NowPlayingItem: { Id: 'item2' } };
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await pass(1000);
+    expect(currentReport('item2')).toMatchObject({ outcome: 'checking', problems: [{ kind: 'decoder' }] });
+    // The server never heard the guess.
+    const sent = client.requests.filter((r) => r.data).map((r) => JSON.parse(r.data as string));
+    expect(sent.map((r) => [r.ItemId, r.Failures.length])).toEqual([
+      ['item1', 1],
+      ['item2', 1],
+    ]);
+  });
+
+  const id = '0123456789abcdef0123456789abcdef';
+  const address = `http://nas/Videos/${id}/stream.mkv?ApiKey=TOKEN`;
+  const named = (s: typeof direct): typeof direct => ({ ...s, NowPlayingItem: { Id: id, Name: 'x' } });
+
+  it('explains a retry that fails before the first failure was put down', async () => {
+    location.hash = '#/details?id=item1';
+    pm.getCurrentPlayer.mockReturnValue(null);
+    video.setAttribute('src', address);
+    fail();
+    nextVideo('blob:x');
+    state = named(converted);
+    pm.getCurrentPlayer.mockReturnValue(player);
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    expect(currentReport(id)).toMatchObject({ outcome: 'notRetried', problems: [{}, {}] });
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  });
+
+  it('keeps a failure whose title is known when its retry fails without a name', async () => {
+    client.requests.length = 0;
+    pm.getCurrentPlayer.mockReturnValue(null);
+    video.setAttribute('src', address);
+    fail();
+    nextVideo('blob:x');
+    fail();
+    await pass(0);
+    const sent = client.requests.filter((r) => r.data).map((r) => JSON.parse(r.data as string));
+    expect(sent).toMatchObject([{ ItemId: id, Failures: [{ Kind: 'decoder' }] }]);
+    await pass(RETRY_WAIT_MS + 1000);
+    expect(currentReport(id)?.problems).toHaveLength(2);
+  });
+
+  it('tells a late retry in the same video from the stream that failed', async () => {
+    pm.getCurrentPlayer.mockReturnValue(null);
+    video.setAttribute('src', address);
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    media.error = null;
+    video.setAttribute('src', 'blob:x');
+    state = named(converted);
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await play(3);
+    const report = currentReport(id)!;
+    expect(report.outcome).toBe('recovered');
+    expect(report.problems[0]!.stream.method).toBeUndefined();
+  });
+
+  it("never blames a title for an error whose title it can't tell", async () => {
+    pm.getCurrentPlayer.mockReturnValue(null);
+    video.setAttribute('src', 'blob:x');
+    fail();
+    nextVideo('blob:y');
+    state = converted;
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await play(3);
+    expect(currentReport('item1')).toBeNull();
+  });
+
+  it.each([true, false])('blames the stream that failed, not the retry (new video: %s)', async (fresh) => {
+    pm.getCurrentPlayer.mockReturnValue(null);
+    state = named(converted);
+    video.setAttribute('src', address);
+    fail();
+    if (fresh) nextVideo('blob:x');
+    else video.setAttribute('src', 'blob:x');
+    media.error = null;
+    await pass(RETRY_WAIT_MS * 2);
+    expect(screen.queryByText('Details')).toBeNull();
+    // Sent, though the retry has no name yet.
+    expect(currentReport(id)?.problems).toHaveLength(1);
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await play(3);
+    expect(currentReport(id)).toMatchObject({
+      outcome: 'recovered',
+      problems: [{ kind: 'decoder', atStart: true, stream: { method: undefined } }],
+    });
+  });
+
+  it('clears the page after a second failure like the first, neither with a name', async () => {
+    location.hash = '#/details?id=item1';
+    pm.getCurrentPlayer.mockReturnValue(null);
+    fail();
+    await pass(RETRY_WAIT_MS * 2);
+    nextVideo('blob:x');
+    fail();
+    await pass(RETRY_WAIT_MS * 2);
+    await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it('stops a player that got its name just before Close', async () => {
+    location.hash = '#/details?id=item1';
+    pm.getCurrentPlayer.mockReturnValue(null);
+    fail();
+    await pass(RETRY_WAIT_MS * 2);
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
+    expect(pm.stop).toHaveBeenCalledWith(player);
+  });
+
+  it('reports a recovery at once, though what the server sends is looked up after', async () => {
+    client.requests.length = 0;
+    fail();
+    state = converted;
+    media.error = null;
+    vi.spyOn(session, 'findOwnSession').mockReturnValue(new Promise(() => undefined));
+    await play(2);
+    const last = client.requests.filter((r) => r.data).pop()!;
+    expect(JSON.parse(last.data as string)).toMatchObject({ Outcome: 'recovered', Now: 'Transcode' });
+  });
+
   it('explains a second failure of the same title', async () => {
     location.hash = '#/details?id=item1';
     fail();
@@ -379,6 +564,7 @@ describe('playback diagnostics', () => {
     state = { ...converted, NowPlayingItem: { Id: 'item2' } };
     await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
     expect(pm.stop).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
 
     state = direct;
     pm.syncPlayEnabled = true;
@@ -386,6 +572,7 @@ describe('playback diagnostics', () => {
     await pass(RETRY_WAIT_MS + 1000);
     await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
     expect(pm.stop).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalled();
   });
 
   it('goes with the session, or when jellyfin-web takes the page back', async () => {
@@ -451,7 +638,10 @@ describe('playback diagnostics', () => {
     fail();
     pm.getCurrentPlayer.mockReturnValue(null);
     video.removeAttribute('src');
+    // Not at once: a retry may leave a gap.
     await pass(4000);
+    expect(currentReport('item1')).not.toBeNull();
+    await pass(7000);
     expect(currentReport('item1')).toBeNull();
   });
 

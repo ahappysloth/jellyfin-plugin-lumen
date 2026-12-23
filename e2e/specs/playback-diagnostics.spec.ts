@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { ADMIN, api, loadState } from '../support/api';
 import { login } from '../support/login';
+import { accountButton, accountMenu } from '../support/nav';
 import { forgetPlayback } from '../support/playback';
 
 // Each browser gets past different damage and words its errors its own way: Chromium's are the ones played out here.
@@ -83,7 +84,7 @@ test('a decoder that fails before the first frame is explained, with nothing pri
   await expect(dialog).toContainText('vp9');
   await expect(dialog).toContainText('Server can convert it: yes');
   // When this fails, jellyfin-web has begun retrying by itself: see docs/playback-diagnostics.md.
-  await expect(dialog).toContainText('no other stream was tried');
+  await expect(dialog).toContainText('no further stream was tried');
   const { items, admin } = loadState();
   const text = (await dialog.textContent())!;
   for (const secret of [
@@ -103,6 +104,29 @@ test('a decoder that fails before the first frame is explained, with nothing pri
   await expect(page.locator('.lmn-starting')).toBeHidden();
   await expect(page.locator('video.htmlvideoplayer')).toHaveCount(0);
   await expect(page.locator('#lmn-root').getByRole('button', { name: 'Play' })).toBeVisible();
+});
+
+test('in a Watch together group, closing the problem clears the dead player', async ({ page }) => {
+  const { admin } = loadState();
+  try {
+    await breakDecoder(page, 0);
+    await login(page, ADMIN);
+    await accountButton(page).click();
+    await accountMenu(page)
+      .getByRole('menuitem', { name: /^Watch together/ })
+      .click();
+    await page.getByRole('menuitem', { name: 'New group' }).click();
+    await expect(accountButton(page)).toHaveAccessibleName(/group/, { timeout: 15_000 });
+    await page.evaluate((id) => (location.hash = `#/details?id=${id}`), loadState().items['Lumen Beta']);
+    await page.locator('#lmn-root').getByRole('button', { name: 'Play' }).click();
+    const dialog = page.getByRole('alertdialog', { name: 'Playback problem' });
+    await expect(dialog).toBeVisible({ timeout: 30_000 });
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(page.locator('video.htmlvideoplayer')).toHaveCount(0);
+    await expect(page.locator('#lmn-root').getByRole('button', { name: 'Play' })).toBeVisible();
+  } finally {
+    await api('/SyncPlay/Leave', { method: 'POST', token: admin.token }).catch(() => undefined);
+  }
 });
 
 test("a decoder that fails later is jellyfin-web's to retry, and Playback info says how it went", async ({
@@ -152,7 +176,7 @@ test("a playback problem is on the settings page's Playback tab, with who, what 
   await expect(row).toContainText(ADMIN.name);
   await expect(row).toContainText("The device's decoder failed (PIPELINE_ERROR_DECODE)");
   await expect(row).toContainText('DirectPlay: webm / vp9');
-  await expect(row).toContainText('Did not play: no other stream was tried');
+  await expect(row).toContainText('Did not play: no further stream was tried');
 
   page.once('dialog', (d) => void d.accept());
   await page.getByRole('button', { name: 'Clear' }).click();

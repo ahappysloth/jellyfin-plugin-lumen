@@ -47,7 +47,7 @@ const OUTCOMES: Record<string, string> = {
   retrying: 'Another stream was requested. Not known whether it played',
   recovered: 'Fixed itself: another stream played',
   resumed: 'Fixed itself: the same stream played on',
-  notRetried: 'Did not play: no other stream was tried',
+  notRetried: 'Did not play: no further stream was tried',
   gaveUp: 'Did not play: the player gave up',
 };
 
@@ -76,13 +76,18 @@ export function streamText(f: PlaybackFailure): string {
   return [f.Method, file].filter(Boolean).join(': ') || 'Unknown';
 }
 
-const codecOf = (f: PlaybackFailure): string | undefined => f.Video?.split(' ')[0];
+/** The codec's name, which comes before any number: "hevc 10-bit …", "Dolby Vision". Native TV names only the one that failed. */
+const codecOf = (f: PlaybackFailure): string | undefined => (f.Video || f.Audio)?.replace(/ \d.*$/, '');
 
 /** Where to look, for an admin. What the report shows, and no more: a stall has many causes. */
 export function advice(f: PlaybackFailure): string {
   const codec = codecOf(f) ?? 'the video';
   switch (f.Kind) {
     case 'decoder':
+      if (!f.Video && f.Audio)
+        return f.Method === 'Transcode'
+          ? `The audio (${codec}) couldn't be decoded, though Jellyfin was already converting this title. Try another audio track, and the title on another device.`
+          : `The decoder failed on the audio (${codec}). Another audio track, or converting it, avoids that.`;
       return f.Method === 'Transcode'
         ? `The stream Jellyfin converted couldn't be decoded either. If it was sent as HEVC or AV1, try turning that encoding format off in Dashboard → Playback → Transcoding.`
         : `${f.Claimed ? `The device says it plays ${codec}, but its decoder failed.` : `The decoder failed on ${codec}.`} Update its browser or app and its graphics driver, and try the same title on another device. A lower playback quality on that device makes Jellyfin convert the video.`;

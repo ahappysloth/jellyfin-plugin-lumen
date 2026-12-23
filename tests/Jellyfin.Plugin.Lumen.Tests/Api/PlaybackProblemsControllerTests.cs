@@ -54,7 +54,7 @@ public sealed class PlaybackProblemsControllerTests : IDisposable
         Assert.Equal(LogLevel.Warning, level);
         Assert.Equal(
             "Playback problem: Dune Part Two (2024), alice, Chrome 143, Windows. The device's decoder failed (PIPELINE_ERROR_DECODE) at 0:00 before the first frame. "
-            + "DirectPlay / mkv / hevc 10-bit HDR10 3840x2160 / eac3 6 ch. Result: no other stream was tried.",
+            + "DirectPlay / mkv / hevc 10-bit HDR10 3840x2160 / eac3 6 ch. Result: no further stream was tried.",
             message);
     }
 
@@ -121,6 +121,17 @@ public sealed class PlaybackProblemsControllerTests : IDisposable
         var problem = Assert.Single(_store.GetAll());
         var failure = Assert.Single(problem.Failures);
         Assert.Equal((device, video, decoder), (problem.Device, failure.Video, failure.Decoder));
+    }
+
+    [Theory]
+    [InlineData(65, " at 1:05")]
+    [InlineData(3725, " at 1:02:05")]
+    [InlineData(90_061, " at 25:01:01")]
+    public void ThePosition_IsReadable_PastADayToo(int seconds, string expected)
+    {
+        Create(_alice.Id).Report(Report("notRetried") with { Failures = [Failure() with { Position = seconds }] });
+
+        Assert.Contains(expected + " before", Assert.Single(_log.Entries).Message, StringComparison.Ordinal);
     }
 
     [Fact]

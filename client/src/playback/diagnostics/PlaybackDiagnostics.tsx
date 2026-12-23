@@ -4,12 +4,13 @@ import { isBackKey } from '../../compat/jellyfin';
 import { getPlaybackManager } from '../../compat/playbackManager';
 import { showToast } from '../../components/Toast';
 import { parseRoute } from '../../takeover/routes';
+import { reloadPage } from '../../util/reloadPage';
 import { registerSessionCache } from '../../util/sessionCaches';
 import type { ViewContext } from '../../views/context';
 import { clearStarting } from '../starting';
 import { diagnosticsStrings as text } from './diagnosticsStrings';
 import { problemText, reportText, type Report } from './report';
-import { currentReport, deadPlayer, endWatch, forget, isLive, startedSince, watchPlayer } from './watch';
+import { currentReport, deadPlayback, endWatch, forget, isLive, startedSince, watchPlayer } from './watch';
 
 /** Lumen's root is hidden while jellyfin-web shows a page of its own: anything in it would be there unseen. */
 const hidden = (root: Element): boolean => getComputedStyle(root).display === 'none';
@@ -24,14 +25,16 @@ export function watch(ctx: ViewContext): void {
       return showDetails(report, build, () => {
         // Failed for good: closing puts the dead player away. A stall, or a retry that came late, is left to go on.
         if (report.outcome !== 'notRetried' || !isLive(report)) return;
-        const player = deadPlayer(report);
+        if (startedSince()) return;
+        const dead = deadPlayback(report);
         const pm = getPlaybackManager();
-        const newer = startedSince();
-        forget();
-        if (newer) return;
         clearStarting();
-        // In a group, Stop is a request to stop everyone.
-        if (player && !pm?.syncPlayEnabled) pm?.stop?.(player);
+        forget();
+        if (!dead) return;
+        // Its black page would stay. Without a player to stop, or in a group, where Stop is a request to stop everyone,
+        // a reload is what clears it.
+        if (dead.player && !pm?.syncPlayEnabled) pm?.stop?.(dead.player);
+        else reloadPage();
       });
     showToast(report.outcome === 'checking' ? text.stalled : text.failed, {
       label: text.details,

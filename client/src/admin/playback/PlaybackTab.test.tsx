@@ -50,7 +50,7 @@ describe('PlaybackTab', () => {
     expect(row).toHaveTextContent('alice, Chrome 143, Windows');
     expect(row).toHaveTextContent("The device's decoder failed (PIPELINE_ERROR_DECODE)");
     expect(row).toHaveTextContent('DirectPlay: mkv / hevc 10-bit HDR10 3840x2160 / eac3 6 ch');
-    expect(row).toHaveTextContent('Did not play: no other stream was tried');
+    expect(row).toHaveTextContent('Did not play: no further stream was tried');
     expect(row).toHaveTextContent('The device says it plays hevc, but its decoder failed.');
     expect(within(row).getByText('0:00 (before the first frame)')).toBeInTheDocument();
   });
@@ -79,6 +79,23 @@ describe('PlaybackTab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     expect(await screen.findByText('No playback problems reported.')).toBeInTheDocument();
     expect(api.clearPlaybackProblems).toHaveBeenCalled();
+  });
+
+  it('keeps the focus while it loads, and after clearing', async () => {
+    const { api } = show([problem()]);
+    const refresh = screen.getByRole('button', { name: 'Refresh' });
+    refresh.focus();
+    fireEvent.click(refresh); // still loading: once is enough
+    await screen.findByText('Dune (2021)');
+    expect(api.getPlaybackProblems).toHaveBeenCalledTimes(1);
+    fireEvent.click(refresh);
+    expect(refresh).toBeEnabled();
+    expect(refresh).toHaveFocus();
+    await waitFor(() => expect(refresh).not.toHaveAttribute('aria-disabled'));
+    screen.getByRole('button', { name: 'Clear' }).focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await screen.findByText('No playback problems reported.');
+    expect(refresh).toHaveFocus();
   });
 
   it('says when the list could not be loaded', async () => {
@@ -111,6 +128,17 @@ describe('playback model', () => {
   it('never calls a stall a decoder failure', () => {
     expect(advice(failure({ Kind: 'stall', Method: 'Transcode' }))).toContain('convert too slowly');
     expect(advice(failure({ Kind: 'stall' }))).toContain('Could be');
+  });
+
+  it('names an audio codec that failed, and gives advice for audio', () => {
+    const audio = failure({ Video: null, Audio: 'Dolby Digital+', Claimed: null });
+    expect(advice(audio)).toContain('failed on the audio (Dolby Digital+)');
+    expect(patterns([problem({ Failures: [audio] }), problem({ Failures: [audio] })])[0]!.text).toContain(
+      'Dolby Digital+',
+    );
+    expect(advice({ ...audio, Method: 'Transcode' })).not.toMatch(/HEVC|avoids/);
+    const vision = failure({ Video: 'Dolby Vision', Audio: null, Claimed: null });
+    expect(advice(vision)).toContain('failed on Dolby Vision.');
   });
 
   it('writes positions past an hour', () => {

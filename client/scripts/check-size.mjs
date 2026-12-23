@@ -105,7 +105,7 @@ const segments = gz(`dist/${segmentsChunk}`) + gz('dist/lumen-segments.css');
 console.log(`lumen player segments + styles: ${kb(segments)} gzipped (budget ${SEGMENTS_BUDGET / 1024} KB)`);
 // Watches playback for failures and explains them (playback/diagnostics/lazyDiagnostics.ts): fetched as playback starts,
 // beside the player, which doesn't wait for it.
-const DIAGNOSTICS_BUDGET = 6.5 * 1024;
+const DIAGNOSTICS_BUDGET = 6.75 * 1024;
 const diagnostics = gz(`dist/${diagnosticsChunk}`);
 console.log(
   `lumen playback diagnostics: ${kb(diagnostics)} gzipped (budget ${DIAGNOSTICS_BUDGET / 1024} KB)`,

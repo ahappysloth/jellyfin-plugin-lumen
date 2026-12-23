@@ -262,7 +262,7 @@ private fun PlayOne(request: PlayTarget, client: Jellyfin?, prefs: PlayerPrefere
             }
             if (outcome == "recovered") log.recovered = log.problems
             val body = log.report(id, deviceName(Build.MODEL, Build.VERSION.RELEASE), outcome)
-            log.send { optionalSection { client.fetch("Lumen/PlaybackProblems", body) {} } }
+            log.send { optionalSection { client.fetch("Lumen/PlaybackProblems", body, timeoutSeconds = 30) {} } }
         }
         when {
             failure -> Welcome {
