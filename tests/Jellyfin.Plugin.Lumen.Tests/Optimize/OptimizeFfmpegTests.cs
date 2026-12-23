@@ -67,7 +67,7 @@ public sealed class OptimizeFfmpegTests : IDisposable
         var again = await _runner.RunAsync(film with { Size = record.OptimizedSize }, TempLibrary.InLibrary, OptimizeHarness.Software, _ => { }, CancellationToken.None);
         Assert.Equal(OptimizeState.NoSaving, again.Record!.State);
 
-        Assert.Null(OptimizeFiles.Undo(record));
+        Assert.Null(OptimizeFiles.Undo(record).Problem);
         Assert.Equal(hash, Hash(film.Path!));
     }
 

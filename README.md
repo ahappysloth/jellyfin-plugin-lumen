@@ -60,7 +60,12 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   would be missing those frames.
 - **Originals** are kept until you delete them (the default), or for the number of days you choose. An original moves
   to a hidden `.lumen` folder inside the same library folder, and **Undo** puts it back. Space is only freed once the
-  original is deleted, and Lumen deletes one only while its smaller optimized file is still in place.
+  original is deleted, and Lumen deletes one only while its smaller optimized file is still in place. Lumen notes a
+  fingerprint of both files (their size and samples taken from start to end, not every byte) when it swaps them,
+  and afterwards moves or deletes either one only if it still matches: a different file at the same path, even one
+  of the same size, is left alone.
+  Where `.lumen` is on a different disk from the file, a move is a copy, and the first file is removed only once the
+  copy is whole and safely on that disk (on Linux and macOS; on Windows, keep a library folder on one volume).
 - **Optimized files go** in place of the originals, or in another folder: then your library isn't touched at all, and
   the copies are counted apart from space saved, since nothing is freed until you use them instead.
 - **Activity** lists what became of each file. A file that failed or saved nothing isn't tried again unless you press
@@ -68,9 +73,12 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   **Delete kept originals…** keep working with the optimizer turned off. Turning it off and saving ends a run: an
   encode is stopped at once, and the file it was on is left as it is unless its swap had already begun. If Jellyfin
   stops while a file is being swapped, the next run settles it before doing anything else, even with the optimizer
-  off: the swap is finished if the new file had arrived whole, and the original is put back if it hadn't. Only a
-  leftover Lumen can show to be its own (the start of its new file, or an empty file) is deleted to do that; with
-  any other file in the way, the card says where the original is instead.
+  off: the swap is finished if the new file had arrived whole, and the original is put back if it hadn't. An **Undo**
+  that was cut off is finished the same way. Only a leftover Lumen can show to be its own (byte for byte the start of
+  the file it was moving, or an empty file) is deleted to do that; with any other file in the way, the card says
+  where the original is instead. Beyond that settling, a nightly run with the optimizer off changes no file; it
+  does correct a result that says an original is gone when its disk was only offline (so does running "Optimize
+  library" from Jellyfin's Scheduled Tasks).
 - Lumen doesn't encode, move or delete through a `.lumen` folder (or a folder in it) that is a link to another
   folder: make it a real folder, or choose another folder for the optimized files.
 

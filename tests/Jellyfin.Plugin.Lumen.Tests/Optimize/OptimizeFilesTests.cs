@@ -205,7 +205,7 @@ public sealed class OptimizeFilesTests : IDisposable
     {
         var (record, plan) = Optimized();
 
-        var problem = OptimizeFiles.Undo(record);
+        var problem = OptimizeFiles.Undo(record).Problem;
 
         Assert.Null(problem);
         Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
@@ -223,7 +223,7 @@ public sealed class OptimizeFilesTests : IDisposable
     {
         var (record, plan) = Optimized(extension: ".avi");
 
-        Assert.Null(OptimizeFiles.Undo(record));
+        Assert.Null(OptimizeFiles.Undo(record).Problem);
 
         Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
         Assert.False(File.Exists(plan.Final));
@@ -235,7 +235,7 @@ public sealed class OptimizeFilesTests : IDisposable
         var (record, plan) = Optimized();
         TempLibrary.Write(plan.Final, 600, (byte)'U');
 
-        var problem = OptimizeFiles.Undo(record);
+        var problem = OptimizeFiles.Undo(record).Problem;
 
         Assert.NotNull(problem);
         Assert.Equal((byte)'U', TempLibrary.First(plan.Final));
@@ -248,7 +248,7 @@ public sealed class OptimizeFilesTests : IDisposable
         var (record, plan) = Optimized();
         File.Delete(plan.Final);
 
-        Assert.Null(OptimizeFiles.Undo(record));
+        Assert.Null(OptimizeFiles.Undo(record).Problem);
 
         Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
     }
@@ -259,7 +259,7 @@ public sealed class OptimizeFilesTests : IDisposable
         var (record, plan) = Optimized();
         File.Delete(plan.Original!);
 
-        var problem = OptimizeFiles.Undo(record);
+        var problem = OptimizeFiles.Undo(record).Problem;
 
         Assert.NotNull(problem);
         Assert.Equal((byte)'N', TempLibrary.First(plan.Final));
@@ -274,7 +274,7 @@ public sealed class OptimizeFilesTests : IDisposable
     {
         var (record, plan) = Optimized();
 
-        Assert.NotNull(OptimizeFiles.Undo(record with { State = state }));
+        Assert.NotNull(OptimizeFiles.Undo(record with { State = state }).Problem);
 
         Assert.Equal((byte)'N', TempLibrary.First(plan.Final));
         Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
@@ -285,7 +285,7 @@ public sealed class OptimizeFilesTests : IDisposable
     {
         var (record, plan) = Optimized(settings: _library.InFolder);
 
-        Assert.Null(OptimizeFiles.Undo(record));
+        Assert.Null(OptimizeFiles.Undo(record).Problem);
 
         Assert.False(File.Exists(plan.Final));
         Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
@@ -423,7 +423,7 @@ public sealed class OptimizeFilesTests : IDisposable
         var settled = OptimizeFiles.Recover(Record(plan, OptimizeState.Swapping), TestData.Now);
 
         Assert.Equal(OptimizeState.Failed, settled.State);
-        Assert.NotNull(OptimizeFiles.Undo(settled));
+        Assert.NotNull(OptimizeFiles.Undo(settled).Problem);
         Assert.Equal((byte)'S', TempLibrary.First(plan.Final));
     }
 

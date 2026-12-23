@@ -371,6 +371,13 @@ real phone shows what the installer and the launch do.
       `<library folder>/.lumen/work/` after the next run.
 - [ ] Optimize, with more than 25 results: **Show all … that can be undone** (or **Show older results that can be
       undone or tried again**) lists the older ones with their Undo and Try again.
+- [ ] Optimize, test copies only: press **Undo** and stop Jellyfin at once (or pull the share). After the next nightly
+      run, or pressing **Undo** again, the original is back in the library, whole, and the result reads "Original put back";
+      until then the card says a file was interrupted.
+- [ ] Optimize, test copies only, with `.lumen` on another disk than the title (a library folder that spans disks): a
+      run and an **Undo** both work, and no cut-off file is left beside the title or under `.lumen/originals`.
+- [ ] Optimize, test copies only: replace a kept original under `.lumen/originals` with another file of exactly the
+      same size: **Undo** and **Delete kept originals…** both refuse it ("isn't the original as it was").
 - [ ] Optimize, on a test library: replace `<library folder>/.lumen` with a symlink to another folder and run: no
       file of that library is optimized, and nothing in the linked folder is touched. With kept originals there,
       Undo and Delete kept originals… are refused, naming the link.

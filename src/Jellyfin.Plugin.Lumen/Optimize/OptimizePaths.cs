@@ -12,9 +12,9 @@ public sealed record OptimizePlan(string Source, string Work, string Final, stri
 /// <summary>
 /// Path arithmetic for a re-encode, with no I/O. Lumen keeps everything of its own in a <c>.lumen</c> folder: inside the
 /// library folder the file is in, so moving an original aside (and back) is normally a rename on the same disk (where a
-/// library folder spans disks it's a copy, which is why recovery goes by recorded sizes and not by what exists); or
-/// inside the folder optimized files are collected in. After Optimisarr's <c>ReplacementPlanner</c>, <c>MoveTarget</c>
-/// and <c>WorkOutputRoot</c> (GPL-3.0; see LICENSES/optimisarr.txt).
+/// library folder spans disks it's a copy, which is why recovery goes by what was recorded of each file and not by
+/// what exists); or inside the folder optimized files are collected in. After Optimisarr's
+/// <c>ReplacementPlanner</c>, <c>MoveTarget</c> and <c>WorkOutputRoot</c> (GPL-3.0; see LICENSES/optimisarr.txt).
 /// </summary>
 public static class OptimizePaths
 {
