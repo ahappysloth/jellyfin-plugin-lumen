@@ -206,9 +206,19 @@ test.describe("the hero's trailer, held while the viewer watches", () => {
     await expect.poll(() => page.locator('#lmn-root .lmn-hero__slide.is-current video').evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 10_000 }).toBeGreaterThan(4);
     expect(await title(page)).toBe(showing);
 
-    // Down to the rows: the slideshow goes on.
+    // Down to the rows: the hero scrolls away and the slideshow waits, so nothing redraws while browsing them.
+    const pager = page.locator('#lmn-root .lmn-hero__pager');
     await page.keyboard.press('ArrowDown');
-    await expect.poll(() => title(page), { timeout: 5_000 }).not.toBe(showing);
+    await expect(page.locator('#lmn-root .lmn-hero')).not.toBeInViewport({ ratio: 0.5 });
+    await expect(pager).toHaveClass(/\bis-paused\b/);
+    await page.waitForTimeout(4_000); // past the 3 s interval
+    expect(await title(page)).toBe(showing);
+
+    // Back up: it goes on from there.
+    await page.keyboard.press('ArrowUp');
+    await expect(page.locator('#lmn-root .lmn-hero__slide.is-current .lmn-button--primary')).toBeFocused();
+    await expect(pager).not.toHaveClass(/\bis-paused\b/);
+    await expect.poll(() => title(page), { timeout: 20_000 }).not.toBe(showing);
   });
 });
 
