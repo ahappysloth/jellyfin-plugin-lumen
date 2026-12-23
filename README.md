@@ -60,10 +60,15 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   would be missing those frames.
 - **Originals** are kept until you delete them (the default), or for the number of days you choose. An original moves
   to a hidden `.lumen` folder inside the same library folder, and **Undo** puts it back. Space is only freed once the
-  original is deleted, and Lumen deletes one only while its smaller optimized file is still in place. Lumen notes a
+  original is deleted, and Lumen deletes one by itself only while its smaller optimized file is still in place. Lumen notes a
   fingerprint of both files (their size and samples taken from start to end, not every byte) when it swaps them,
   and afterwards moves or deletes either one only if it still matches: a different file at the same path, even one
   of the same size, is left alone.
+  If something else replaces an optimized file (an upgrade by Radarr or Sonarr, or an edit), Undo no longer applies
+  and Lumen never deletes that original by itself; **Delete kept originals** names those titles and their files (ten at
+  a time) and asks about them separately, since Lumen hasn't checked the file that's there now. Only the ones named
+  are deleted, and only if the file you were asked about is still the one in the library. Keep the ones you're
+  asked about and the next ask moves on to the ones after them.
   Where `.lumen` is on a different disk from the file, a move is a copy, and the first file is removed only once the
   copy is whole and safely on that disk (on Linux and macOS; on Windows, keep a library folder on one volume).
 - **Optimized files go** in place of the originals, or in another folder: then your library isn't touched at all, and

@@ -654,6 +654,190 @@ public sealed class OptimizeIdentityTests : IDisposable
         Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
     }
 
+    // A file that was since replaced in the library.
+    [Fact]
+    public void Replaced_IsAnotherReadableFileWhereTheOptimizedOneWas()
+    {
+        var (record, plan) = Optimized();
+        Assert.False(OptimizeFiles.Replaced(record));
+
+        // The same size, other bytes: an edit in place.
+        TempLibrary.Write(plan.Final, 400, (byte)'U');
+        Assert.True(OptimizeFiles.Replaced(record));
+
+        TempLibrary.Write(plan.Final, 700, (byte)'U');
+        Assert.True(OptimizeFiles.Replaced(record));
+        Assert.False(OptimizeFiles.Replaced(record with { Undoing = true }));
+        Assert.False(OptimizeFiles.Replaced(record with { State = OptimizeState.Swapping }));
+
+        // Empty or gone is not a replacement: the original may be the only copy.
+        TempLibrary.Write(plan.Final, 0);
+        Assert.False(OptimizeFiles.Replaced(record));
+        File.Delete(plan.Final);
+        Assert.False(OptimizeFiles.Replaced(record));
+    }
+
+    [Fact]
+    public void Replaced_IsNotSaidOfAFileThatCannotBeRead()
+    {
+        // Someone with every right (root) can read it all the same.
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            return;
+        }
+
+        var (record, plan) = Optimized();
+        TempLibrary.Write(plan.Final, 700, (byte)'U');
+        File.SetUnixFileMode(plan.Final, UnixFileMode.None);
+
+        Assert.False(OptimizeFiles.Replaced(record));
+        Assert.NotNull(OptimizeFiles.DeleteOriginal(record, "anything"));
+        Assert.True(File.Exists(plan.Original));
+    }
+
+    [Fact]
+    public void Replaced_IsNotSaidOfALink_WhichMayLeadToTheOriginalItself()
+    {
+        var (record, plan) = Optimized();
+        File.Delete(plan.Final);
+        File.CreateSymbolicLink(plan.Final, plan.Original!);
+
+        Assert.Null(OptimizeFiles.ReplacedBy(record));
+        Assert.NotNull(OptimizeFiles.DeleteOriginal(record, OptimizeFiles.Print(plan.Original!)));
+        Assert.True(File.Exists(plan.Original));
+    }
+
+    [Fact]
+    public void Replaced_IsNotSaidOfAFileReachedThroughALinkedFolder_WhichMayBeTheOriginalsOwn()
+    {
+        // The title's folder swapped for a link to where its original is kept: the "file in the library" is the
+        // original itself, and deleting the original would take the only copy.
+        var (record, plan) = Optimized();
+        var folder = Path.GetDirectoryName(plan.Final)!;
+        var before = OptimizeFiles.Print(plan.Original!);
+        Directory.Delete(folder, true);
+        Directory.CreateSymbolicLink(folder, Path.GetDirectoryName(plan.Original!)!);
+        Assert.True(File.Exists(plan.Final));
+
+        Assert.Null(OptimizeFiles.ReplacedBy(record));
+        Assert.NotNull(OptimizeFiles.DeleteOriginal(record, before));
+        Assert.True(File.Exists(plan.Original));
+
+        // And a linked folder that leads to some other file is still not vouched for.
+        Directory.Delete(folder);
+        var elsewhere = Path.Combine(Library.Root, "elsewhere");
+        TempLibrary.Write(Path.Combine(elsewhere, Path.GetFileName(plan.Final)), 700, (byte)'U');
+        Directory.CreateSymbolicLink(folder, elsewhere);
+        Assert.Null(OptimizeFiles.ReplacedBy(record));
+    }
+
+    [Fact]
+    public void Replaced_IsNotSaidOfTheOriginalsOwnBytes_PutBackWhereTheOptimizedFileWas()
+    {
+        var (record, plan) = Optimized();
+
+        // A hard link to it reads the same as a copy, and deleting the original then frees nothing.
+        File.Copy(plan.Original!, plan.Final, true);
+
+        Assert.Null(OptimizeFiles.ReplacedBy(record));
+        Assert.NotNull(OptimizeFiles.DeleteOriginal(record, OptimizeFiles.Print(plan.Final)));
+        Assert.True(File.Exists(plan.Original));
+    }
+
+    [Fact]
+    public void Replaced_IsNotSaidOfAFileOfTheRightSize_WhenNoFingerprintWasEverTaken()
+    {
+        var (printed, plan) = Optimized();
+        var record = printed with { OptimizedPrint = null };
+        TempLibrary.Write(plan.Final, 400, (byte)'U');
+
+        Assert.False(OptimizeFiles.Replaced(record));
+
+        TempLibrary.Write(plan.Final, 700, (byte)'U');
+        Assert.True(OptimizeFiles.Replaced(record));
+    }
+
+    [Fact]
+    public void TheOriginalOfAFileSinceReplaced_GoesOnlyForTheFileTheAdminWasShown_AndOnlyIfItIsStillTheOriginal()
+    {
+        var (record, plan) = Optimized();
+        TempLibrary.Write(plan.Final, 700, (byte)'U');
+        var seen = OptimizeFiles.ReplacedBy(record)!;
+
+        Assert.NotNull(OptimizeFiles.DeleteOriginal(record));
+        Assert.True(File.Exists(plan.Original));
+
+        // The kept file is something else now, same size or not; or there's no fingerprint to know it by.
+        TempLibrary.Write(plan.Original!, 1000, (byte)'X');
+        Assert.Contains("isn't the original", OptimizeFiles.DeleteOriginal(record, seen), StringComparison.Ordinal);
+        TempLibrary.Write(plan.Original!, 1000, (byte)'O');
+        Assert.Contains("isn't the original", OptimizeFiles.DeleteOriginal(record with { SourcePrint = null }, seen), StringComparison.Ordinal);
+
+        // The library's file changed again after the admin looked.
+        TempLibrary.Write(plan.Final, 700, (byte)'V');
+        Assert.Contains("changed again", OptimizeFiles.DeleteOriginal(record, seen), StringComparison.Ordinal);
+        Assert.True(File.Exists(plan.Original));
+
+        TempLibrary.Write(plan.Final, 700, (byte)'U');
+        Assert.Null(OptimizeFiles.DeleteOriginal(record, seen));
+        Assert.False(File.Exists(plan.Original));
+        Assert.Equal((byte)'U', TempLibrary.First(plan.Final));
+    }
+
+    [Fact]
+    public void AgreeingToReplacedOnes_DoesNotDeleteAnOriginalWhoseOptimizedFileIsStillInPlace()
+    {
+        var (record, plan) = Optimized();
+
+        Assert.Contains("no other file", OptimizeFiles.DeleteOriginal(record, OptimizeFiles.Print(plan.Final)), StringComparison.Ordinal);
+        Assert.True(File.Exists(plan.Original));
+    }
+
+    [Fact]
+    public void Undo_OfAFileSinceReplaced_SaysTheOriginalIsStillKept_AndTouchesNothing()
+    {
+        var (record, plan) = Optimized();
+        TempLibrary.Write(plan.Final, 700, (byte)'U');
+
+        var outcome = OptimizeFiles.Undo(record, () => true);
+
+        Assert.Contains("replaced or changed", outcome.Problem, StringComparison.Ordinal);
+        Assert.Contains("The original is still kept", outcome.Problem, StringComparison.Ordinal);
+        Assert.Contains("Delete kept originals", outcome.Problem, StringComparison.Ordinal);
+        Assert.False(outcome.Open);
+        Assert.Equal((byte)'U', TempLibrary.First(plan.Final));
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+    }
+
+    [Fact]
+    public void Undo_DoesNotPromiseADelete_ThatWouldBeRefused()
+    {
+        // Nothing readable there, or no original kept any more: "Delete kept originals" wouldn't remove it.
+        var (record, plan) = Optimized();
+        TempLibrary.Write(plan.Final, 0);
+        Assert.DoesNotContain("Delete kept originals", OptimizeFiles.Undo(record, () => true).Problem, StringComparison.Ordinal);
+
+        // On record as deleted, though the file is still there.
+        TempLibrary.Write(plan.Final, 700, (byte)'U');
+        Assert.Contains("Delete kept originals", OptimizeFiles.Undo(record, () => true).Problem, StringComparison.Ordinal);
+        Assert.DoesNotContain("Delete kept originals", OptimizeFiles.Undo(record with { OriginalDeletedAt = TestData.Now }, () => true).Problem, StringComparison.Ordinal);
+
+        File.Delete(plan.Original!);
+        Assert.DoesNotContain("Delete kept originals", OptimizeFiles.Undo(record, () => true).Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Reconcile_SeesAnOriginalRemovedByHand_OnceItsFileWasReplaced()
+    {
+        var (record, plan) = Optimized();
+        TempLibrary.Write(plan.Final, 700, (byte)'U');
+        Assert.Null(OptimizeFiles.Reconcile(record, TestData.Now).OriginalDeletedAt);
+
+        File.Delete(plan.Original!);
+
+        Assert.Equal(TestData.Now, OptimizeFiles.Reconcile(record, TestData.Now).OriginalDeletedAt);
+    }
+
     // Records and the off switch.
     [Fact]
     public async Task WithTheOptimizerOff_ARunStillTakesBackAnOriginalWronglyOnRecordAsDeleted_AndTouchesNoFile()

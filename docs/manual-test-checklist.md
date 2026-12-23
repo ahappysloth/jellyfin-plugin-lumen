@@ -378,6 +378,10 @@ real phone shows what the installer and the launch do.
       run and an **Undo** both work, and no cut-off file is left beside the title or under `.lumen/originals`.
 - [ ] Optimize, test copies only: replace a kept original under `.lumen/originals` with another file of exactly the
       same size: **Undo** and **Delete kept originals…** both refuse it ("isn't the original as it was").
+- [ ] Optimize, test copies only: replace an optimized file in the library with a different video (as an upgrade by
+      Radarr would). **Undo** refuses and says the original is still kept; a nightly run with "Delete after" set
+      leaves that original; **Delete kept originals…** asks about that title by name in a second question, deletes
+      its original only on OK, and never touches the file now in the library.
 - [ ] Optimize, on a test library: replace `<library folder>/.lumen` with a symlink to another folder and run: no
       file of that library is optimized, and nothing in the linked folder is touched. With kept originals there,
       Undo and Delete kept originals… are refused, naming the link.

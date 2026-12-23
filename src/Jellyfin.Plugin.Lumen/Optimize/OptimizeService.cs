@@ -15,6 +15,10 @@ public sealed class OptimizeService
     /// <summary>How many results the page is shown.</summary>
     public const int RecentCount = 25;
 
+    /// <summary>How many originals of files since replaced one question names. What's asked about is what's deleted,
+    /// so no more than can be read in one dialog.</summary>
+    public const int ReplacedPerQuestion = 10;
+
     private static readonly TimeSpan PlaybackCheck = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ScanCheck = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan EncoderTestLimit = TimeSpan.FromSeconds(30);
@@ -272,9 +276,12 @@ public sealed class OptimizeService
     /// <param name="id">One result's id; every kept original when null.</param>
     /// <param name="set">For all of them: the <see cref="OptimizeDoneDto.OriginalsSet"/> the admin was shown and agreed
     /// to. When the originals kept now aren't exactly those, nothing is deleted.</param>
-    /// <returns>How many were deleted, the bytes freed, and why any were kept; null when the kept originals have
+    /// <param name="skipReplaced">How many originals of replaced files the admin was already asked about and kept:
+    /// the answer names the ones after those.</param>
+    /// <returns>How many were deleted, the bytes freed, why any were kept, and which were kept only because their
+    /// file was since replaced in the library (to be asked about by name); null when the kept originals have
     /// changed.</returns>
-    public OptimizeDeletedDto? DeleteOriginals(string? id, string? set = null)
+    public OptimizeDeletedDto? DeleteOriginals(string? id, string? set = null, int skipReplaced = 0)
     {
         lock (OptimizeFiles.Gate)
         {
@@ -290,8 +297,68 @@ public sealed class OptimizeService
             }
 
             var problems = new List<string>();
-            var (count, bytes) = DeleteOriginals(kept, problems, CancellationToken.None);
-            return new OptimizeDeletedDto(count, bytes, problems);
+            var replaced = new List<OptimizeReplacedDto>();
+            var (count, bytes) = DeleteOriginals(kept, problems, CancellationToken.None, replaced);
+
+            // In one order every time, so an admin who kept the first ones can be asked about those after them.
+            var skip = Math.Clamp(skipReplaced, 0, replaced.Count);
+            var asked = replaced.OrderBy(r => r.File, StringComparer.Ordinal).Skip(skip).Take(ReplacedPerQuestion).ToList();
+            return new OptimizeDeletedDto(count, bytes, problems, asked, replaced.Count - skip - asked.Count);
+        }
+    }
+
+    /// <summary>
+    /// Deletes the kept originals of files that were since replaced in the library, which the admin was asked about by
+    /// name and agreed to. Each goes only if the file the admin was shown is still the one in the library, and the
+    /// file kept aside is the original as it was; never one whose optimized file is in place, missing or unreadable.
+    /// </summary>
+    /// <param name="agreed">What the admin agreed to: each as <see cref="DeleteOriginals(string?, string?, int)"/> named
+    /// it.</param>
+    /// <returns>How many were deleted, the bytes freed, and why any were kept.</returns>
+    public OptimizeDeletedDto DeleteReplaced(IReadOnlyList<OptimizeReplacedDto> agreed)
+    {
+        lock (OptimizeFiles.Gate)
+        {
+            if (_activity.Snapshot().Running)
+            {
+                return new OptimizeDeletedDto(0, 0, ["Stop the optimizer first."]);
+            }
+
+            var problems = new List<string>();
+            var deleted = new List<OptimizeRecord>();
+            long bytes = 0;
+            try
+            {
+                foreach (var one in agreed.DistinctBy(a => a.Id))
+                {
+                    if (_journal.Find(one.Id) is not { OriginalKept: true } record)
+                    {
+                        problems.Add($"{one.Name ?? one.Id}: No original is kept for this file any more.");
+                        continue;
+                    }
+
+                    var problem = string.IsNullOrEmpty(one.Seen)
+                        ? "It wasn't said which file in the library this was agreed for."
+                        : OptimizeFiles.DeleteOriginal(record, one.Seen);
+                    if (problem is not null)
+                    {
+                        problems.Add($"{record.Name}: {problem}");
+                        continue;
+                    }
+
+                    bytes += record.SourceSize;
+                    deleted.Add(record with { OriginalDeletedAt = _time.GetUtcNow(), Reason = null });
+                }
+            }
+            finally
+            {
+                if (deleted.Count > 0 && SaveAll(deleted) is { } unsaved)
+                {
+                    problems.Add(unsaved);
+                }
+            }
+
+            return new OptimizeDeletedDto(deleted.Count, bytes, problems);
         }
     }
 
@@ -599,7 +666,13 @@ public sealed class OptimizeService
 
     /// <summary>Deletes the originals of these records, saving them all in one write at the end. Held under the gate
     /// by the caller.</summary>
-    private (int Count, long Bytes) DeleteOriginals(IReadOnlyList<OptimizeRecord> records, List<string> problems, CancellationToken cancellationToken)
+    /// <param name="records">The records.</param>
+    /// <param name="problems">Gets why any original was kept.</param>
+    /// <param name="cancellationToken">Stops between two files.</param>
+    /// <param name="replaced">Gets the originals kept only because their file was since replaced in the library, for
+    /// the admin to be asked about, in place of a problem. A run deleting by age passes none: it never asks, so it
+    /// never deletes those.</param>
+    private (int Count, long Bytes) DeleteOriginals(IReadOnlyList<OptimizeRecord> records, List<string> problems, CancellationToken cancellationToken, List<OptimizeReplacedDto>? replaced = null)
     {
         var deleted = new List<OptimizeRecord>();
         long bytes = 0;
@@ -614,7 +687,16 @@ public sealed class OptimizeService
 
                 if (OptimizeFiles.DeleteOriginal(record) is { } problem)
                 {
-                    problems.Add($"{record.Name}: {problem}");
+                    // Asked about only when agreeing would delete it: the original itself is as it was.
+                    if (replaced is not null && OptimizeFiles.ReplacedBy(record) is { } seen && OptimizeFiles.KeepsOriginal(record))
+                    {
+                        replaced.Add(new OptimizeReplacedDto(record.Id, record.Name, record.SourceSize, seen, record.Final));
+                    }
+                    else
+                    {
+                        problems.Add($"{record.Name}: {problem}");
+                    }
+
                     continue;
                 }
 

@@ -450,7 +450,10 @@ public static class OptimizeFiles
             var there = File.Exists(record.Final);
             if (there && !IsOptimized(record, record.Final))
             {
-                return new("The optimized file has changed since Lumen wrote it, so nothing was touched.");
+                // Said only of what was looked at: another file there that can be read, and the original still kept.
+                return new(record.OriginalKept && ReplacedBy(record) is not null && KeepsOriginal(record)
+                    ? $"The file at {record.Final} is no longer the one Lumen wrote (it was replaced or changed since), so the original wasn't put back over it. The original is still kept, and “Delete kept originals” can remove it."
+                    : "The optimized file has changed since Lumen wrote it, so nothing was touched.");
             }
 
             if (record.Original is null)
@@ -507,10 +510,15 @@ public static class OptimizeFiles
 
     /// <summary>
     /// Deletes a job's kept original, freeing its space. Only while the optimized file that replaced it is still in the
-    /// library, unchanged and smaller: if that can't be shown, the original is the only good copy and stays.
+    /// library, unchanged and smaller: if that can't be shown, the original may be the only good copy and stays. The
+    /// one exception needs the admin's say for that file: see <paramref name="seen"/>.
     /// </summary>
+    /// <param name="record">The job.</param>
+    /// <param name="seen">Set when the admin has agreed to delete the original of a file that was since replaced in
+    /// the library: what <see cref="ReplacedBy"/> answered when they were asked. The original is then deleted only if
+    /// that same file is still there, so a file that changed again after they looked is not what they agreed to.</param>
     /// <returns>Null when it's deleted; otherwise why not, with nothing changed.</returns>
-    public static string? DeleteOriginal(OptimizeRecord record)
+    public static string? DeleteOriginal(OptimizeRecord record, string? seen = null)
     {
         if (record.Undoing)
         {
@@ -527,6 +535,31 @@ public static class OptimizeFiles
             if (Linked(record) is { } link)
             {
                 return $"{link} is a link to another folder, so Lumen didn't delete anything through it.";
+            }
+
+            if (seen is not null)
+            {
+                // Size alone doesn't show the kept file is the original, and here nothing else vouches for it.
+                if (!KeepsOriginal(record))
+                {
+                    return $"The file kept at {record.Original} isn't the original as it was, so it was left alone.";
+                }
+
+                // The library's file is looked at last, straight before the original goes: something else may be
+                // writing there (an importer), and what was true a moment ago is the best that can be had.
+                if (ReplacedBy(record) is not { } now)
+                {
+                    return "There's no other file that can be read where its optimized file was, so its original was kept.";
+                }
+
+                if (!string.Equals(now, seen, StringComparison.Ordinal))
+                {
+                    return "The file in the library changed again after you were asked, so its original was kept. Ask again.";
+                }
+
+                File.Delete(record.Original!);
+                Prune(Path.GetDirectoryName(record.Original!)!, Path.GetDirectoryName(Path.GetDirectoryName(record.Work)!)!);
+                return null;
             }
 
             if (!IsOptimized(record, record.Final) || OptimizeVerifier.CompareSizes(ActualSize(record.Original!), ActualSize(record.Final)) != SizeVerdict.Smaller)
@@ -547,6 +580,88 @@ public static class OptimizeFiles
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return $"Jellyfin couldn't delete the original: {e.Message}";
+        }
+    }
+
+    /// <summary>
+    /// The fingerprint of another file that is where this job's optimized file was: one that's there, is a file of its
+    /// own (not a link), isn't empty, can be read and isn't the file Lumen wrote. An upgrade by Radarr or Sonarr does
+    /// this, and so does editing the file. The library has moved on, so Undo has nothing to put the original back
+    /// over; only the admin can say the original may go, since Lumen never checked the file that's there now. A
+    /// missing, empty or unreadable file is not this: then the original may be the only copy. Nor is a link, or a
+    /// file reached through a linked folder, or one with the original's own bytes: any of those may be the kept
+    /// original itself under another name.
+    /// </summary>
+    /// <param name="record">The job.</param>
+    /// <returns>That file's fingerprint; null when there is no such file, or it can't be told.</returns>
+    public static string? ReplacedBy(OptimizeRecord record)
+    {
+        if (record is not { State: OptimizeState.Done, Original: not null, Undoing: false })
+        {
+            return null;
+        }
+
+        try
+        {
+            if (Linked(record) is not null || new FileInfo(record.Final) is not { Exists: true, LinkTarget: null } file
+                || file.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return null;
+            }
+
+            // Each folder from the file up to the library folder (not that one itself, which is often a link).
+            var library = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(record.Work)!)!);
+            if (library is null || !OptimizePaths.Under(record.Final, library))
+            {
+                return null;
+            }
+
+            for (var folder = Path.GetDirectoryName(record.Final); folder is not null && !OptimizePaths.Same(folder, library); folder = Path.GetDirectoryName(folder))
+            {
+                if (IsLink(folder))
+                {
+                    return null;
+                }
+            }
+
+            // Read once and judged from that alone: a file that goes, or stops answering, part-way through is not
+            // thereby "another file".
+            var size = file.Length;
+            if (size <= 0 || Print(record.Final) is not { } print || ActualSize(record.Final) != size)
+            {
+                return null;
+            }
+
+            // The same size with no fingerprint on record to compare: can't be told apart from Lumen's own.
+            var same = size == record.OptimizedSize && (record.OptimizedPrint is null || string.Equals(print, record.OptimizedPrint, StringComparison.Ordinal));
+
+            // The original's own bytes there (a hard link to it, a copy put back by hand): not something else.
+            return same || string.Equals(print, record.SourcePrint, StringComparison.Ordinal) ? null : print;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether another file is where this job's optimized file was (<see cref="ReplacedBy"/>).</summary>
+    /// <param name="record">The job.</param>
+    /// <returns>Whether that is so; false whenever it can't be told.</returns>
+    public static bool Replaced(OptimizeRecord record) => ReplacedBy(record) is not null;
+
+    /// <summary>Whether the file kept aside is shown to be this job's original: by its fingerprint, not its size
+    /// alone.</summary>
+    /// <param name="record">The job.</param>
+    /// <returns>Whether it is.</returns>
+    public static bool KeepsOriginal(OptimizeRecord record)
+    {
+        try
+        {
+            return record is { Original: not null, SourcePrint: not null } && IsOriginal(record, record.Original);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
@@ -642,13 +757,14 @@ public static class OptimizeFiles
         }
 
         // The original isn't aside any more. Back in the library, as it was: an Undo. Gone, with the optimized file
-        // in place: a delete. Anything else (a drive that's offline) says nothing.
+        // in place, or another file that has taken its place: a delete. Anything else (a drive that's offline) says
+        // nothing.
         if (IsOriginal(record, record.Source) && (OptimizePaths.Same(record.Final, record.Source) || !File.Exists(record.Final)))
         {
             return record with { State = OptimizeState.Undone, At = now };
         }
 
-        return IsOptimized(record, record.Final) ? record with { OriginalDeletedAt = now } : record;
+        return IsOptimized(record, record.Final) || Replaced(record) ? record with { OriginalDeletedAt = now } : record;
     }
 
     /// <summary>
