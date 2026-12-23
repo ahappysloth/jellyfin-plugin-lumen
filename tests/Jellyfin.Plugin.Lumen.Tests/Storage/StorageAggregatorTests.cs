@@ -344,6 +344,56 @@ public class StorageAggregatorTests
         Assert.Equal(["Movies", "Shows"], aggregator.Build(TestData.Now, 0).Libraries.Select(l => l.Name));
     }
 
+    [Fact]
+    public void KeepsEachCountedFilesFacts_ForTheOptimizer()
+    {
+        var aggregator = Aggregator();
+        var movie = TestData.Movie("Heat");
+        movie.ProductionYear = 1995;
+        movie.RunTimeTicks = TimeSpan.FromHours(2).Ticks;
+        var source = Source("/m/Heat (1995)/Heat (1995).mkv", 12 * Gb, "h264", 1920, 1080);
+        source.Container = "mkv";
+        source.MediaStreams[1].BitRate = 640_000;
+        aggregator.Add(movie, [source], [Movies]);
+        var series = TestData.Series("The Wire");
+        aggregator.Add(TestData.Episode(series, 1, 2), [Source("/tv/e2.mkv", 2 * Gb, "hevc", 3840, 2160, Hdr10())], [Shows]);
+        var remote = Source("http://example.test/stream", null, "h264", 1280, 720);
+        remote.Protocol = MediaProtocol.Http;
+        aggregator.Add(TestData.Movie("Remote"), [remote], [Movies]);
+
+        var files = aggregator.CountedFiles;
+
+        Assert.Equal(3, files.Count);
+        var heat = files[0];
+        Assert.Equal((movie.Id, "Heat (1995)", "/m/Heat (1995)/Heat (1995).mkv"), (heat.ItemId, heat.Name, heat.Path));
+        Assert.Equal([Movies], heat.LibraryIds);
+        Assert.Equal((12 * Gb, "mkv", "h264", 1920, 1080, 8, false, null), (heat.Size, heat.Container, heat.VideoCodec, heat.Width, heat.Height, heat.BitDepth, heat.Interlaced, heat.Hdr));
+        Assert.Equal((640_000L, 7200.0), (heat.AudioBitrate, heat.Seconds));
+        Assert.Equal(12 * Gb * 8 / 7200, heat.Bitrate);
+        Assert.Equal(("The Wire S01E02", "HDR10", 10), (files[1].Name, files[1].Hdr, files[1].BitDepth));
+
+        // A remote file has no path to work on, and no size.
+        Assert.Equal((null, null), (files[2].Path, files[2].Size));
+    }
+
+    [Fact]
+    public void AnotherVersionWithoutARunningTime_DoesNotBorrowTheMainVersions()
+    {
+        var aggregator = Aggregator();
+        var movie = TestData.Movie("Heat");
+        movie.RunTimeTicks = TimeSpan.FromHours(2).Ticks;
+        var main = Source("/m/Heat/Heat.mkv", 12 * Gb, "h264", 1920, 1080);
+        var cut = Source("/m/Heat/Heat - Extended.mkv", 20 * Gb, "h264", 1920, 1080);
+        aggregator.Add(movie, [main, cut], [Movies]);
+
+        var files = aggregator.CountedFiles;
+
+        // The other cut may run longer or shorter: a bitrate worked out from the wrong running time would mislead
+        // the optimizer about what the file could save.
+        Assert.Equal((7200.0, 12 * Gb * 8 / 7200), (files[0].Seconds, files[0].Bitrate));
+        Assert.Equal((null, null), (files[1].Seconds, files[1].Bitrate));
+    }
+
     private static StorageAggregator Aggregator()
     {
         var aggregator = new StorageAggregator();

@@ -1,0 +1,756 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { detailsHash } from '../compat/jellyfin';
+import { Dropdown } from '../components/Dropdown';
+import { formatDateTime, formatNumber } from '../util/locale';
+import type {
+  AdminApi,
+  LumenConfig,
+  OptimizeAction,
+  OptimizePreview,
+  OptimizePreviewStatus,
+  OptimizeResult,
+  OptimizeStatus,
+} from './adminApi';
+import { Card, Field, inputValue, Switch } from './controls';
+import { fileCodecLabel, formatBitrate, formatBytes, formatFiles, resolutionLabel } from './storageFormat';
+
+/** How often the card asks again while a scan or a run is under way. */
+export const POLL_MS = 2000;
+
+/** How long after Start the card keeps asking: Jellyfin answers before the run it queued has begun. */
+export const START_WATCH_MS = 15_000;
+
+export type Codec = 'hevc' | 'h264';
+type Encoder = 'auto' | 'hardware' | 'software';
+type Location = 'library' | 'folder';
+
+/** The optimizer's settings as the card shows them: a server without them, or with a value it no longer offers, gets the defaults. */
+export function optimizeSettings(config: LumenConfig): {
+  enabled: boolean;
+  codec: Codec;
+  encoder: Encoder;
+  days: number;
+  location: Location;
+  folder: string;
+} {
+  return {
+    enabled: !!config.OptimizeEnabled,
+    codec: config.OptimizeCodec === 'h264' ? 'h264' : 'hevc',
+    encoder:
+      config.OptimizeEncoder === 'hardware' || config.OptimizeEncoder === 'software'
+        ? config.OptimizeEncoder
+        : 'auto',
+    days: Math.max(0, config.OptimizeOriginalsDays ?? 0),
+    location: config.OptimizeLocation === 'folder' ? 'folder' : 'library',
+    folder: config.OptimizeFolder ?? '',
+  };
+}
+
+/** Whether the optimizer's settings differ from the saved ones: Start waits for a save, and the save bar says where. */
+export function optimizeDirty(config: LumenConfig, saved: LumenConfig | null): boolean {
+  return !saved || JSON.stringify(optimizeSettings(config)) !== JSON.stringify(optimizeSettings(saved));
+}
+
+const CODEC_OPTIONS: { value: Codec; label: string }[] = [
+  { value: 'hevc', label: 'HEVC (H.265): smallest files' },
+  { value: 'h264', label: 'H.264: plays on everything' },
+];
+
+const ENCODER_OPTIONS: { value: Encoder; label: string }[] = [
+  { value: 'auto', label: 'Automatic' },
+  { value: 'hardware', label: 'Graphics card' },
+  { value: 'software', label: 'Processor' },
+];
+
+const ENCODER_HINTS: Record<Encoder, string> = {
+  auto: 'Uses the graphics card Jellyfin transcodes with when it works, and the processor when it doesn’t.',
+  hardware:
+    'Fast, with slightly bigger files. Needs hardware acceleration set up under Dashboard → Playback → Transcoding.',
+  software: 'Slow, with the smallest files. Works on any server.',
+};
+
+const CODEC_HINTS: Record<Codec, string> = {
+  hevc: 'H.264 and older video is re-encoded. Most devices from the last few years play HEVC; Jellyfin converts it for the rest.',
+  h264: 'Only older formats (MPEG-2, MPEG-4, VC-1) are re-encoded. Everything plays H.264.',
+};
+
+const KEEP_DAYS = [0, 7, 30, 90];
+
+const LOCATION_OPTIONS: { value: Location; label: string }[] = [
+  { value: 'library', label: 'In place of the originals' },
+  { value: 'folder', label: 'In another folder' },
+];
+
+/** Why files are left alone, in the page's words (OptimizeSkip). */
+export function skipLabel(reason: string, codec: string): string {
+  switch (reason) {
+    case 'NoFile':
+      return 'No file Jellyfin can measure (.strm, remote)';
+    case 'NotProbed':
+      return 'Not read by Jellyfin yet';
+    case 'Hdr':
+      return 'HDR and Dolby Vision';
+    case 'Interlaced':
+      return 'Interlaced video';
+    case 'TooSmall':
+      return 'Under 200 MB';
+    case 'HighBitDepth':
+      return '10-bit video, which H.264 would lose';
+    case 'AlreadyEfficient':
+      return codec === 'h264' ? 'Already H.264 or better' : 'Already HEVC or better';
+    case 'AlreadyCompact':
+      return 'Already small for their picture';
+    case 'TriedBefore':
+      return 'Tried before: no smaller, or failed its checks';
+    case 'AlreadyOptimized':
+      return 'Already optimized';
+    case 'Undone':
+      return 'Put back by you';
+    default:
+      return reason;
+  }
+}
+
+const RESULT_LABELS: Record<OptimizeResult['State'], string> = {
+  Done: 'Optimized',
+  NoSaving: 'Kept as it was',
+  Failed: 'Failed, original untouched',
+  Undone: 'Original put back',
+  Swapping: 'Interrupted, put right at the next run',
+};
+
+/** A result in a few words. A failed file that's in line again was cut short, or marked by the admin: either way it's waiting, not done for. */
+function resultLabel(result: OptimizeResult): string {
+  if (result.State === 'Failed' && result.Retry) return 'To be tried again, original untouched';
+  return RESULT_LABELS[result.State] ?? result.State;
+}
+
+/**
+ * Asks the server on mount and whenever `key` changes, and again every `pollMs` while `again` says so and the page is
+ * showing. A request that fails while it was asking again doesn't end that: `failed` says the value is stale, and the
+ * next answer clears it. jellyfin-web keeps pages it has left without unmounting them, so a copy that's gone stops
+ * asking.
+ */
+function usePolled<T>(
+  root: { current: HTMLElement | null },
+  ask: () => Promise<T>,
+  again: (value: T) => boolean,
+  key: string,
+  pollMs: number,
+): { value: T | null; failed: boolean; set: (value: T) => void; reload: () => void } {
+  const [value, setValue] = useState<T | null>(null);
+  const [failed, setFailed] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const live = useRef(true);
+  const due = useRef(false);
+  // The latest request wins: an answer for a codec the admin has since changed away from is dropped.
+  const turn = useRef(0);
+  const latest = useRef({ ask, again });
+  latest.current = { ask, again };
+  const last = useRef<T | null>(null);
+
+  const accept = (next: T): void => {
+    last.current = next;
+    setValue(next);
+    setFailed(false);
+    clearTimeout(timer.current);
+    if (latest.current.again(next)) timer.current = setTimeout(poll, pollMs);
+  };
+  const load = async (): Promise<void> => {
+    clearTimeout(timer.current);
+    const mine = ++turn.current;
+    try {
+      const next = await latest.current.ask();
+      if (live.current && mine === turn.current) accept(next);
+    } catch {
+      if (!live.current || mine !== turn.current) return;
+      setFailed(true);
+      if (last.current !== null && latest.current.again(last.current))
+        timer.current = setTimeout(poll, pollMs);
+    }
+  };
+  const poll = (): void => {
+    if (!root.current?.isConnected) return;
+    if (document.hidden) {
+      due.current = true;
+      return;
+    }
+    void load();
+  };
+
+  useEffect(() => {
+    live.current = true;
+    void load();
+    const onVisibility = (): void => {
+      if (document.hidden || !due.current) return;
+      due.current = false;
+      poll();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      live.current = false;
+      clearTimeout(timer.current);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [key]);
+
+  return {
+    value,
+    failed,
+    set: (next) => {
+      turn.current++;
+      accept(next);
+    },
+    reload: () => void load(),
+  };
+}
+
+/**
+ * Optimize: what re-encoding the library would save, the few choices it takes, and what it has done. The preview only
+ * reads Jellyfin's library. Nothing is re-encoded until the switch is on and saved; then a run starts each night, or
+ * from Start. Every new file is checked and compared with its original on the server, and takes its place only when
+ * it's smaller; the original is kept for Undo until it's deleted here (or after the days chosen). Undo and deleting
+ * originals stay available with the switch off: they're how an admin gets back from, or finishes, what it did.
+ */
+export function OptimizeSettings({
+  api,
+  config,
+  saved,
+  update,
+  busy,
+  confirm,
+  pollMs = POLL_MS,
+  startWatchMs = START_WATCH_MS,
+}: {
+  api: AdminApi;
+  config: LumenConfig;
+  /** The configuration as last saved: what the server's optimizer goes by. */
+  saved: LumenConfig | null;
+  update: (patch: Partial<LumenConfig>) => void;
+  /** A save or reset is in flight. */
+  busy: boolean;
+  confirm: (message: string) => boolean;
+  pollMs?: number;
+  startWatchMs?: number;
+}) {
+  const settings = optimizeSettings(config);
+  const unsaved = optimizeDirty(config, saved);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const preview = usePolled<OptimizePreviewStatus>(
+    rootRef,
+    () => api.getOptimizePreview(settings.codec),
+    (p) => p.State === 'Computing',
+    settings.codec,
+    pollMs,
+  );
+  // Every result that can still be undone or tried again, however old, once asked for: the latest results alone would
+  // hide them.
+  const [showAll, setShowAll] = useState(false);
+  // Start is answered before the run has begun, with a status that says nothing is running: the card goes on asking
+  // for a while, so the run shows up (with its Stop) without a reload.
+  const watchUntil = useRef(0);
+  const activity = usePolled<OptimizeStatus>(
+    rootRef,
+    () => api.getOptimizeStatus(showAll),
+    (s) => {
+      if (s.Running) watchUntil.current = 0;
+      return s.Running || Date.now() < watchUntil.current;
+    },
+    showAll ? 'status-all' : 'status',
+    pollMs,
+  );
+  const [acting, setActing] = useState(false);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [notice, setNotice] = useState('');
+
+  const act = async (action: () => Promise<OptimizeAction>, starts = false): Promise<void> => {
+    setActing(true);
+    setProblems([]);
+    setNotice('');
+    try {
+      const result = await action();
+      if (!result.ok) setProblems(result.errors);
+      else {
+        if (starts) watchUntil.current = Date.now() + startWatchMs;
+        // An action answers with the latest results only: the full list is asked for again.
+        if (showAll) activity.reload();
+        else activity.set(result.status);
+      }
+    } catch {
+      setProblems(['Jellyfin didn’t answer. Try again in a moment.']);
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const status = activity.value;
+  const running = !!status?.Running;
+  // Older results the latest ones leave out, that something can still be done with.
+  const hiddenUndo = !!status && status.Totals.Undoable > status.Recent.filter((r) => r.CanUndo).length;
+  const hiddenRetry = !!status && status.Totals.Retryable > status.Recent.filter((r) => r.CanRetry).length;
+  // A run that just ended has changed what's left to do.
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) preview.reload();
+    wasRunning.current = running;
+  }, [running]);
+
+  const undo = (result: OptimizeResult): void => {
+    const message = result.OriginalKept
+      ? `Put the original of “${result.Name}” back? The optimized file is deleted.`
+      : `Delete the optimized copy of “${result.Name}”? The file in your library isn’t touched.`;
+    if (confirm(message)) void act(() => api.undoOptimize(result.Id));
+  };
+
+  const deleteOriginals = async (): Promise<void> => {
+    if (!status) return;
+    const { OriginalsKept: kept, OriginalsSize: size, OriginalsSet: set } = status.Totals;
+    if (
+      !confirm(
+        `Delete ${formatNumber(kept)} kept ${kept === 1 ? 'original' : 'originals'} (${formatBytes(size)})? ` +
+          'This frees the space and can’t be undone: Undo stops working for those files.',
+      )
+    )
+      return;
+    setActing(true);
+    setProblems([]);
+    setNotice('');
+    try {
+      // What was agreed to goes with the request: if the kept originals are no longer the ones this page showed (a
+      // run added one, another was put back), the server deletes none and the new total is shown to be confirmed.
+      const done = await api.deleteOptimizeOriginals(set);
+      if (!done)
+        setProblems([
+          'The kept originals have changed since this page loaded. Check the new total and confirm again.',
+        ]);
+      else {
+        setProblems(done.Problems);
+        if (done.Deleted > 0)
+          setNotice(
+            `Deleted ${formatNumber(done.Deleted)} ${done.Deleted === 1 ? 'original' : 'originals'}, freeing ${formatBytes(done.Freed)}.`,
+          );
+      }
+      activity.reload();
+    } catch {
+      setProblems(['Jellyfin didn’t answer. Try again in a moment.']);
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const keepOptions = (KEEP_DAYS.includes(settings.days) ? KEEP_DAYS : [...KEEP_DAYS, settings.days])
+    .sort((a, b) => a - b)
+    .map((days) => ({
+      value: String(days),
+      label: days === 0 ? 'Keep until I delete them' : `Delete after ${days} ${days === 1 ? 'day' : 'days'}`,
+    }));
+
+  // A swap that was interrupted is put right by a run even with the optimizer off.
+  const cannotStart =
+    !saved?.OptimizeEnabled && !activity.value?.Totals.Interrupted
+      ? 'Turn the optimizer on and save to start it.'
+      : unsaved
+        ? 'Save your changes first.'
+        : '';
+
+  return (
+    <Card
+      title="Optimize"
+      intro="Re-encodes the videos that would be much smaller, checks every new file, and uses it only if it really is smaller. Originals are kept until you delete them."
+    >
+      <div ref={rootRef} class="lmna-optimize">
+        <Preview status={preview.value} failed={preview.failed} codec={settings.codec} />
+
+        <section class="lmna-storage__section" aria-label="Optimizer settings">
+          <h2>Settings</h2>
+          <Switch
+            label="Optimize my library"
+            hint="Runs every night at 2:00 and waits while anyone is watching. Jellyfin’s Scheduled Tasks page can change the time."
+            checked={settings.enabled}
+            onChange={(v) => update({ OptimizeEnabled: v })}
+          />
+          <div class="lmna-grid lmna-optimize__choices">
+            <Field label="Format" hint={CODEC_HINTS[settings.codec]}>
+              <Dropdown
+                label="Format"
+                hideLabel
+                value={settings.codec}
+                options={CODEC_OPTIONS}
+                onChange={(v) => update({ OptimizeCodec: v })}
+              />
+            </Field>
+            <Field label="Encoding method" hint={ENCODER_HINTS[settings.encoder]}>
+              <Dropdown
+                label="Encoding method"
+                hideLabel
+                value={settings.encoder}
+                options={ENCODER_OPTIONS}
+                onChange={(v) => update({ OptimizeEncoder: v })}
+              />
+            </Field>
+            <Field
+              label="Originals"
+              hint={
+                settings.location === 'folder'
+                  ? 'In another folder the originals stay in your library, so there’s nothing to delete.'
+                  : 'The original is what Undo puts back. Space is only freed once it’s deleted.'
+              }
+            >
+              <Dropdown
+                label="Originals"
+                hideLabel
+                value={String(settings.days)}
+                options={keepOptions}
+                disabled={settings.location === 'folder'}
+                onChange={(v) => update({ OptimizeOriginalsDays: Number.parseInt(v, 10) || 0 })}
+              />
+            </Field>
+            <Field
+              label="Optimized files go"
+              hint={
+                settings.location === 'folder'
+                  ? 'Your library isn’t touched. Nothing is saved until you switch to the new files yourself.'
+                  : 'Each original moves to a hidden .lumen folder in the same library folder.'
+              }
+            >
+              <Dropdown
+                label="Optimized files go"
+                hideLabel
+                value={settings.location}
+                options={LOCATION_OPTIONS}
+                onChange={(v) => update({ OptimizeLocation: v })}
+              />
+            </Field>
+            {settings.location === 'folder' && (
+              <Field label="Folder" hint="A full path on the server, as Jellyfin sees it.">
+                <input
+                  type="text"
+                  value={settings.folder}
+                  placeholder="/media/optimized"
+                  autocomplete="off"
+                  spellcheck={false}
+                  onInput={(e) => update({ OptimizeFolder: inputValue(e) })}
+                />
+              </Field>
+            )}
+          </div>
+        </section>
+
+        <section class="lmna-storage__section" aria-label="Optimizer activity">
+          <h2>Activity</h2>
+          {activity.failed && !status && (
+            <p role="alert" class="lmn-admin__updates-error">
+              Couldn’t load the optimizer’s status. Reload the page to try again.
+            </p>
+          )}
+          {status && (
+            <>
+              <div aria-live="polite">
+                {running ? (
+                  <Running status={status} />
+                ) : (
+                  status.Message && <p class="lmna-optimize__message">{status.Message}</p>
+                )}
+                {notice && <p class="lmna-optimize__message">{notice}</p>}
+                {activity.failed && (
+                  <p class="lmna-optimize__message">
+                    Couldn’t refresh the optimizer’s status, so this may be out of date.
+                    {running ? ' Trying again…' : ' Reload the page to try again.'}
+                  </p>
+                )}
+              </div>
+              {problems.length > 0 && (
+                <div role="alert" class="lmn-admin__updates-error">
+                  {problems.map((p) => (
+                    <p key={p}>{p}</p>
+                  ))}
+                </div>
+              )}
+              <div class="lmna-row lmna-optimize__actions">
+                {running ? (
+                  <button
+                    type="button"
+                    class="lmna-btn"
+                    disabled={acting}
+                    onClick={() => void act(api.stopOptimize)}
+                  >
+                    Stop
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    class="lmna-btn"
+                    disabled={acting || busy || !!cannotStart}
+                    onClick={() => void act(api.startOptimize, true)}
+                  >
+                    Start now
+                  </button>
+                )}
+                {!running && cannotStart && <span class="lmna-optimize__why">{cannotStart}</span>}
+              </div>
+
+              {status.Totals.Files > 0 && (
+                <p class="lmna-optimize__totals">
+                  <strong>{formatBytes(status.Totals.Saved)}</strong>{' '}
+                  <span class="lmna-storage__files">
+                    saved by optimizing {formatFiles(status.Totals.Files)}
+                    {status.Totals.OriginalsKept > 0
+                      ? `, once the ${formatNumber(status.Totals.OriginalsKept)} kept ${status.Totals.OriginalsKept === 1 ? 'original is' : 'originals are'} deleted (${formatBytes(status.Totals.OriginalsSize)})`
+                      : ''}
+                  </span>
+                </p>
+              )}
+              {status.Totals.Copies > 0 && (
+                <p class="lmna-optimize__totals">
+                  <strong>{formatFiles(status.Totals.Copies)}</strong>{' '}
+                  <span class="lmna-storage__files">
+                    copied to the other folder, optimized ({formatBytes(status.Totals.CopiesSize)}). Nothing
+                    is saved until you switch to them and remove the files in your library.
+                  </span>
+                </p>
+              )}
+              {status.Totals.OriginalsKept > 0 && (
+                <div class="lmna-row">
+                  <button
+                    type="button"
+                    class="lmna-btn"
+                    disabled={acting || running}
+                    onClick={() => void deleteOriginals()}
+                  >
+                    Delete kept originals…
+                  </button>
+                </div>
+              )}
+
+              {status.Recent.length > 0 && (
+                <ol class="lmna-top lmna-optimize__results" aria-label="Latest results">
+                  {status.Recent.map((r) => (
+                    <li key={r.Id} class="lmna-top__item">
+                      <a class="lmna-top__title" href={detailsHash(r.ItemId)}>
+                        {r.Name}
+                      </a>
+                      <span class="lmna-top__size">
+                        {r.State === 'Done'
+                          ? `${formatBytes(r.SourceSize)} → ${formatBytes(r.OptimizedSize)}`
+                          : formatBytes(r.SourceSize)}
+                      </span>
+                      <span class="lmna-top__meta">
+                        {[
+                          resultLabel(r),
+                          r.State === 'Done' && !r.OriginalKept && !r.CanUndo ? 'original deleted' : null,
+                          r.Retry && r.State !== 'Failed' ? 'will be tried again' : null,
+                          r.Reason,
+                          formatDateTime(new Date(r.At)),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                        {r.CanUndo && (
+                          <button
+                            type="button"
+                            class="lmna-btn lmna-optimize__undo"
+                            disabled={acting || running}
+                            aria-label={`Undo ${r.Name}`}
+                            onClick={() => undo(r)}
+                          >
+                            Undo
+                          </button>
+                        )}
+                        {r.CanRetry && (
+                          <button
+                            type="button"
+                            class="lmna-btn lmna-optimize__undo"
+                            disabled={acting || running}
+                            aria-label={`Try ${r.Name} again`}
+                            onClick={() => void act(() => api.retryOptimize(r.Id))}
+                          >
+                            Try again
+                          </button>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {!showAll && (hiddenUndo || hiddenRetry) && (
+                <div class="lmna-row">
+                  <button type="button" class="lmna-btn" onClick={() => setShowAll(true)}>
+                    {hiddenRetry
+                      ? 'Show older results that can be undone or tried again'
+                      : `Show all ${formatNumber(status.Totals.Undoable)} that can be undone`}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+    </Card>
+  );
+}
+
+function Running({ status }: { status: OptimizeStatus }) {
+  const percent = Math.round(status.Percent ?? 0);
+  const of =
+    status.Total > 0
+      ? ` · file ${formatNumber(Math.min(status.Done + 1, status.Total))} of ${formatNumber(status.Total)}`
+      : '';
+  return (
+    <>
+      <p class="lmna-storage__note">
+        <span class="lmn-admin__spinner" aria-hidden="true" />
+        {status.Paused
+          ? `Waiting for playback to end${of}`
+          : status.Current
+            ? `Optimizing ${status.Current}${of}`
+            : 'Getting ready…'}
+      </p>
+      {status.Current && !status.Paused && (
+        <div
+          class="lmna-optimize__bar"
+          role="progressbar"
+          aria-label={`Optimizing ${status.Current}`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+        >
+          <span style={{ width: `${percent}%` }} />
+        </div>
+      )}
+    </>
+  );
+}
+
+function Preview({
+  status,
+  failed,
+  codec,
+}: {
+  status: OptimizePreviewStatus | null;
+  failed: boolean;
+  codec: Codec;
+}) {
+  const preview = status?.Preview ?? null;
+  // Shown for the codec picked now: the last answer may still be for the other one.
+  const current = preview && preview.Codec === codec ? preview : null;
+  const computing = !failed && (!status || status.State === 'Computing' || (!!preview && !current));
+  return (
+    <section
+      class="lmna-storage__section"
+      aria-label="What you’d save"
+      aria-busy={computing ? 'true' : undefined}
+    >
+      <h2>What you’d save</h2>
+      <div aria-live="polite">
+        {computing && (
+          <p class="lmna-storage__note">
+            <span class="lmn-admin__spinner" aria-hidden="true" />
+            {current ? 'Updating… these numbers are from the last scan.' : 'Working it out…'}
+          </p>
+        )}
+      </div>
+      {failed && (
+        <p role="alert" class="lmn-admin__updates-error">
+          Couldn’t work out the savings. Reload the page to try again.
+        </p>
+      )}
+      {status?.State === 'Failed' && !failed && (
+        <p role="alert" class="lmn-admin__updates-error">
+          {status.Error ?? 'Couldn’t read the libraries.'}
+        </p>
+      )}
+      {current && <PreviewNumbers preview={current} />}
+    </section>
+  );
+}
+
+function PreviewNumbers({ preview }: { preview: OptimizePreview }) {
+  const { Candidates: all } = preview;
+  const saving = (size: number, estimated: number): number => Math.max(0, size - estimated);
+  if (all.Files === 0) {
+    return (
+      <>
+        <p class="lmna-empty">Nothing to optimize: every video is already small for what it is.</p>
+        <Skipped preview={preview} />
+      </>
+    );
+  }
+  return (
+    <>
+      <p class="lmna-storage__total">
+        <strong>About {formatBytes(saving(all.Size, all.EstimatedSize))}</strong>{' '}
+        <span class="lmna-storage__files">
+          from {formatFiles(all.Files)}: {formatBytes(all.Size)} now, about {formatBytes(all.EstimatedSize)}{' '}
+          optimized
+        </span>
+      </p>
+      <p class="lmna-storage__when">
+        An estimate from Jellyfin’s library; no file is read or changed to make it. The real saving is
+        measured file by file, and a file that doesn’t come out smaller is left exactly as it is.
+      </p>
+
+      {preview.Libraries.length > 1 && (
+        <ul class="lmna-optimize__list" aria-label="Savings by library">
+          {preview.Libraries.map((l) => (
+            <li key={l.Id}>
+              <span>{l.Name}</span>
+              <span>
+                about {formatBytes(saving(l.Candidates.Size, l.Candidates.EstimatedSize))} ·{' '}
+                {formatFiles(l.Candidates.Files)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {preview.Biggest.length > 0 && (
+        <details class="lmna-optimize__more">
+          {/* .focusable: a TV’s D-pad only stops at controls and what jellyfin-web is told is focusable. */}
+          <summary class="focusable">The biggest savings</summary>
+          <ol class="lmna-top">
+            {preview.Biggest.map((c) => (
+              <li key={`${c.Id}-${c.Size}`} class="lmna-top__item">
+                <a class="lmna-top__title" href={detailsHash(c.Id)}>
+                  {c.Name}
+                </a>
+                <span class="lmna-top__size">
+                  {formatBytes(c.Size)} → about {formatBytes(c.EstimatedSize)}
+                </span>
+                <span class="lmna-top__meta">
+                  {[
+                    fileCodecLabel(c.Codec, c.CodecName),
+                    resolutionLabel(c.Resolution),
+                    c.Bitrate ? formatBitrate(c.Bitrate) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
+      <Skipped preview={preview} />
+    </>
+  );
+}
+
+function Skipped({ preview }: { preview: OptimizePreview }) {
+  const files = preview.Skipped.reduce((n, s) => n + s.Files, 0);
+  if (files === 0) return null;
+  return (
+    <details class="lmna-optimize__more">
+      <summary class="focusable">{formatFiles(files)} left as they are</summary>
+      <ul class="lmna-optimize__list">
+        {preview.Skipped.map((s) => (
+          <li key={s.Reason}>
+            <span>{skipLabel(s.Reason, preview.Codec)}</span>
+            <span>
+              {formatFiles(s.Files)}
+              {s.Size > 0 ? ` · ${formatBytes(s.Size)}` : ''}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}

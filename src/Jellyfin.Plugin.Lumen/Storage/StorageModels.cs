@@ -88,3 +88,41 @@ public sealed record StorageMovieDto(
 /// <param name="Codecs">Its codecs by size, largest first; only those it has. Keyed like
 /// <see cref="StorageBreakdownDto.Codecs"/>, except that an Other codec is keyed by its ffprobe name (<c>vp9</c>).</param>
 public sealed record StorageSeriesDto(Guid Id, string Name, int Episodes, long Size, int Files, IReadOnlyList<StorageBucketDto> Codecs);
+
+/// <summary>What a scan found: the report, and each counted file's facts for the optimizer's preview.</summary>
+/// <param name="Report">Where the space goes.</param>
+/// <param name="Files">Every video file the report counts, once each.</param>
+public sealed record StorageScan(StorageReportDto Report, IReadOnlyList<StorageFile> Files);
+
+/// <summary>One video file as Jellyfin's database describes it. Never sent to a client: it carries the file's path.</summary>
+/// <param name="ItemId">The movie, episode or video it belongs to (its details page).</param>
+/// <param name="Name">The title, as a list shows it: "Heat (1995)", "The Wire S01E02".</param>
+/// <param name="Path">Where it is on disk; null for a .strm or other remote file.</param>
+/// <param name="LibraryIds">The libraries its folder is in.</param>
+/// <param name="Size">Bytes; null when Jellyfin has no size for it.</param>
+/// <param name="Container">The container as Jellyfin names it (<c>mkv</c>, <c>mov,mp4,m4a,3gp,3g2,mj2</c>).</param>
+/// <param name="VideoCodec">The video codec as ffprobe names it (<c>h264</c>); null without video stream info.</param>
+/// <param name="Width">The video's width in pixels, or 0.</param>
+/// <param name="Height">The video's height in pixels, or 0.</param>
+/// <param name="BitDepth">Bits per colour sample (8, 10); null when not probed.</param>
+/// <param name="Interlaced">Whether the video is interlaced.</param>
+/// <param name="Hdr">HDR10, HDR10+, Dolby Vision, HLG or HDR; null for SDR.</param>
+/// <param name="Bitrate">The whole file's bits per second.</param>
+/// <param name="AudioBitrate">Its audio tracks' bits per second together, over those that report one.</param>
+/// <param name="Seconds">How long it runs.</param>
+public sealed record StorageFile(
+    Guid ItemId,
+    string Name,
+    string? Path,
+    IReadOnlyList<Guid> LibraryIds,
+    long? Size,
+    string? Container,
+    string? VideoCodec,
+    int Width,
+    int Height,
+    int? BitDepth,
+    bool Interlaced,
+    string? Hdr,
+    long? Bitrate,
+    long? AudioBitrate,
+    double? Seconds);

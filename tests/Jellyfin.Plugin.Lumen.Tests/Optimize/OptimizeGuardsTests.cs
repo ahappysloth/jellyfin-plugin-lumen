@@ -1,0 +1,805 @@
+using Jellyfin.Plugin.Lumen.Api;
+using Jellyfin.Plugin.Lumen.Configuration;
+using Jellyfin.Plugin.Lumen.Optimize;
+using Jellyfin.Plugin.Lumen.Storage;
+using MediaBrowser.Model.Tasks;
+using Microsoft.AspNetCore.Mvc;
+using NSubstitute;
+using Xunit;
+
+namespace Jellyfin.Plugin.Lumen.Tests.Optimize;
+
+/// <summary>
+/// The guards around a run: what stops a file before it's encoded, what stops a new file being used, and what an admin
+/// can still do when a run was interrupted, the optimizer is turned off, or two requests arrive at once. FFmpeg is
+/// faked and the files are made up; each test ends by looking at where the original's bytes are.
+/// </summary>
+public sealed class OptimizeGuardsTests : IDisposable
+{
+    private static readonly MediaFacts Source = new(7200, "h264", 1920, 1080, 8, ["eac3"], 1, false);
+    private static readonly MediaFacts Good = Source with { VideoCodec = "hevc", Marked = true };
+
+    private readonly OptimizeHarness _h = new();
+    private readonly Progress _progress = new();
+
+    private static EncoderChoice Card { get; } = new(new OptimizeEncoder("hevc_nvenc"), new OptimizeEncoder("libx265"), null);
+
+    public void Dispose()
+    {
+        OptimizeFiles.MoveForTests.Value = null;
+        _h.Dispose();
+    }
+
+    // The picture must run as long as it did.
+    [Theory]
+    [InlineData(7200.0, 7200.0, true)]
+    [InlineData(7200.0, 7150.0, true)]
+    [InlineData(7200.0, 3600.0, false)]
+    [InlineData(7200.0, 7300.0, true)]
+    [InlineData(null, 7100.0, true)]
+    [InlineData(null, 6900.0, false)]
+    public void VideoThatStopsEarly_FailsEvenWhenTheFileRunsItsFullTime(double? was, double now, bool passes)
+    {
+        // Copied audio keeps the whole file's running time up, so that check alone passes here.
+        var checks = OptimizeVerifier.Check(Source with { VideoSeconds = was }, Good with { VideoSeconds = now }, "hevc", 0);
+
+        Assert.True(checks.Single(c => c.Name == "Duration").Passed);
+        Assert.Equal(passes, checks.Single(c => c.Name == "Video length").Passed);
+    }
+
+    [Theory]
+    [InlineData(172800L, true)]
+    [InlineData(172700L, true)]
+    [InlineData(170000L, false)]
+    [InlineData(null, true)]
+    public void MissingFrames_Fail(long? decoded, bool passes)
+    {
+        var checks = OptimizeVerifier.Check(Source with { VideoFrames = 172800 }, Good, "hevc", 0, decoded);
+
+        Assert.Equal(passes, checks.Single(c => c.Name == "Video length").Passed);
+    }
+
+    [Fact]
+    public async Task ANewFileWhoseVideoStopsEarly_IsDiscarded()
+    {
+        var film = _h.Film();
+        _h.Tools.OutputJson = WithVideo(FakeTools.Json("hevc", marked: true), "\"duration\":\"60.0\"");
+
+        var outcome = await Run(film);
+
+        Assert.Equal(OptimizeState.Failed, outcome.Record!.State);
+        Assert.Contains("video runs", outcome.Record.Reason, StringComparison.Ordinal);
+        AssertOriginalInPlace(film);
+    }
+
+    [Theory]
+    [InlineData(2880, OptimizeState.Done)]
+    [InlineData(2000, OptimizeState.Failed)]
+    public async Task ANewFileIsUsedOnlyWithAllTheOriginalsFrames(int decoded, OptimizeState expected)
+    {
+        var film = _h.Film();
+        _h.Tools.SourceJson = WithVideo(FakeTools.Json("h264"), "\"nb_frames\":\"2880\"");
+        _h.Tools.DecodeFrames = decoded;
+
+        var outcome = await Run(film);
+
+        Assert.Equal(expected, outcome.Record!.State);
+        Assert.Equal(expected == OptimizeState.Done ? (byte)'N' : (byte)'O', TempLibrary.First(film.Path!));
+    }
+
+    // What the encode itself can say.
+    [Fact]
+    public async Task WhenTheGraphicsCardsResultFailsItsChecks_TheProcessorIsTried()
+    {
+        var film = _h.Film();
+        _h.Tools.DuringEncode = () => _h.Tools.OutputJson = FakeTools.Json("hevc", seconds: _h.Tools.Encodes[^1] == "hevc_nvenc" ? 60 : 120, marked: true);
+
+        var outcome = await Run(film, choice: Card);
+
+        Assert.Equal((OptimizeState.Done, "libx265"), (outcome.Record!.State, outcome.Record.Encoder));
+        Assert.Equal(["hevc_nvenc", "libx265"], _h.Tools.Encodes);
+        Assert.Equal((byte)'N', TempLibrary.First(film.Path!));
+    }
+
+    [Fact]
+    public async Task WhenBothEncodersResultsFailTheirChecks_TheOriginalStays()
+    {
+        var film = _h.Film();
+        _h.Tools.OutputJson = FakeTools.Json("hevc", seconds: 60, marked: true);
+
+        var outcome = await Run(film, choice: Card);
+
+        Assert.Equal((OptimizeState.Failed, false), (outcome.Record!.State, outcome.Record.Retry));
+        Assert.Equal(2, _h.Tools.Encodes.Count);
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
+    public async Task AnOriginalWithVideoThatCannotBeRead_IsLeftAlone_AndNoOtherEncoderIsTried()
+    {
+        var film = _h.Film();
+        _h.Tools.EncodeExit = OptimizeCommand.DamagedSourceExit;
+
+        var outcome = await Run(film, choice: Card);
+
+        // The new file looks whole and is smaller: only FFmpeg's exit says frames are missing from it.
+        Assert.Equal(OptimizeState.Failed, outcome.Record!.State);
+        Assert.Contains("can't be read", outcome.Record.Reason, StringComparison.Ordinal);
+        Assert.Equal(["hevc_nvenc"], _h.Tools.Encodes);
+        Assert.Contains("-max_error_rate", _h.Tools.Calls.Single(c => c.Contains("-c:v:0")));
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
+    public async Task WhenFfprobeDoesNotStart_TheFileIsTriedAgainAnotherNight()
+    {
+        var film = _h.Film();
+        _h.Tools.ProbeNeverStarts = true;
+
+        var outcome = await Run(film);
+
+        Assert.Equal((OptimizeState.Failed, true), (outcome.Record!.State, outcome.Record.Retry));
+        Assert.Equal(OptimizeSkip.None, _h.Journal.History("hevc")(film));
+        Assert.Empty(_h.Tools.Encodes);
+    }
+
+    // What's found before hours are spent encoding.
+    [Fact]
+    public async Task PictureSubtitlesAnMp4CannotKeep_StopTheFileBeforeItIsEncoded()
+    {
+        var film = _h.Film(extension: ".mp4");
+        _h.Tools.SourceJson = FakeTools.Json("h264", subtitle: "hdmv_pgs_subtitle");
+
+        var outcome = await Run(film);
+
+        Assert.Equal(OptimizeState.Failed, outcome.Record!.State);
+        Assert.Contains("hdmv_pgs_subtitle", outcome.Record.Reason, StringComparison.Ordinal);
+        Assert.Empty(_h.Tools.Encodes);
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
+    public async Task TextSubtitlesInAnMp4_AreConvertedToItsOwnKind()
+    {
+        var film = _h.Film(extension: ".mp4");
+
+        var outcome = await Run(film);
+
+        Assert.Equal(OptimizeState.Done, outcome.Record!.State);
+        Assert.Contains("mov_text", _h.Tools.Calls.Single(c => c.Contains("-c:v:0")));
+    }
+
+    [Fact]
+    public async Task AnEarlierOriginalStillKept_IsFoundBeforeTheEncode()
+    {
+        var film = _h.Film();
+        var earlier = _h.Library.Plan(film.Path!, null).Original!;
+        TempLibrary.Write(earlier, 5000, (byte)'E');
+
+        var outcome = await Run(film);
+
+        Assert.Null(outcome.Record);
+        Assert.Contains(earlier, outcome.PassedOver, StringComparison.Ordinal);
+        Assert.Empty(_h.Tools.Encodes);
+        Assert.Empty(_h.Journal.Saves);
+        Assert.Equal((byte)'E', TempLibrary.First(earlier));
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+    }
+
+    [Fact]
+    public async Task AFileAlreadyWhereTheCopyWouldGo_IsFoundBeforeTheEncode()
+    {
+        var film = _h.Film();
+        var there = _h.Library.Plan(film.Path!, null, _h.Library.InFolder).Final;
+        TempLibrary.Write(there, 77, (byte)'X');
+
+        var outcome = await Run(film, _h.Library.InFolder);
+
+        Assert.Null(outcome.Record);
+        Assert.Contains("already a file", outcome.PassedOver, StringComparison.Ordinal);
+        Assert.Empty(_h.Tools.Encodes);
+        Assert.Equal((byte)'X', TempLibrary.First(there));
+    }
+
+    [Fact]
+    public async Task AStopThatComesAfterTheChecks_StillComesBeforeAnyFileMoves()
+    {
+        var film = _h.Film();
+        using var cancel = new CancellationTokenSource();
+        _h.Tools.DuringDecode = cancel.Cancel;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(film, token: cancel.Token));
+
+        var note = Assert.Single(_h.Journal.Saves);
+        Assert.Equal((OptimizeState.Failed, true), (note.State, note.Retry));
+        AssertOriginalInPlace(film);
+    }
+
+    // Interrupted swaps.
+    [Fact]
+    public async Task AnInterruptedSwap_IsPutRight_AndTheFileOptimizedInTheSameRun()
+    {
+        var film = _h.Film();
+        Interrupt(film);
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        var records = _h.Journal.All();
+        Assert.Equal([OptimizeState.Failed, OptimizeState.Done], records.Select(r => r.State));
+        Assert.Equal((byte)'N', TempLibrary.First(film.Path!));
+        Assert.Equal((byte)'O', TempLibrary.First(records[1].Original!));
+        Assert.Equal(1000, new FileInfo(records[1].Original!).Length);
+    }
+
+    [Fact]
+    public async Task TurnedOff_ARunStillPutsRightAnInterruptedSwap_AndOptimizesNothing()
+    {
+        var film = _h.Film();
+        Interrupt(film);
+        _h.Config = new PluginConfiguration();
+        var tasks = Substitute.For<ITaskManager>();
+
+        // Shown on the page, and Start is allowed for just this.
+        var before = _h.Service.Status();
+        Assert.Equal(1, before.Totals.Interrupted);
+        Assert.Contains("interrupted", before.Message, StringComparison.Ordinal);
+        Assert.Equal("Swapping", Assert.Single(before.Recent).State);
+        Assert.NotNull(Controller(tasks).Start().Value);
+        tasks.Received(1).QueueIfNotRunning<OptimizeTask>();
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Empty(_h.Tools.Calls);
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.Equal(1000, new FileInfo(film.Path!).Length);
+        Assert.Equal(OptimizeState.Failed, _h.Journal.All().Single().State);
+        Assert.Equal(0, _h.Service.Status().Totals.Interrupted);
+        Assert.IsType<BadRequestObjectResult>(Controller(tasks).Start().Result);
+    }
+
+    [Fact]
+    public async Task ASwapThatCannotBePutRightYet_StaysOpen_AndDoesNotHoldUpTheOtherFiles()
+    {
+        // Its drive is offline: neither the library's file nor the original aside can be seen.
+        var away = _h.Library.Film(1000, "Ronin (1998)");
+        var plan = _h.Library.Plan(away, 400, id: "open");
+        File.Delete(away);
+        _h.Journal.Save(OptimizeFilesTests.Record(plan, OptimizeState.Swapping) with { Id = "open" });
+        var film = _h.Film();
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'N', TempLibrary.First(film.Path!));
+        var open = _h.Journal.Find("open")!;
+        Assert.Equal(OptimizeState.Swapping, open.State);
+        Assert.NotNull(open.Reason);
+
+        // Its work file is what recovery would use: the clear-out of leftovers leaves it.
+        Assert.True(File.Exists(plan.Work));
+        Assert.Equal(1, _h.Service.Status().Totals.Interrupted);
+    }
+
+    // Turned off.
+    [Fact]
+    public async Task TurnedOffMidEncode_TheFileInHandIsLeftAsItIs_AndTheRunEnds()
+    {
+        var first = _h.Film("Heat (1995)", 2000);
+        var second = _h.Film("Ronin (1998)");
+        _h.Tools.DuringEncode = () => _h.Config = new PluginConfiguration();
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Single(_h.Tools.Encodes);
+        AssertOriginalInPlace(first, 2000);
+        Assert.Equal((byte)'O', TempLibrary.First(second.Path!));
+        Assert.Contains("turned off", _h.Service.Status().Message, StringComparison.Ordinal);
+
+        // The encode was ended there and then: the new file was never checked, let alone finished.
+        Assert.DoesNotContain(_h.Tools.Calls, call => call.Contains("-max_interleave_delta"));
+
+        // On record as cut short, so it's taken up again once the optimizer is back on.
+        var noted = _h.Journal.All().Single();
+        Assert.Equal((OptimizeState.Failed, true), (noted.State, noted.Retry));
+        Assert.Contains("turned off", noted.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TurnedOffWhileTheGraphicsCardsEncodeFails_TheProcessorIsNotStarted()
+    {
+        var film = _h.Film();
+        var on = true;
+        _h.Tools.EncoderWorks = encoder =>
+        {
+            on = false;
+            return encoder != "hevc_nvenc";
+        };
+
+        var outcome = await _h.Runner.RunAsync(film, TempLibrary.InLibrary, Card, _ => { }, () => on, CancellationToken.None);
+
+        Assert.Equal(["hevc_nvenc"], _h.Tools.Encodes);
+        Assert.Null(outcome.Record);
+        Assert.Contains("turned off", outcome.PassedOver, StringComparison.Ordinal);
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
+    public async Task TurnedOffWhileTheNewFileIsChecked_NothingIsSwapped()
+    {
+        var film = _h.Film();
+        var on = true;
+        _h.Tools.DuringDecode = () => on = false;
+
+        var outcome = await _h.Runner.RunAsync(film, TempLibrary.InLibrary, OptimizeHarness.Software, _ => { }, () => on, CancellationToken.None);
+
+        Assert.Null(outcome.Record);
+        AssertOriginalInPlace(film);
+        var noted = _h.Journal.All().Single();
+        Assert.Equal((OptimizeState.Failed, true), (noted.State, noted.Retry));
+    }
+
+    [Fact]
+    public async Task AFileLeftWhenTheOptimizerWasTurnedOff_IsOptimizedOnceItIsBackOn()
+    {
+        var film = _h.Film();
+        _h.Tools.DuringEncode = () => _h.Config = new PluginConfiguration();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        _h.Tools.DuringEncode = null;
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'N', TempLibrary.First(film.Path!));
+        Assert.Equal(OptimizeState.Done, _h.Journal.All()[^1].State);
+    }
+
+    // Checks that couldn't be run.
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
+    public async Task ACheckThatCouldNotBeRun_IsTriedAgainAnotherNight_WhereOneThatFailedIsNot(bool probeNeverStarts, bool decodeStalls, bool again)
+    {
+        var film = _h.Film();
+        _h.Tools.OutputProbeNeverStarts = probeNeverStarts;
+        _h.Tools.DecodeStalls = decodeStalls;
+        _h.Tools.DecodeErrors = again ? 0 : 3;
+
+        var outcome = await Run(film);
+
+        Assert.Equal((OptimizeState.Failed, again), (outcome.Record!.State, outcome.Record.Retry));
+        AssertOriginalInPlace(film);
+    }
+
+    // Links.
+    [Fact]
+    public async Task ALumenFolderThatIsALinkToAnotherFolder_IsNeverWorkedIn()
+    {
+        var film = _h.Film();
+        var elsewhere = Path.Combine(_h.Library.Base, "elsewhere");
+        var theirs = Path.Combine(elsewhere, "work", "theirs.mkv");
+        TempLibrary.Write(theirs, 50);
+        Directory.CreateSymbolicLink(Path.Combine(_h.Library.Root, ".lumen"), elsewhere);
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Empty(_h.Tools.Encodes);
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.True(File.Exists(theirs));
+        Assert.Equal(["theirs.mkv"], Directory.EnumerateFiles(elsewhere, "*", SearchOption.AllDirectories).Select(Path.GetFileName));
+        Assert.Empty(_h.Journal.All());
+    }
+
+    // A swap whose moves failed.
+    [Fact]
+    public async Task ASwapWhoseMovesFailedPartWay_EndsTheRun_AndIsPutRightAtTheNext()
+    {
+        var first = _h.Film("Heat (1995)", 2000);
+        var second = _h.Film("Ronin (1998)");
+        var moves = 0;
+        OptimizeFiles.MoveForTests.Value = (from, to) =>
+        {
+            // The original moves aside; then the share drops.
+            if (++moves > 1)
+            {
+                throw new IOException("The network path was not found.");
+            }
+
+            File.Move(from, to);
+        };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        OptimizeFiles.MoveForTests.Value = null;
+
+        // Nothing else is touched once a move has failed like that.
+        Assert.Single(_h.Tools.Encodes);
+        Assert.Equal((byte)'O', TempLibrary.First(second.Path!));
+        Assert.False(File.Exists(first.Path));
+        var open = _h.Journal.All().Single();
+        Assert.Equal(OptimizeState.Swapping, open.State);
+        Assert.Equal((byte)'O', TempLibrary.First(open.Original!));
+        Assert.Equal(1, _h.Service.Status().Totals.Interrupted);
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        // The original went back, and both films were then optimized in the ordinary way.
+        Assert.Equal(0, _h.Service.Status().Totals.Interrupted);
+        Assert.Equal((byte)'N', TempLibrary.First(first.Path!));
+        Assert.Equal((byte)'N', TempLibrary.First(second.Path!));
+        Assert.Equal(2000, new FileInfo(_h.Journal.All().Last(r => r.Source == first.Path).Original!).Length);
+    }
+
+    [Fact]
+    public async Task TurnedOff_UndoAndDeletingOriginalsStillWork()
+    {
+        var heat = _h.Film("Heat (1995)");
+        _h.Film("Ronin (1998)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var records = _h.Journal.All();
+        _h.Config = new PluginConfiguration();
+
+        var (_, problem) = _h.Service.Undo(records.Single(r => r.Source == heat.Path).Id);
+        var deleted = _h.Service.DeleteOriginals(null, _h.Service.Status().Totals.OriginalsSet)!;
+
+        Assert.Null(problem);
+        Assert.Equal((byte)'O', TempLibrary.First(heat.Path!));
+        Assert.Equal(1, deleted.Deleted);
+    }
+
+    // Two requests at once.
+    [Fact]
+    public async Task ManyUndosAtOnce_PutTheOriginalBackOnce_AndLoseNothing()
+    {
+        var film = _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var id = _h.Journal.All().Single().Id;
+        using var go = new ManualResetEventSlim();
+        var undos = Enumerable.Range(0, 8)
+            .Select(_ => Task.Run(() =>
+            {
+                go.Wait();
+                return _h.Service.Undo(id);
+            }))
+            .ToList();
+
+        go.Set();
+        var all = await Task.WhenAll(undos);
+
+        Assert.Single(all, r => r.Problem is null);
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.Equal(1000, new FileInfo(film.Path!).Length);
+        Assert.Equal(OptimizeState.Undone, _h.Journal.All().Single().State);
+        Assert.DoesNotContain(Directory.EnumerateFiles(Path.Combine(_h.Library.Root, ".lumen"), "*", SearchOption.AllDirectories), f => !f.EndsWith(".ignore", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DeletingEveryOriginal_IsRefused_WhenTheyAreNoLongerTheOnesTheAdminAgreedTo()
+    {
+        var heat = _h.Film("Heat (1995)");
+        _h.Film("Ronin (1998)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var shown = _h.Service.Status().Totals;
+        var controller = Controller(Substitute.For<ITaskManager>());
+
+        // Since the page loaded, one original was put back and a run kept another: as many as before, but not the same.
+        Assert.Null(_h.Service.Undo(_h.Journal.All().Single(r => r.Source == heat.Path).Id).Problem);
+        _h.Film("Thief (1981)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var now = _h.Service.Status().Totals;
+        var originals = _h.Journal.All().Where(r => r.OriginalKept).Select(r => r.Original!).ToList();
+        Assert.Equal((2, 2), (shown.OriginalsKept, now.OriginalsKept));
+        Assert.NotEqual(shown.OriginalsSet, now.OriginalsSet);
+
+        Assert.Null(_h.Service.DeleteOriginals(null, shown.OriginalsSet));
+        Assert.IsType<ConflictObjectResult>(controller.DeleteOriginals(null, shown.OriginalsSet).Result);
+        Assert.IsType<BadRequestObjectResult>(controller.DeleteOriginals(null, null).Result);
+        Assert.All(originals, o => Assert.True(File.Exists(o)));
+
+        var deleted = controller.DeleteOriginals(null, now.OriginalsSet).Value!;
+
+        Assert.Equal(2, deleted.Deleted);
+        Assert.All(originals, o => Assert.False(File.Exists(o)));
+    }
+
+    // What the page can reach.
+    [Fact]
+    public void OldResultsThatCanStillBeUndoneOrTriedAgain_AreCounted_AndListedOnAsking()
+    {
+        _h.Journal.Save(Result("old", OptimizeState.Done, TestData.Now.AddDays(-40)));
+        _h.Journal.Save(Result("bigger", OptimizeState.NoSaving, TestData.Now.AddDays(-39)));
+
+        // Nothing more can be done with these: their originals are deleted.
+        _h.Journal.SaveAll(Enumerable.Range(0, OptimizeService.RecentCount + 1).Select(i => Result("n" + i, OptimizeState.Done, TestData.Now.AddMinutes(-i)) with { OriginalDeletedAt = TestData.Now }).ToList());
+
+        var latest = _h.Service.Status();
+        var all = Controller(Substitute.For<ITaskManager>()).Status(true).Value!;
+
+        Assert.Equal(OptimizeService.RecentCount, latest.Recent.Count);
+        Assert.DoesNotContain(latest.Recent, r => r.Id is "old" or "bigger");
+        Assert.Equal((1, 1), (latest.Totals.Undoable, latest.Totals.Retryable));
+        Assert.Equal(OptimizeService.RecentCount + 2, all.Recent.Count);
+        Assert.True(all.Recent.Single(r => r.Id == "old").CanUndo);
+        Assert.True(all.Recent.Single(r => r.Id == "bigger").CanRetry);
+    }
+
+    [Fact]
+    public void TryAgain_IsOnlyForAFilesNewestResult()
+    {
+        // The same file, tried twice: only what the last try came to can be asked for again.
+        var earlier = Result("first", OptimizeState.NoSaving, TestData.Now.AddDays(-2));
+        _h.Journal.Save(earlier);
+        _h.Journal.Save(earlier with { Id = "second", State = OptimizeState.Failed, At = TestData.Now.AddDays(-1) });
+
+        var status = _h.Service.Status();
+
+        Assert.False(status.Recent.Single(r => r.Id == "first").CanRetry);
+        Assert.True(status.Recent.Single(r => r.Id == "second").CanRetry);
+
+        // An older result marked to be tried again was: it no longer says the file is waiting.
+        _h.Journal.Save(earlier with { Retry = true });
+        var after = _h.Service.Status().Recent;
+        Assert.False(after.Single(r => r.Id == "first").Retry);
+        _h.Journal.Save(earlier);
+        Assert.Equal(1, status.Totals.Retryable);
+        var (found, problem) = _h.Service.Retry("first");
+        Assert.True(found);
+        Assert.Contains("newer result", problem, StringComparison.Ordinal);
+        Assert.False(_h.Journal.Find("first")!.Retry);
+        Assert.IsType<ConflictObjectResult>(Controller(Substitute.For<ITaskManager>()).Retry("first").Result);
+        Assert.Equal((true, null), _h.Service.Retry("second"));
+    }
+
+    [Fact]
+    public async Task FilesRunsWereCutShortOn_AreTakenUpOldestFirst()
+    {
+        // The more there is to save, the sooner a file is tried; among those a run was cut short on it's the one
+        // left longest, so the biggest can't be the only one a short night ever gets to.
+        var big = _h.Film("Heat (1995)", 3000);
+        var small = _h.Film("Ronin (1998)");
+        foreach (var (film, at) in new[] { (big, TestData.Now.AddHours(-1)), (small, TestData.Now.AddHours(-2)) })
+        {
+            var plan = _h.Library.Plan(film.Path!, null);
+            _h.Journal.Save(OptimizeFilesTests.Record(plan, OptimizeState.Failed, film.Size!.Value) with { Id = film.Name, Retry = true, At = at });
+        }
+
+        var order = new List<string>();
+        _h.Tools.WorkSize = source =>
+        {
+            order.Add(Path.GetFileNameWithoutExtension(source));
+            return 400;
+        };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal(["Ronin (1998)", "Heat (1995)"], order);
+    }
+
+    [Fact]
+    public async Task AnOriginalThatWasOnlyOutOfReach_CanStillBePutBack()
+    {
+        var film = _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        var away = Path.Combine(_h.Library.Base, "offline.mkv");
+        File.Move(record.Original!, away);
+
+        // A run while it's away takes it for deleted.
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.NotNull(_h.Journal.All().Single().OriginalDeletedAt);
+
+        // It comes back, and Undo is asked for before any run has looked again.
+        File.Move(away, record.Original!);
+        var (found, problem) = _h.Service.Undo(record.Id);
+
+        Assert.Equal((true, null), (found, problem));
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.Equal(OptimizeState.Undone, _h.Journal.All().Single().State);
+    }
+
+    [Fact]
+    public async Task WhileLumensFolderIsOutOfReach_NothingIsTakenForDeletedOrUndone()
+    {
+        _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        var hidden = Path.Combine(_h.Library.Root, ".lumen");
+        var away = Path.Combine(_h.Library.Base, "offline");
+        Directory.Move(hidden, away);
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal(record, _h.Journal.Find(record.Id));
+        Directory.Move(away, hidden);
+        Assert.Equal((true, null), _h.Service.Undo(record.Id));
+    }
+
+    [Fact]
+    public async Task TryAgain_PutsAFileBackInLineForTheNextRun()
+    {
+        var film = _h.Film();
+        _h.Tools.WorkSize = _ => 1400;
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var tried = _h.Service.Status().Recent.Single();
+        Assert.Single(_h.Tools.Encodes);
+        Assert.True(tried.CanRetry);
+
+        Assert.Equal((true, null), _h.Service.Retry(tried.Id));
+
+        var marked = _h.Service.Status().Recent.Single();
+        Assert.Equal((true, false), (marked.Retry, marked.CanRetry));
+        _h.Tools.WorkSize = _ => 400;
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.Equal(2, _h.Tools.Encodes.Count);
+        Assert.Equal((byte)'N', TempLibrary.First(film.Path!));
+    }
+
+    [Fact]
+    public async Task TryAgainEndpoint_Is404ForAnUnknownResult_And409ForAFinishedOne()
+    {
+        _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var controller = Controller(Substitute.For<ITaskManager>());
+
+        Assert.IsType<NotFoundResult>(controller.Retry("nope").Result);
+        Assert.IsType<ConflictObjectResult>(controller.Retry(_h.Journal.All().Single().Id).Result);
+        Assert.False(_h.Journal.All().Single().Retry);
+    }
+
+    [Theory]
+    [InlineData(false, "Heat (1995)")]
+    [InlineData(true, "Ronin (1998)")]
+    public async Task AFileARunWasCutShortOn_GoesAfterTheOnesNotYetTried(bool cutShort, string first)
+    {
+        // The most to save, so first in line until a run has been cut short on it.
+        var big = _h.Film("Heat (1995)", 2000);
+        _h.Film("Ronin (1998)");
+        if (cutShort)
+        {
+            var plan = _h.Library.Plan(big.Path!, null, id: "cut");
+            _h.Journal.Save(OptimizeFilesTests.Record(plan, OptimizeState.Failed, 2000, 0) with { Id = "cut", Retry = true });
+        }
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        var order = _h.Tools.Calls.Where(c => c.Contains("-c:v:0")).Select(c => c[c.ToList().IndexOf("-i") + 1]).ToList();
+        Assert.Equal(2, order.Count);
+        Assert.Contains(first, order[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARunStoppedBeforeItStarts_DeletesNoOriginals()
+    {
+        _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var original = _h.Journal.All().Single().Original!;
+        _h.Time.Advance(TimeSpan.FromDays(60));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        using var cancel = new CancellationTokenSource();
+        await cancel.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _h.Service.RunAsync(_progress, cancel.Token));
+
+        Assert.True(File.Exists(original));
+        Assert.True(_h.Journal.All().Single().OriginalKept);
+    }
+
+    [Fact]
+    public async Task CopiesInAnotherFolder_AreNotCountedAsSpaceSaved()
+    {
+        var film = _h.Film();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLocation = OptimizeSettings.InFolder, OptimizeFolder = Path.Combine(_h.Library.Base, "Optimized") };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        // The library's file is still there, so nothing was freed: 400 bytes more are in use.
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.Equal(new OptimizeDoneDto(0, 0, 0, 0, 1, 400, 1, 0), _h.Service.Status().Totals);
+    }
+
+    [Fact]
+    public async Task ARun_ClearsWorkFilesAnInterruptedRunLeft()
+    {
+        _h.Film();
+        var leftover = Path.Combine(_h.Library.Root, ".lumen", "work", "crashed.mkv");
+        TempLibrary.Write(leftover, 900);
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.False(File.Exists(leftover));
+    }
+
+    [Fact]
+    public async Task AnUndoThatCouldNotBeRecorded_IsRecordedAtTheNextRun_AndTheFileIsNotOptimizedAgain()
+    {
+        var film = _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var id = _h.Journal.All().Single().Id;
+        _h.Journal.Fails = record => record.State == OptimizeState.Undone;
+
+        var (_, problem) = _h.Service.Undo(id);
+
+        Assert.Contains("couldn't update its history", problem, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.Equal(OptimizeState.Done, _h.Journal.All().Single().State);
+
+        _h.Journal.Fails = null;
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal(OptimizeState.Undone, _h.Journal.All().Single().State);
+        Assert.Single(_h.Tools.Encodes);
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.Equal(new OptimizeDoneDto(0, 0, 0, 0, 0, 0, 0, 0, Retryable: 1), _h.Service.Status().Totals);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[null]")]
+    [InlineData("[{\"Id\":\"a\",\"Name\":\"Heat (1995)\"}]")]
+    public void AHistoryFileThatIsNotAListOfWholeRecords_IsNeverUsedOrOverwritten(string contents)
+    {
+        var path = Path.Combine(_h.Library.Base, "odd", "optimize.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, contents);
+        var journal = new OptimizeJournal(path, new ListLogger<OptimizeJournal>());
+
+        Assert.False(journal.Usable);
+        Assert.Empty(journal.All());
+        Assert.Throws<IOException>(() => journal.Save(Result("a", OptimizeState.NoSaving, TestData.Now)));
+        Assert.Equal(contents, File.ReadAllText(path));
+    }
+
+    /// <summary>Adds fields to the video stream of a made-up ffprobe answer.</summary>
+    private static string WithVideo(string json, string fields) =>
+        json.Replace("\"pix_fmt\":\"yuv420p\"", "\"pix_fmt\":\"yuv420p\"," + fields, StringComparison.Ordinal);
+
+    private static OptimizeRecord Result(string id, OptimizeState state, DateTimeOffset at) => new(
+        id,
+        Guid.NewGuid(),
+        id,
+        $"/m/{id}.mkv",
+        $"/m/{id}.mkv",
+        $"/m/.lumen/originals/{id}.mkv",
+        $"/m/.lumen/work/{id}.mkv",
+        1000,
+        400,
+        "h264",
+        "hevc",
+        "libx265",
+        state,
+        null,
+        at);
+
+    /// <summary>Leaves a film as a crash between a swap's two moves does: the original aside, the new file still in
+    /// the work folder, and the swap on record as begun.</summary>
+    private void Interrupt(StorageFile film)
+    {
+        var plan = _h.Library.Plan(film.Path!, 400);
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Original!)!);
+        File.Move(film.Path!, plan.Original!);
+        _h.Journal.Save(OptimizeFilesTests.Record(plan, OptimizeState.Swapping));
+    }
+
+    private Task<FileOutcome> Run(StorageFile film, OptimizeSettings? settings = null, EncoderChoice? choice = null, CancellationToken token = default) =>
+        _h.Runner.RunAsync(film, settings ?? TempLibrary.InLibrary, choice ?? OptimizeHarness.Software, _ => { }, token);
+
+    private void AssertOriginalInPlace(StorageFile film, int size = 1000)
+    {
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.Equal(size, new FileInfo(film.Path!).Length);
+        var hidden = Path.Combine(_h.Library.Root, ".lumen");
+        Assert.False(Directory.Exists(Path.Combine(hidden, "originals")));
+        Assert.True(!Directory.Exists(Path.Combine(hidden, "work")) || !Directory.EnumerateFiles(Path.Combine(hidden, "work")).Any());
+        Assert.DoesNotContain(_h.Journal.Saves, s => s.State is OptimizeState.Swapping or OptimizeState.Done);
+        Assert.Empty(_h.Host.Changed);
+    }
+
+    private OptimizeController Controller(ITaskManager tasks) => new(_h.Storage, _h.ConfigStore, _h.Service, _h.Journal, tasks);
+
+    private sealed class Progress : IProgress<double>
+    {
+        public void Report(double value)
+        {
+        }
+    }
+}

@@ -1,0 +1,218 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text;
+
+namespace Jellyfin.Plugin.Lumen.Optimize;
+
+/// <summary>Runs FFmpeg and ffprobe.</summary>
+public interface IOptimizeTools
+{
+    /// <summary>Runs a program to its end.</summary>
+    /// <param name="program">The program's path.</param>
+    /// <param name="arguments">Its arguments, one each: never joined into a command line.</param>
+    /// <param name="onOutput">Given each line it prints, as it prints; when null the lines are kept in the result.</param>
+    /// <param name="quietLimit">How long it may print nothing before it's taken to have hung, and stopped.</param>
+    /// <param name="cancellationToken">Stops the program.</param>
+    Task<ToolResult> RunAsync(string program, IReadOnlyList<string> arguments, Action<string>? onOutput, TimeSpan quietLimit, CancellationToken cancellationToken);
+}
+
+/// <summary>How a run of FFmpeg or ffprobe ended.</summary>
+/// <param name="ExitCode">The program's exit code; -1 when it didn't start or was stopped.</param>
+/// <param name="Output">What it printed (empty when the lines went to a reader instead).</param>
+/// <param name="Errors">The last of what it printed as errors.</param>
+/// <param name="ErrorLines">How many lines of errors it printed.</param>
+/// <param name="Stalled">Whether it was stopped for printing nothing for too long.</param>
+public sealed record ToolResult(int ExitCode, string Output, string Errors, int ErrorLines, bool Stalled)
+{
+    public bool Ok => ExitCode == 0 && !Stalled;
+
+    /// <summary>Gets the last line of errors: FFmpeg's own account of what went wrong.</summary>
+    public string LastError
+    {
+        get
+        {
+            var line = Errors.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? string.Empty;
+            return line.Length > 300 ? line[..300] : line;
+        }
+    }
+}
+
+/// <summary>
+/// Runs the program as a child process at low priority, so playback and the rest of Jellyfin come first, and never
+/// leaves it behind: cancelling, or a hang, kills it and anything it started, and the run doesn't go on until it's
+/// known to be gone. A result counts as clean only when everything the program printed was read to the end.
+/// </summary>
+public sealed class OptimizeTools : IOptimizeTools
+{
+    private const int MaxOutput = 4 * 1024 * 1024;
+    private const int ErrorTail = 40;
+    private static readonly TimeSpan ExitLimit = TimeSpan.FromSeconds(10);
+
+    public async Task<ToolResult> RunAsync(string program, IReadOnlyList<string> arguments, Action<string>? onOutput, TimeSpan quietLimit, CancellationToken cancellationToken)
+    {
+        var start = new ProcessStartInfo(program)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using var process = new Process { StartInfo = start };
+        try
+        {
+            process.Start();
+        }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException)
+        {
+            return new ToolResult(-1, string.Empty, $"{Path.GetFileName(program)} couldn't be started: {e.Message}", 0, false);
+        }
+
+        try
+        {
+            process.PriorityClass = ProcessPriorityClass.BelowNormal;
+        }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException)
+        {
+            // It runs at normal priority, or has already finished.
+        }
+
+        // Cancelled by the caller, or by itself when the program has printed nothing for too long; each line it prints
+        // puts that off again.
+        using var quiet = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        quiet.CancelAfter(quietLimit);
+        var output = new StringBuilder();
+        var errors = new Queue<string>();
+        var errorLines = 0;
+        var unread = false;
+
+        var reading = Task.WhenAll(
+            Pump(process.StandardOutput, line =>
+            {
+                if (onOutput is not null)
+                {
+                    onOutput(line);
+                }
+                else if (output.Length < MaxOutput)
+                {
+                    output.AppendLine(line);
+                }
+            }),
+            Pump(process.StandardError, line =>
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    return;
+                }
+
+                errorLines++;
+                errors.Enqueue(line);
+                if (errors.Count > ErrorTail)
+                {
+                    errors.Dequeue();
+                }
+            }));
+
+        var stopped = false;
+        try
+        {
+            await process.WaitForExitAsync(quiet.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            stopped = true;
+            Kill(process);
+            if (!await ExitedAsync(process).ConfigureAwait(false))
+            {
+                // Still running, and still writing its output file: nothing may write that file again, or call it
+                // discarded, while it is.
+                throw new OptimizeStopException($"{Path.GetFileName(program)} couldn't be stopped, so the optimizer stopped rather than work around it. Restarting Jellyfin clears it.");
+            }
+        }
+
+        // Killed or finished, its pipes close; the wait is only against a grandchild that somehow kept one open.
+        var read = await Task.WhenAny(reading, Task.Delay(ExitLimit, CancellationToken.None)).ConfigureAwait(false) == reading;
+        cancellationToken.ThrowIfCancellationRequested();
+
+        string tail;
+        int counted;
+        bool incomplete;
+        lock (errors)
+        {
+            tail = string.Join('\n', errors);
+            counted = errorLines;
+            incomplete = !read || unread;
+        }
+
+        if (stopped)
+        {
+            return new ToolResult(-1, string.Empty, tail, counted, true);
+        }
+
+        // An error it printed may be in the part that wasn't read: not a result to pass a check on.
+        return incomplete
+            ? new ToolResult(-1, string.Empty, $"{tail}\nWhat {Path.GetFileName(program)} printed couldn't be read to the end.", counted, false)
+            : new ToolResult(process.ExitCode, output.ToString(), tail, counted, false);
+
+        async Task Pump(StreamReader reader, Action<string> onLine)
+        {
+            try
+            {
+                while (await reader.ReadLineAsync(CancellationToken.None).ConfigureAwait(false) is { } line)
+                {
+                    try
+                    {
+                        quiet.CancelAfter(quietLimit);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // The run is already over.
+                    }
+
+                    lock (errors)
+                    {
+                        onLine(line);
+                    }
+                }
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException)
+            {
+                // The pipe went with a process that was stopped; from one that ran to its end, it's output lost.
+                lock (errors)
+                {
+                    unread = true;
+                }
+            }
+        }
+    }
+
+    private static async Task<bool> ExitedAsync(Process process)
+    {
+        using var limit = new CancellationTokenSource(ExitLimit);
+        try
+        {
+            await process.WaitForExitAsync(limit.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private static void Kill(Process process)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
+        {
+            // Already gone, or it couldn't all be stopped: the caller checks that it has exited.
+        }
+    }
+}

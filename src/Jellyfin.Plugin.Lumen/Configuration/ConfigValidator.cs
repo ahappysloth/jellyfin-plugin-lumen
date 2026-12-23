@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.Lumen.Home;
+using Jellyfin.Plugin.Lumen.Optimize;
 using MediaBrowser.Model.Globalization;
 
 namespace Jellyfin.Plugin.Lumen.Configuration;
@@ -93,6 +94,8 @@ public sealed partial class ConfigValidator
         {
             errors.Add("Hero source 'Collection' requires a collection.");
         }
+
+        CheckOptimize(errors, config);
 
         CheckRange(errors, "Image cache size", config.ImageCacheMb, 50, 10_000);
         if (config.RequestsEnabled)
@@ -235,6 +238,30 @@ public sealed partial class ConfigValidator
         foreach (var unknown in section.Params.Where(p => !known.Contains(p.Name)))
         {
             errors.Add($"{label}: unknown parameter '{unknown.Name}'.");
+        }
+    }
+
+    private static void CheckOptimize(List<string> errors, PluginConfiguration config)
+    {
+        if (!OptimizeSettings.IsCodec(config.OptimizeCodec))
+        {
+            errors.Add("Optimize to HEVC or H.264.");
+        }
+
+        if (!OptimizeSettings.IsEncoder(config.OptimizeEncoder))
+        {
+            errors.Add("The encoding method must be Automatic, Graphics card or Processor.");
+        }
+
+        CheckRange(errors, "Days to keep originals", config.OptimizeOriginalsDays, 0, OptimizeSettings.MaxOriginalsDays);
+
+        if (!OptimizeSettings.IsLocation(config.OptimizeLocation))
+        {
+            errors.Add("Optimized files go in the library or in another folder.");
+        }
+        else if (config.OptimizeLocation == OptimizeSettings.InFolder && OptimizeSettings.FolderProblem(config.OptimizeFolder) is { } problem)
+        {
+            errors.Add(problem);
         }
     }
 

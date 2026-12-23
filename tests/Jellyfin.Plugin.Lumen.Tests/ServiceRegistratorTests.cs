@@ -38,6 +38,9 @@ public class ServiceRegistratorTests
         services.AddSingleton(Substitute.For<MediaBrowser.Common.Plugins.IPluginManager>());
         services.AddSingleton(Substitute.For<MediaBrowser.Controller.Providers.IProviderManager>());
         services.AddSingleton(Substitute.For<IServerApplicationHost>());
+        services.AddSingleton(Substitute.For<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>());
+        services.AddSingleton(Substitute.For<MediaBrowser.Controller.Session.ISessionManager>());
+        services.AddSingleton(Substitute.For<ILibraryMonitor>());
         services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
 
         new ServiceRegistrator().RegisterServices(services, Substitute.For<IServerApplicationHost>());
@@ -55,6 +58,7 @@ public class ServiceRegistratorTests
         Assert.NotNull(provider.GetRequiredService<WebStaticFiles>());
         Assert.NotNull(provider.GetRequiredService<StorageReportService>());
         Assert.NotNull(provider.GetRequiredService<Jellyfin.Plugin.Lumen.Diagnostics.PlaybackProblemLimiter>());
+        Assert.NotNull(provider.GetRequiredService<Jellyfin.Plugin.Lumen.Optimize.OptimizeService>());
         Assert.Contains(provider.GetServices<IStartupFilter>(), f => f is LumenStartupFilter);
 
         // Push notifications: the job Jellyfin's host starts, and the request list's way to wake it (the same object).

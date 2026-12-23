@@ -40,7 +40,7 @@ public class StorageScannerTests
         var pageSizes = Items(all);
         _library.GetCollectionFolders(Arg.Any<BaseItem>(), Arg.Any<IEnumerable<Folder>>()).Returns([tv]);
 
-        var report = Scanner().Scan(CancellationToken.None);
+        var report = Scanner().Scan(CancellationToken.None).Report;
 
         Assert.Equal(60_000, report.Totals.Files);
         Assert.Equal(60_000L * 1_500_000_000, report.Totals.Size);
@@ -73,7 +73,7 @@ public class StorageScannerTests
     {
         _library.GetVirtualFolders().Returns([]);
 
-        var report = Scanner().Scan(CancellationToken.None);
+        var report = Scanner().Scan(CancellationToken.None).Report;
 
         Assert.Empty(_idQueries);
         Assert.Equal(0, report.Totals.Files);
@@ -89,7 +89,7 @@ public class StorageScannerTests
         _library.GetCollectionFolders(inLibrary, Arg.Any<IEnumerable<Folder>>()).Returns([movies]);
         _library.GetCollectionFolders(outside, Arg.Any<IEnumerable<Folder>>()).Returns([]);
 
-        var report = Scanner().Scan(CancellationToken.None);
+        var report = Scanner().Scan(CancellationToken.None).Report;
 
         Assert.Equal(10, report.Totals.Size);
         Assert.Equal(10, report.Libraries.Sum(l => l.Storage.Size));
@@ -106,7 +106,7 @@ public class StorageScannerTests
         Items([channel]);
         _library.GetCollectionFolders(Arg.Any<BaseItem>(), Arg.Any<IEnumerable<Folder>>()).Returns([movies]);
 
-        var report = Scanner().Scan(CancellationToken.None);
+        var report = Scanner().Scan(CancellationToken.None).Report;
 
         Assert.Equal(0, report.Totals.Files);
         Assert.Equal(0, channel.SourceReads);
@@ -127,7 +127,7 @@ public class StorageScannerTests
         Items([movie]);
         _library.GetCollectionFolders(Arg.Any<BaseItem>(), Arg.Any<IEnumerable<Folder>>()).Returns([movies]);
 
-        var report = Scanner().Scan(CancellationToken.None);
+        var report = Scanner().Scan(CancellationToken.None).Report;
 
         Assert.Equal((1_929_419L, 2), (report.Totals.Size, report.Totals.Files));
         var top = Assert.Single(report.BiggestMovies);
@@ -154,7 +154,7 @@ public class StorageScannerTests
         _library.GetCollectionFolders(hd, Arg.Any<IEnumerable<Folder>>()).Returns([films]);
         _library.GetCollectionFolders(other, Arg.Any<IEnumerable<Folder>>()).Returns([films]);
 
-        var report = Scanner().Scan(CancellationToken.None);
+        var report = Scanner().Scan(CancellationToken.None).Report;
 
         var byName = report.Libraries.ToDictionary(l => l.Name, l => (l.Storage.Size, l.Storage.Files));
         Assert.Equal((37_225L, 1), byName["Films 4K"]);
@@ -186,7 +186,7 @@ public class StorageScannerTests
         _library.GetCollectionFolders(inside, Arg.Any<IEnumerable<Folder>>()).Returns([films]);
         _library.GetCollectionFolders(outside, Arg.Any<IEnumerable<Folder>>()).Returns([]);
 
-        var report = Scanner().Scan(CancellationToken.None);
+        var report = Scanner().Scan(CancellationToken.None).Report;
 
         Assert.Equal((500L, 1), (report.Totals.Size, report.Totals.Files));
         Assert.Equal((500L, 1), (report.Libraries.Single().Storage.Size, report.Libraries.Single().Storage.Files));
@@ -208,7 +208,7 @@ public class StorageScannerTests
         _library.GetCollectionFolders(uhd, Arg.Any<IEnumerable<Folder>>()).Returns([films4K]);
         _library.GetCollectionFolders(primary, Arg.Any<IEnumerable<Folder>>()).Returns([]);
 
-        var report = Scanner().Scan(CancellationToken.None);
+        var report = Scanner().Scan(CancellationToken.None).Report;
 
         Assert.Equal((37_225L, 1), (report.Totals.Size, report.Totals.Files));
         Assert.Equal((37_225L, 1), (report.Libraries.Single().Storage.Size, report.Libraries.Single().Storage.Files));

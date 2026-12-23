@@ -1,0 +1,54 @@
+Optimisarr
+https://github.com/Jellman86/optimisarr
+
+Copyright (C) 2026 Optimisarr contributors
+
+Optimisarr is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, version 3. Lumen is distributed under the same license; its full
+text is in the LICENSE file at the root of Lumen's repository, and at
+https://www.gnu.org/licenses/gpl-3.0.html.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+---
+
+What Lumen takes from Optimisarr
+
+Lumen's library optimizer (src/Jellyfin.Plugin.Lumen/Optimize) contains logic
+adapted from Optimisarr 0.2.31, commit
+ec1a28d4dd10d775d138aaddf25c2b7094ce6e12. No Optimisarr file is included
+unchanged: the parts below were rewritten for Lumen in December 2026, reduced
+to what a Jellyfin plugin needs and changed to work inside Jellyfin (its own
+FFmpeg, its hardware acceleration setting, its library database).
+
+  Lumen file              Adapted from (in Optimisarr's src/)
+  ----------------------  ----------------------------------------------------
+  OptimizeRules.cs        Optimisarr.Core/Rules/CandidateEvaluator.cs
+                          Optimisarr.Core/Rules/RuleProfileDefaults.cs
+  OptimizeEncoders.cs     Optimisarr.Core/Queue/EncoderSelector.cs
+                          Optimisarr.Core/Tools/HardwareCapabilityParser.cs
+                          Optimisarr.Core/Tools/EncoderProbeCommand.cs
+  OptimizeCommand.cs      Optimisarr.Core/Queue/FfmpegCommandBuilder.cs
+                          Optimisarr.Core/Queue/EncoderQualityPolicy.cs
+                          Optimisarr.Core/Verification/DecodeHealthCheck.cs
+                          Optimisarr.Core/OptimisationMarker.cs
+  OptimizeProgress.cs     Optimisarr.Core/Queue/FfmpegProgressProtocolParser.cs
+  OptimizeProbe.cs        Optimisarr.Core/Verification/PixelFormatInfo.cs
+  OptimizeVerifier.cs     Optimisarr.Core/Verification/VerificationEvaluator.cs
+  OptimizePaths.cs        Optimisarr.Core/Replacement/ReplacementPlanner.cs
+                          Optimisarr.Core/Queue/MoveTarget.cs
+                          Optimisarr.Core/Queue/WorkOutputRoot.cs
+  OptimizeFiles.cs        Optimisarr.Api/Replacement/ReplacementService.cs
+
+Changes Lumen made: only video is re-encoded, to HEVC or H.264; HDR, Dolby
+Vision and interlaced video are left alone rather than converted; there is no
+picture-quality (VMAF) score, since Jellyfin's FFmpeg can't compute one; a new
+file is used only when it is smaller on disk than its original; originals are
+kept in the library's own hidden folder and restored from there; and the
+candidates come from Jellyfin's database instead of a scan of the disk.
+
+Lumen's own source, including these files, is at
+https://github.com/ahappysloth/jellyfin-plugin-lumen.

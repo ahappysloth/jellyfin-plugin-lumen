@@ -1,0 +1,131 @@
+using Jellyfin.Plugin.Lumen.Configuration;
+using Jellyfin.Plugin.Lumen.Optimize;
+using Jellyfin.Plugin.Lumen.Storage;
+using MediaBrowser.Common.Api;
+using MediaBrowser.Model.Tasks;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Jellyfin.Plugin.Lumen.Api;
+
+/// <summary>
+/// The Optimize card on Lumen's Storage tab (admins only). Nothing here takes a path from the page: files are named by
+/// the ids of the optimizer's own records, which hold the paths it wrote.
+/// </summary>
+[ApiController]
+[Route("Lumen/Admin/Optimize")]
+[Authorize(Policy = Policies.RequiresElevation)]
+public sealed class OptimizeController : ControllerBase
+{
+    private readonly StorageReportService _storage;
+    private readonly ILumenConfigStore _config;
+    private readonly OptimizeService _optimizer;
+    private readonly IOptimizeJournal _journal;
+    private readonly ITaskManager _tasks;
+
+    public OptimizeController(StorageReportService storage, ILumenConfigStore config, OptimizeService optimizer, IOptimizeJournal journal, ITaskManager tasks)
+    {
+        _storage = storage;
+        _config = config;
+        _optimizer = optimizer;
+        _journal = journal;
+        _tasks = tasks;
+    }
+
+    /// <summary>
+    /// What optimizing would save, from the storage scan (which starts when there is none, or it's stale). Read-only:
+    /// it reads Jellyfin's database, never a media file.
+    /// </summary>
+    /// <param name="codec">The codec to preview (<c>hevc</c> or <c>h264</c>), so the page can show a choice before
+    /// it's saved; the saved one when absent.</param>
+    /// <param name="cancellationToken">Stops waiting for the scan.</param>
+    [HttpGet("Preview")]
+    public async Task<ActionResult<OptimizePreviewStatusDto>> Preview([FromQuery] string? codec, CancellationToken cancellationToken)
+    {
+        if (codec is not null && !OptimizeSettings.IsCodec(codec))
+        {
+            return BadRequest(new ValidationErrorsDto(["Optimize to HEVC or H.264."]));
+        }
+
+        var settings = OptimizeSettings.From(_config.Current);
+        var (status, files) = await _storage.GetScanAsync(false, cancellationToken).ConfigureAwait(false);
+        var preview = status.Report is { } report && files is not null
+            ? OptimizePreview.Build(files, report.Libraries, codec ?? settings.Codec, report.ComputedAt, _journal.History(codec ?? settings.Codec))
+            : null;
+        return new OptimizePreviewStatusDto(status.State, preview, status.Error);
+    }
+
+    /// <summary>What the optimizer is doing and has done.</summary>
+    /// <param name="all">Whether to list every result that can still be undone, not only the latest results.</param>
+    [HttpGet("Status")]
+    public ActionResult<OptimizeStatusDto> Status([FromQuery] bool all = false) => _optimizer.Status(all);
+
+    /// <summary>Starts a run now, as Jellyfin's scheduled task (unless one is running). Only once the optimizer is
+    /// turned on and saved, or to put right a swap that was interrupted: a run does nothing otherwise.</summary>
+    [HttpPost("Start")]
+    public ActionResult<OptimizeStatusDto> Start()
+    {
+        if (!_config.Current.OptimizeEnabled && !_optimizer.Interrupted())
+        {
+            return BadRequest(new ValidationErrorsDto(["Turn the optimizer on and save, then start it."]));
+        }
+
+        _tasks.QueueIfNotRunning<OptimizeTask>();
+        return _optimizer.Status();
+    }
+
+    /// <summary>Stops the run. The file being encoded is left as it was.</summary>
+    [HttpPost("Stop")]
+    public ActionResult<OptimizeStatusDto> Stop()
+    {
+        _tasks.CancelIfRunning<OptimizeTask>();
+        return _optimizer.Status();
+    }
+
+    /// <summary>Puts a finished file's original back and takes the optimized file away.</summary>
+    /// <param name="id">The result's id, from <see cref="Status"/>.</param>
+    [HttpPost("Results/{id}/Undo")]
+    public ActionResult<OptimizeStatusDto> Undo([FromRoute] string id)
+    {
+        var (found, problem) = _optimizer.Undo(id);
+        if (!found)
+        {
+            return NotFound();
+        }
+
+        return problem is null ? _optimizer.Status() : Conflict(new ValidationErrorsDto([problem]));
+    }
+
+    /// <summary>Marks a file that failed, saved nothing or was undone to be tried again at the next run.</summary>
+    /// <param name="id">The result's id, from <see cref="Status"/>.</param>
+    [HttpPost("Results/{id}/Retry")]
+    public ActionResult<OptimizeStatusDto> Retry([FromRoute] string id)
+    {
+        var (found, problem) = _optimizer.Retry(id);
+        if (!found)
+        {
+            return NotFound();
+        }
+
+        return problem is null ? _optimizer.Status() : Conflict(new ValidationErrorsDto([problem]));
+    }
+
+    /// <summary>Deletes kept originals, which is what frees the space: one result's, or all of them. An original is
+    /// deleted only while its optimized file is still in place, unchanged and smaller.</summary>
+    /// <param name="id">One result's id; every kept original when absent.</param>
+    /// <param name="set">With no id: the <see cref="OptimizeDoneDto.OriginalsSet"/> from the status the admin was shown
+    /// and agreed to. Deleting can't be undone, so when the originals kept now aren't exactly those, nothing is
+    /// deleted and the page asks again.</param>
+    [HttpPost("Originals/Delete")]
+    public ActionResult<OptimizeDeletedDto> DeleteOriginals([FromQuery] string? id, [FromQuery] string? set)
+    {
+        if (id is null && string.IsNullOrEmpty(set))
+        {
+            return BadRequest(new ValidationErrorsDto(["Say which originals are to be deleted."]));
+        }
+
+        return _optimizer.DeleteOriginals(id, set) is { } done
+            ? done
+            : Conflict(new ValidationErrorsDto(["The kept originals have changed since this page loaded. Check the new total and confirm again."]));
+    }
+}

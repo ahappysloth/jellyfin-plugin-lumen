@@ -31,13 +31,51 @@ To update, use **Check for Lumen updates** on the Plugins page (or **Check for u
 Lumen's releases on GitHub straight away (no waiting for Jellyfin's daily plugin update task), installs the new version
 through Jellyfin's own installer, and offers to restart Jellyfin to load it.
 
-The **Storage** card on Lumen's page shows where the space goes, to help decide where re-encoding (e.g. with Unmanic)
-or a Radarr/Sonarr profile change would save the most: the total size and file count, each library, the split by video
+The **Storage** card on Lumen's page shows where the space goes, to help decide where re-encoding or a Radarr/Sonarr
+profile change would save the most: the total size and file count, each library, the split by video
 codec (H.264, HEVC, AV1, other) and resolution (SD, 720p, 1080p, 4K), HDR, the 15 biggest movies and series, and the
 usual re-encode pool, "H.264 at 1080p and above". It only reads Jellyfin's library database and never changes a file.
 Every version of a title and every part of a multi-part one (cd1, cd2) counts; trailers, extras and videos outside the
 libraries (channel plugins) don't; .strm and remote files, and files Jellyfin hasn't measured yet, are counted as "size
 unknown". The numbers are computed in the background and kept for 10 minutes (**Refresh** recomputes them).
+
+Under it, the **Optimize** card can do the re-encoding itself. It is off until you turn it on.
+
+- **What you'd save** is an estimate from Jellyfin's library for the format you pick: the files that would be
+  re-encoded, about how much smaller they'd be, and the files left alone and why (already HEVC, HDR, under 200 MB…).
+  It reads no file and changes nothing.
+- **Format**: HEVC (smallest; H.264 and older video is re-encoded) or H.264 (plays on everything; only older formats
+  are re-encoded). **Encoding method**: Automatic (the graphics card Jellyfin transcodes with when a test encode on it
+  works, otherwise the processor), Graphics card or Processor.
+- Turned on and saved, a run starts every night at 2:00 as Jellyfin's "Optimize library" scheduled task (change the
+  time there), or from **Start now**. It takes one file at a time with Jellyfin's own FFmpeg at low priority, and
+  starts no new file while anyone is watching. Only the video is re-encoded: audio, subtitles and chapters are kept
+  (data tracks such as camera timecode are dropped). HDR, Dolby Vision and interlaced video are never touched, and
+  neither is an MP4 with subtitles a re-encoded MP4 couldn't keep (Blu-ray picture subtitles; DVD ones are kept).
+- Each new file is written out of Jellyfin's sight, then checked: it must be readable, have the same picture size and
+  running time, video that runs as long as the original's, and every audio and subtitle track, and decode from start
+  to end without errors. Then its size on disk is compared with the original's. **Only a file that passes every check
+  and is smaller takes the original's place.** One that is bigger, the same size, or whose size can't be read is
+  discarded and the original left exactly as it was. So is an original with video FFmpeg can't fully read: a new file
+  would be missing those frames.
+- **Originals** are kept until you delete them (the default), or for the number of days you choose. An original moves
+  to a hidden `.lumen` folder inside the same library folder, and **Undo** puts it back. Space is only freed once the
+  original is deleted, and Lumen deletes one only while its smaller optimized file is still in place.
+- **Optimized files go** in place of the originals, or in another folder: then your library isn't touched at all, and
+  the copies are counted apart from space saved, since nothing is freed until you use them instead.
+- **Activity** lists what became of each file. A file that failed or saved nothing isn't tried again unless you press
+  **Try again**; one a run was stopped on is tried again by itself, after the files not yet tried. **Undo** and
+  **Delete kept originals…** keep working with the optimizer turned off. Turning it off and saving ends a run: an
+  encode is stopped at once, and the file it was on is left as it is unless its swap had already begun. If Jellyfin
+  stops while a file is being swapped, the next run settles it before doing anything else, even with the optimizer
+  off: the swap is finished if the new file had arrived whole, and the original is put back if it hadn't. Only a
+  leftover Lumen can show to be its own (the start of its new file, or an empty file) is deleted to do that; with
+  any other file in the way, the card says where the original is instead.
+- Lumen doesn't encode, move or delete through a `.lumen` folder (or a folder in it) that is a link to another
+  folder: make it a real folder, or choose another folder for the optimized files.
+
+Have a backup before turning it on for a whole library, as with anything that rewrites media. If Sonarr or Radarr
+manage the same files, they may see a re-encoded file as changed.
 
 ## Where Lumen appears
 
@@ -177,3 +215,5 @@ GPL-3.0. See [LICENSE](LICENSE).
 Lumen's interface font is [Inter](https://github.com/rsms/inter) 4.1, Copyright (c) 2016 The Inter Project Authors, under the SIL Open Font License 1.1 (see [client/src/assets/fonts/LICENSE-Inter.txt](client/src/assets/fonts/LICENSE-Inter.txt)). Lumen ships a subset of it (`client/scripts/subset-inter.sh`).
 
 Lumen's icons are [Lucide](https://lucide.dev)'s, under the ISC license (some of them from Feather, MIT). See [LICENSES/lucide.txt](LICENSES/lucide.txt), which the plugin also carries inside its DLL.
+
+The library optimizer adapts logic from [Optimisarr](https://github.com/Jellman86/optimisarr), Copyright (C) 2026 Optimisarr contributors, under the GPL-3.0: which files, from which of theirs, and what was changed are in [LICENSES/optimisarr.txt](LICENSES/optimisarr.txt), which the plugin also carries inside its DLL.

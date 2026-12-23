@@ -30,6 +30,10 @@ internal sealed class StorageAggregator
     private readonly HashSet<Guid> _seenItems = [];
     private readonly List<StorageMovieDto> _movies = [];
     private readonly Dictionary<Guid, SeriesTally> _series = [];
+    private readonly List<StorageFile> _files = [];
+
+    /// <summary>Gets every counted file's facts, in the order they were added.</summary>
+    public IReadOnlyList<StorageFile> CountedFiles => _files;
 
     /// <summary>Whether an item is a video file of its own: not a trailer or other extra, not a missing episode, not a
     /// channel plugin's video, not a part of a stacked movie (the movie adds its parts) and not an alternate version (its
@@ -105,6 +109,26 @@ internal sealed class StorageAggregator
         }
 
         var files = counted.Select(f => f.File).ToList();
+        var name = DisplayName(item);
+        foreach (var (file, fileLibraries) in counted)
+        {
+            _files.Add(new StorageFile(
+                item.Id,
+                name,
+                file.Path,
+                fileLibraries.Select(l => l.Id).ToList(),
+                file.Size,
+                file.Container,
+                file.CodecName,
+                file.Width,
+                file.Height,
+                file.BitDepth,
+                file.Interlaced,
+                file.Hdr,
+                file.Bitrate,
+                file.AudioBitrate,
+                file.Seconds));
+        }
 
         var size = files.Sum(f => f.Size ?? 0);
         if (item is Movie)
@@ -176,7 +200,7 @@ internal sealed class StorageAggregator
         {
             // A .strm (a shortcut) points elsewhere; any other rooted path is a local file.
             var localFile = !item.IsShortcut && !IsStrm(item.Path) && !string.IsNullOrEmpty(item.Path) && System.IO.Path.IsPathRooted(item.Path);
-            yield return Facts(item.Path ?? item.Id.ToString("N"), item.Size, localFile, null, item.Width, item.Height, null, item.RunTimeTicks);
+            yield return Facts(item.Path ?? item.Id.ToString("N"), item.Size, localFile, null, item.Width, item.Height, null, item.RunTimeTicks, null);
             yield break;
         }
 
@@ -184,7 +208,8 @@ internal sealed class StorageAggregator
         {
             var source = sources[i];
 
-            // The item's own width and height stand in for its first source's when that has no video stream info.
+            // The item's own width, height and running time stand in for its first source's when that has none of its
+            // own. Another version is another cut: what isn't known about it stays unknown.
             var own = i == 0;
             var key = string.IsNullOrEmpty(source.Path) ? (source.Id ?? $"{item.Id:N}/{i}") : source.Path;
             var local = source.Protocol == MediaProtocol.File && !source.IsRemote && !IsStrm(source.Path);
@@ -196,7 +221,8 @@ internal sealed class StorageAggregator
                 own ? item.Width : 0,
                 own ? item.Height : 0,
                 source.Bitrate,
-                source.RunTimeTicks ?? item.RunTimeTicks);
+                source.RunTimeTicks ?? (own ? item.RunTimeTicks : null),
+                source);
         }
     }
 
@@ -210,7 +236,8 @@ internal sealed class StorageAggregator
         int itemWidth,
         int itemHeight,
         int? bitrate,
-        long? runTimeTicks)
+        long? runTimeTicks,
+        MediaSourceInfo? source)
     {
         // Only a local file's size is the video's: a .strm's source reports the few bytes of the text file itself, and
         // other remote sources have none. A local file Jellyfin hasn't sized (not probed yet, a DVD or Blu-ray folder)
@@ -240,8 +267,39 @@ internal sealed class StorageAggregator
             width,
             height,
             rate,
-            StorageClassifier.Hdr(video));
+            StorageClassifier.Hdr(video),
+            local && System.IO.Path.IsPathRooted(key) ? key : null,
+            source?.Container,
+            video?.BitDepth > 0 ? video.BitDepth : null,
+            video?.IsInterlaced == true,
+            AudioBitrate(source),
+            runTimeTicks > 0 ? TimeSpan.FromTicks(runTimeTicks.Value).TotalSeconds : null);
     }
+
+    /// <summary>The audio tracks' bitrates together; null when none reports one.</summary>
+    private static long? AudioBitrate(MediaSourceInfo? source)
+    {
+        long total = 0;
+        foreach (var stream in source?.MediaStreams ?? [])
+        {
+            if (stream.Type == MediaBrowser.Model.Entities.MediaStreamType.Audio && stream.BitRate > 0)
+            {
+                total += stream.BitRate.Value;
+            }
+        }
+
+        return total > 0 ? total : null;
+    }
+
+    /// <summary>"Heat (1995)", "The Wire S01E02", or the item's own name.</summary>
+    private static string DisplayName(BaseItem item) => item switch
+    {
+        Episode { SeriesName: { Length: > 0 } series, ParentIndexNumber: { } season, IndexNumber: { } number } =>
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{series} S{season:00}E{number:00}"),
+        Episode { SeriesName: { Length: > 0 } series } => $"{series}: {item.Name}",
+        { ProductionYear: { } year } => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{item.Name} ({year})"),
+        _ => item.Name ?? string.Empty,
+    };
 
     private List<Library> Libraries(IEnumerable<Guid> ids) =>
         ids.Distinct().Select(id => _librariesById.GetValueOrDefault(id)).OfType<Library>().ToList();
@@ -255,7 +313,13 @@ internal sealed class StorageAggregator
         int Width,
         int Height,
         long? Bitrate,
-        string? Hdr);
+        string? Hdr,
+        string? Path,
+        string? Container,
+        int? BitDepth,
+        bool Interlaced,
+        long? AudioBitrate,
+        double? Seconds);
 
     private sealed class Bucket(string key)
     {

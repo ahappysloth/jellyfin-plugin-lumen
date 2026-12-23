@@ -1,0 +1,472 @@
+using Jellyfin.Plugin.Lumen.Storage;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.Lumen.Optimize;
+
+/// <summary>What became of one file.</summary>
+/// <param name="Record">What was written to the journal; null when the file was passed over without a trace, to be
+/// looked at again next run.</param>
+/// <param name="PassedOver">Why it was passed over, when it was.</param>
+public sealed record FileOutcome(OptimizeRecord? Record, string? PassedOver = null);
+
+/// <summary>Stops the whole run: going on would be unsafe or pointless for every file, not just this one.</summary>
+public sealed class OptimizeStopException : Exception
+{
+    public OptimizeStopException(string message)
+        : base(message)
+    {
+    }
+
+    public OptimizeStopException(string message, Exception inner)
+        : base(message, inner)
+    {
+    }
+
+    public OptimizeStopException()
+    {
+    }
+}
+
+/// <summary>
+/// Optimizes one file, start to finish. The order is the safety: the new file is written out of Jellyfin's sight, then
+/// probed, decoded end to end and checked against the original; only a file that passes all of that <em>and</em> is
+/// smaller on disk is put in place, with the move written to the journal first. Anything else (a failed encode, a failed
+/// check, a file no smaller, a size that can't be read, a cancel) ends with the work file deleted and the original
+/// exactly where and as it was.
+/// </summary>
+public sealed class OptimizeRunner
+{
+    /// <summary>Room left on the disk beyond the new file itself.</summary>
+    internal const long SpaceMargin = 512L * 1024 * 1024;
+
+    private static readonly TimeSpan ProbeLimit = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan EncodeQuietLimit = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan GrowthCheck = TimeSpan.FromSeconds(1);
+
+    private readonly IOptimizeHost _host;
+    private readonly IOptimizeTools _tools;
+    private readonly IOptimizeJournal _journal;
+    private readonly TimeProvider _time;
+    private readonly ILogger<OptimizeRunner> _logger;
+
+    public OptimizeRunner(IOptimizeHost host, IOptimizeTools tools, IOptimizeJournal journal, TimeProvider time, ILogger<OptimizeRunner> logger)
+    {
+        _host = host;
+        _tools = tools;
+        _journal = journal;
+        _time = time;
+        _logger = logger;
+    }
+
+    /// <summary>Seam for tests: the free bytes on the disk a folder is on; null when it can't be told.</summary>
+    internal Func<string, long?> FreeSpace { get; set; } = folder =>
+    {
+        try
+        {
+            return new DriveInfo(folder).AvailableFreeSpace;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    };
+
+    /// <summary>Optimizes a file the rules chose.</summary>
+    /// <param name="file">The file, as the storage scan saw it.</param>
+    /// <param name="settings">The admin's choices.</param>
+    /// <param name="choice">The encoder for this run.</param>
+    /// <param name="progress">Told how far through the file, 0–100.</param>
+    /// <param name="cancellationToken">Stops the encode and its checks; the original is untouched. Once the swap has
+    /// begun it runs to its end, so a stop never leaves it half done.</param>
+    /// <exception cref="OptimizeStopException">The run can't go on.</exception>
+    public Task<FileOutcome> RunAsync(StorageFile file, OptimizeSettings settings, EncoderChoice choice, Action<double> progress, CancellationToken cancellationToken) =>
+        RunAsync(file, settings, choice, progress, () => true, cancellationToken);
+
+    /// <summary>Optimizes a file the rules chose, for as long as the optimizer stays turned on.</summary>
+    /// <param name="file">The file, as the storage scan saw it.</param>
+    /// <param name="settings">The admin's choices.</param>
+    /// <param name="choice">The encoder for this run.</param>
+    /// <param name="progress">Told how far through the file, 0–100.</param>
+    /// <param name="stillOn">Whether the optimizer is still turned on in the saved settings. Asked before each encode,
+    /// during it, and last of all before the swap: once it says no, the file is left exactly as it is.</param>
+    /// <param name="cancellationToken">Stops the encode and its checks; the original is untouched.</param>
+    /// <exception cref="OptimizeStopException">The run can't go on.</exception>
+    public async Task<FileOutcome> RunAsync(StorageFile file, OptimizeSettings settings, EncoderChoice choice, Action<double> progress, Func<bool> stillOn, CancellationToken cancellationToken)
+    {
+        if (_host.FfmpegPath is not { } ffmpeg || _host.FfprobePath is not { } ffprobe || choice.Encoder is not { } encoder)
+        {
+            throw new OptimizeStopException(choice.Problem ?? "Jellyfin has no FFmpeg to optimize with.");
+        }
+
+        var id = Guid.NewGuid().ToString("N");
+        if (file.Path is null || OptimizePaths.Plan(file.Path, _host.LibraryFolders(), settings, id) is not { } plan)
+        {
+            return new FileOutcome(null, "It isn't in one of the libraries' folders.");
+        }
+
+        // The scan reads Jellyfin's database, which can be behind the disk: a file that isn't the one the rules judged
+        // is left for the next scan.
+        if (FileStamp.Of(plan.Source) is not { } stamp || stamp.Size != file.Size)
+        {
+            return new FileOutcome(null, "It has changed since Jellyfin last read it.");
+        }
+
+        OptimizeRecord Record(OptimizeState state, string? reason, long optimizedSize = 0, string? used = null, bool retry = false) => new(
+            id,
+            file.ItemId,
+            file.Name,
+            plan.Source,
+            plan.Final,
+            plan.Original,
+            plan.Work,
+            stamp.Size,
+            optimizedSize,
+            file.VideoCodec ?? string.Empty,
+            settings.Codec,
+            used ?? encoder.Name,
+            state,
+            reason,
+            _time.GetUtcNow(),
+            Retry: retry);
+
+        var probed = await _tools.RunAsync(ffprobe, OptimizeCommand.Probe(plan.Source), null, ProbeLimit, cancellationToken).ConfigureAwait(false);
+        var source = probed.Ok ? OptimizeProbe.Parse(probed.Output) : null;
+        if (source is null)
+        {
+            // ffprobe that didn't start, or hung, says nothing about the file: it's tried again.
+            return Save(Record(OptimizeState.Failed, "ffprobe couldn't read the file.", retry: probed.ExitCode < 0));
+        }
+
+        if (source.Marked || OptimizeRules.Rank(source.VideoCodec) >= OptimizeRules.Rank(settings.Codec))
+        {
+            return Save(Record(OptimizeState.NoSaving, "The file is already optimized."));
+        }
+
+        if (OptimizeCommand.Unsupported(source, plan.Work) is { } unsupported)
+        {
+            return Save(Record(OptimizeState.Failed, unsupported));
+        }
+
+        // What would stop the new file being put in place is looked for now, not after hours of encoding.
+        var replacing = plan.Original is not null;
+        if (replacing && File.Exists(plan.Original))
+        {
+            return new FileOutcome(null, $"An earlier original of it is still kept at {plan.Original}. Delete it or put it back first.");
+        }
+
+        if (File.Exists(plan.Final) && !(replacing && OptimizePaths.Same(plan.Final, plan.Source)))
+        {
+            return new FileOutcome(null, $"There's already a file at {plan.Final}.");
+        }
+
+        if ((OptimizeFiles.Link(plan.Hidden, plan.Work) ?? (replacing ? OptimizeFiles.Link(plan.Hidden, plan.Original!) : null)) is { } link)
+        {
+            return new FileOutcome(null, $"{link} is a link to another folder, so Lumen won't work in it.");
+        }
+
+        var workFolder = Path.GetDirectoryName(plan.Work)!;
+        try
+        {
+            OptimizeFiles.Hide(plan.Hidden);
+            Directory.CreateDirectory(workFolder);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new OptimizeStopException($"Jellyfin can't write to {plan.Hidden}: {e.Message}", e);
+        }
+
+        // The new file is never let grow past the original, so the original's size is the most it can need.
+        if (FreeSpace(workFolder) is { } free && free < stamp.Size + SpaceMargin)
+        {
+            return new FileOutcome(null, "There isn't enough free space on its disk to optimize it safely.");
+        }
+
+        var keepWork = false;
+        try
+        {
+            // The graphics card first, when there is one; then the processor, which takes what the card can't (an odd
+            // picture size or format) and gets right what the card got wrong (a result that fails its checks).
+            OptimizeEncoder[] attempts = choice.Fallback is { } fallback ? [encoder, fallback] : [encoder];
+            OptimizeRecord? failed = null;
+            foreach (var with in attempts)
+            {
+                OptimizeFiles.Discard(plan.Work);
+                if (!stillOn())
+                {
+                    return TurnedOff();
+                }
+
+                var (encoded, tooBig, off) = await EncodeAsync(ffmpeg, plan, settings, with, source, stamp.Size, progress, stillOn, cancellationToken).ConfigureAwait(false);
+                if (off)
+                {
+                    return TurnedOff();
+                }
+
+                if (tooBig)
+                {
+                    return Save(Record(OptimizeState.NoSaving, "The optimized file was coming out no smaller than the original, so the original was kept.", used: with.Name));
+                }
+
+                if (encoded.ExitCode == OptimizeCommand.DamagedSourceExit)
+                {
+                    // The same frames would be missing whatever encodes it.
+                    return Save(Record(OptimizeState.Failed, "Part of the original's video can't be read, so a new file would be missing it. The original was left as it is.", used: with.Name));
+                }
+
+                if (!encoded.Ok)
+                {
+                    failed = Record(OptimizeState.Failed, encoded.Stalled ? "FFmpeg stopped responding." : $"FFmpeg couldn't encode the file: {encoded.LastError}", used: with.Name);
+                    Log(with, plan, failed.Reason!);
+                    continue;
+                }
+
+                var (output, unprobed) = await ProbeAsync(ffprobe, plan.Work, cancellationToken).ConfigureAwait(false);
+                var decoded = output is null ? default : await DecodeAsync(ffmpeg, plan.Work, source.Seconds, progress, cancellationToken).ConfigureAwait(false);
+                if (OptimizeVerifier.Failure(OptimizeVerifier.Check(source, output, settings.Codec, decoded.Errors, decoded.Frames)) is { } failure)
+                {
+                    // A check that couldn't be run (the tool didn't start, or hung) says nothing about the file: it's
+                    // tried again, where one that ran and failed is not.
+                    failed = Record(OptimizeState.Failed, $"The optimized file didn't pass its checks, so the original was kept. {failure}", used: with.Name, retry: unprobed || decoded.Unrun);
+                    Log(with, plan, failed.Reason!);
+                    continue;
+                }
+
+                return Swap(with);
+            }
+
+            return Save(failed!);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // On record, so the next run starts with the files it hasn't tried and comes back to this one after them:
+            // a file too long for one night would otherwise be started again every night, ahead of everything else.
+            try
+            {
+                _journal.Save(Record(OptimizeState.Failed, "The run stopped before this file was finished. It's tried again after the others.", retry: true));
+            }
+            catch (IOException e)
+            {
+                _logger.LogWarning("Lumen couldn't note that {Name} was interrupted: {Message}", file.Name, e.Message);
+            }
+
+            throw;
+        }
+        finally
+        {
+            // Placed, it's no longer here; in every other case, cancel included, it mustn't be left behind. The one
+            // exception is a swap that couldn't be completed or put back: recovery wants the file.
+            if (!keepWork)
+            {
+                OptimizeFiles.Discard(plan.Work);
+            }
+        }
+
+        FileOutcome TurnedOff()
+        {
+            // Noted like a stop: it's tried again, after the files no run has got to yet.
+            Save(Record(OptimizeState.Failed, "The optimizer was turned off before this file was finished, so it was left as it is.", retry: true));
+            return new FileOutcome(null, "The optimizer was turned off.");
+        }
+
+        FileOutcome Swap(OptimizeEncoder used)
+        {
+            // On the disk before anything is judged by it.
+            if (!OptimizeFiles.Flush(plan.Work) && File.Exists(plan.Work))
+            {
+                return Save(Record(OptimizeState.Failed, "The optimized file couldn't be written through to the disk, so the original was kept.", used: used.Name, retry: true));
+            }
+
+            // The sizes as the disk has them, now that the new file is whole. Only a smaller file goes any further.
+            var measured = OptimizeFiles.ActualSize(plan.Work);
+            var verdict = OptimizeVerifier.CompareSizes(OptimizeFiles.ActualSize(plan.Source), measured);
+            if (verdict != SizeVerdict.Smaller)
+            {
+                return Save(Record(OptimizeState.NoSaving, NoSaving(verdict), measured ?? 0, used.Name));
+            }
+
+            OptimizeRecord done;
+            PlaceResult placed;
+            lock (OptimizeFiles.Gate)
+            {
+                // The last moment a stop or the off switch is heeded: from here the swap runs to its end.
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!stillOn())
+                {
+                    return TurnedOff();
+                }
+
+                // On record before a file moves: if Jellyfin stops mid-swap, this is how the next start finds the
+                // original.
+                Save(Record(OptimizeState.Swapping, null, measured!.Value, used.Name));
+                placed = OptimizeFiles.Place(plan, stamp, measured.Value);
+                if (placed.Stranded)
+                {
+                    keepWork = true;
+                    try
+                    {
+                        _journal.Save(Record(OptimizeState.Swapping, placed.Problem, measured.Value, used.Name));
+                    }
+                    catch (IOException)
+                    {
+                        // The record already there says the same without the reason.
+                    }
+
+                    throw new OptimizeStopException(placed.Problem!);
+                }
+
+                done = placed.Placed
+                    ? Record(OptimizeState.Done, null, placed.OptimizedSize!.Value, used.Name)
+                    : placed.Problem is not null
+                        ? Record(OptimizeState.Failed, placed.Problem, placed.OptimizedSize ?? 0, used.Name)
+                        : Record(OptimizeState.NoSaving, NoSaving(placed.Verdict), placed.OptimizedSize ?? 0, used.Name);
+                Save(done);
+            }
+
+            if (placed.Placed)
+            {
+                Notify(plan);
+                if (_logger.IsEnabled(LogLevel.Information))
+                {
+                    _logger.LogInformation("Lumen optimized {Name}: {Before} to {After} bytes with {Encoder}", file.Name, stamp.Size, done.OptimizedSize, used.Name);
+                }
+            }
+
+            return new FileOutcome(done);
+        }
+    }
+
+    private static string NoSaving(SizeVerdict verdict) => verdict switch
+    {
+        SizeVerdict.Larger => "The optimized file came out bigger than the original, so the original was kept.",
+        SizeVerdict.Equal => "The optimized file came out the same size as the original, so the original was kept.",
+        _ => "The file sizes couldn't be read to compare them, so the original was kept.",
+    };
+
+    private void Log(OptimizeEncoder with, OptimizePlan plan, string why)
+    {
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            _logger.LogInformation("Lumen optimizer: {Encoder} didn't do for {Path}: {Why}", with.Name, plan.Source, why);
+        }
+    }
+
+    private async Task<(ToolResult Result, bool TooBig, bool Off)> EncodeAsync(
+        string ffmpeg,
+        OptimizePlan plan,
+        OptimizeSettings settings,
+        OptimizeEncoder with,
+        MediaFacts source,
+        long sourceSize,
+        Action<double> progress,
+        Func<bool> stillOn,
+        CancellationToken cancellationToken)
+    {
+        var job = new OptimizeJob(plan.Source, plan.Work, settings.Codec, with, source.BitDepth, _host.Threads, settings.Codec, source.VideoOrdinal, source.SubtitleCodecs);
+        var reader = new OptimizeProgress();
+        var grown = false;
+        var off = false;
+        var looked = _time.GetTimestamp();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
+        {
+            var result = await _tools.RunAsync(
+                ffmpeg,
+                OptimizeCommand.Build(job),
+                line =>
+                {
+                    // The encode is most of the work; the decode check takes the rest of the bar.
+                    if (reader.Read(line) is { } seconds && source.Seconds is > 0)
+                    {
+                        progress(Math.Min(85, seconds / source.Seconds.Value * 85));
+                    }
+
+                    // Once it's as big as the original it can't save anything: no reason to finish it. Looked at by
+                    // the clock, not by what FFmpeg reports, so a file with no usable timestamps is watched too.
+                    if (grown || off || (line.StartsWith("progress=", StringComparison.Ordinal) is false && _time.GetElapsedTime(looked) < GrowthCheck))
+                    {
+                        return;
+                    }
+
+                    looked = _time.GetTimestamp();
+                    if (!stillOn())
+                    {
+                        // Turned off and saved: the encode ends now rather than hours from now.
+                        off = true;
+                        stop.Cancel();
+                    }
+                    else if (FileStamp.Of(plan.Work) is { } work && work.Size >= sourceSize)
+                    {
+                        grown = true;
+                        stop.Cancel();
+                    }
+                },
+                EncodeQuietLimit,
+                stop.Token).ConfigureAwait(false);
+            return (result, false, false);
+        }
+        catch (OperationCanceledException) when ((grown || off) && !cancellationToken.IsCancellationRequested)
+        {
+            return (new ToolResult(-1, string.Empty, string.Empty, 0, false), grown, off);
+        }
+    }
+
+    /// <summary>What ffprobe says of a file (null when it can't read it), and whether it never got to say: it didn't
+    /// start, or hung.</summary>
+    private async Task<(MediaFacts? Facts, bool Unrun)> ProbeAsync(string ffprobe, string path, CancellationToken cancellationToken)
+    {
+        var result = await _tools.RunAsync(ffprobe, OptimizeCommand.Probe(path), null, ProbeLimit, cancellationToken).ConfigureAwait(false);
+        return (result.Ok ? OptimizeProbe.Parse(result.Output) : null, result.ExitCode < 0 || result.Stalled);
+    }
+
+    /// <summary>What a full decode found: how many errors it printed (null when it didn't run to the end), how many
+    /// video frames it counted (null when it didn't say), and whether it never ran properly: it didn't start, or hung.</summary>
+    private async Task<(int? Errors, long? Frames, bool Unrun)> DecodeAsync(string ffmpeg, string path, double? seconds, Action<double> progress, CancellationToken cancellationToken)
+    {
+        var reader = new OptimizeProgress();
+        var result = await _tools.RunAsync(
+            ffmpeg,
+            OptimizeCommand.DecodeCheck(path),
+            line =>
+            {
+                if (reader.Read(line) is { } at && seconds is > 0)
+                {
+                    progress(85 + Math.Min(15, at / seconds.Value * 15));
+                }
+            },
+            EncodeQuietLimit,
+            cancellationToken).ConfigureAwait(false);
+        return (result.Ok ? result.ErrorLines : null, reader.Frames, result.ExitCode < 0 || result.Stalled);
+    }
+
+    private FileOutcome Save(OptimizeRecord record)
+    {
+        try
+        {
+            _journal.Save(record);
+            return new FileOutcome(record);
+        }
+        catch (IOException e)
+        {
+            // Without the journal nothing may be moved, and what was moved is found again from the record already
+            // written when Jellyfin next starts.
+            throw new OptimizeStopException($"Lumen couldn't write its optimizer history, so it stopped: {e.Message}", e);
+        }
+    }
+
+    private void Notify(OptimizePlan plan)
+    {
+        try
+        {
+            _host.FileChanged(plan.Final);
+            if (plan.Original is not null && !string.Equals(plan.Final, plan.Source, StringComparison.Ordinal))
+            {
+                _host.FileChanged(plan.Source);
+            }
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException)
+        {
+            // Jellyfin finds the change at its next library scan instead.
+            _logger.LogWarning("Lumen couldn't tell Jellyfin that {Path} changed: {Message}", plan.Final, e.Message);
+        }
+    }
+}

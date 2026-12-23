@@ -1,0 +1,279 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Jellyfin.Plugin.Lumen.Storage;
+using MediaBrowser.Common.Configuration;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.Lumen.Optimize;
+
+/// <summary>Where one file's optimizing stands.</summary>
+public enum OptimizeState
+{
+    /// <summary>The swap was about to start or under way when this was written: if it's still here when Jellyfin starts,
+    /// the swap was interrupted and is put right from what's on disk.</summary>
+    Swapping,
+
+    /// <summary>The new file is in place, and the original kept (until it's deleted).</summary>
+    Done,
+
+    /// <summary>The new file wasn't smaller, or its size couldn't be told: the original stays, untouched.</summary>
+    NoSaving,
+
+    /// <summary>The encode or one of its checks failed, or the run was cut short: the original stays, untouched.</summary>
+    Failed,
+
+    /// <summary>An admin put the original back.</summary>
+    Undone,
+}
+
+/// <summary>The optimizer's record of what it has done.</summary>
+public interface IOptimizeJournal
+{
+    /// <summary>Gets a value indicating whether the journal could be read. When it couldn't, nothing is optimized: the
+    /// file on disk may hold the only record of where originals are.</summary>
+    bool Usable { get; }
+
+    /// <summary>Every record, oldest first.</summary>
+    IReadOnlyList<OptimizeRecord> All();
+
+    OptimizeRecord? Find(string id);
+
+    /// <summary>Adds a record, or replaces the one with its id. Written to disk before it returns.</summary>
+    /// <exception cref="IOException">The journal couldn't be written: the caller mustn't go on to move files.</exception>
+    void Save(OptimizeRecord record);
+
+    /// <summary>Adds or replaces several records in one write.</summary>
+    /// <exception cref="IOException">The journal couldn't be written.</exception>
+    void SaveAll(IReadOnlyList<OptimizeRecord> records);
+
+    /// <summary>What the journal knows of a file that would stop it being a candidate for a codec.</summary>
+    Func<StorageFile, OptimizeSkip> History(string codec);
+}
+
+/// <summary>What Lumen did with one file: enough to say so, to not do it twice, and to undo it.</summary>
+/// <param name="Id">The job's id.</param>
+/// <param name="ItemId">The title's item id.</param>
+/// <param name="Name">"Heat (1995)".</param>
+/// <param name="Source">Where the original was in the library.</param>
+/// <param name="Final">Where the optimized file is (or would have gone).</param>
+/// <param name="Original">Where the original was moved aside to; null when the library was left alone.</param>
+/// <param name="Work">The job's work file.</param>
+/// <param name="SourceSize">The original's bytes.</param>
+/// <param name="OptimizedSize">The new file's bytes; 0 when there never was one.</param>
+/// <param name="FromCodec">The original's video codec.</param>
+/// <param name="ToCodec">The codec asked for.</param>
+/// <param name="Encoder">The FFmpeg encoder used.</param>
+/// <param name="State">Where it stands.</param>
+/// <param name="Reason">Why, for NoSaving and Failed.</param>
+/// <param name="At">When it got to this state.</param>
+/// <param name="OriginalDeletedAt">When the kept original was deleted; null while it's kept.</param>
+/// <param name="Retry">Whether the file is to be tried again although this attempt failed, saved nothing or was undone:
+/// the failure was a passing one (an interrupted run or swap), or an admin asked.</param>
+public sealed record OptimizeRecord(
+    string Id,
+    Guid ItemId,
+    string Name,
+    string Source,
+    string Final,
+    string? Original,
+    string Work,
+    long SourceSize,
+    long OptimizedSize,
+    string FromCodec,
+    string ToCodec,
+    string Encoder,
+    OptimizeState State,
+    string? Reason,
+    DateTimeOffset At,
+    DateTimeOffset? OriginalDeletedAt = null,
+    bool Retry = false)
+{
+    /// <summary>Gets a value indicating whether the original is still kept aside, to be put back or deleted.</summary>
+    [JsonIgnore]
+    public bool OriginalKept => State == OptimizeState.Done && Original is not null && OriginalDeletedAt is null;
+
+    /// <summary>Gets a value indicating whether the optimized file is a copy in another folder, the library's own
+    /// file left where it was.</summary>
+    [JsonIgnore]
+    public bool Copy => State == OptimizeState.Done && Original is null;
+
+    /// <summary>Gets the bytes this file's optimizing freed, or will once its original is deleted. A copy in another
+    /// folder frees nothing: the library's file is still there.</summary>
+    [JsonIgnore]
+    public long Saved => State == OptimizeState.Done && Original is not null ? Math.Max(0, SourceSize - OptimizedSize) : 0;
+}
+
+/// <summary>
+/// Keeps the records in a JSON file in Jellyfin's data folder. It's written before files are moved and again after, so
+/// an interrupted swap is always on record, and it's never overwritten when it can't be read.
+/// </summary>
+public sealed class OptimizeJournal : IOptimizeJournal
+{
+    private static readonly JsonSerializerOptions Json = new() { Converters = { new JsonStringEnumConverter() } };
+    private readonly Lock _lock = new();
+    private readonly string _path;
+    private readonly ILogger<OptimizeJournal> _logger;
+    private List<OptimizeRecord>? _records;
+    private bool _unreadable;
+
+    public OptimizeJournal(IApplicationPaths paths, ILogger<OptimizeJournal> logger)
+        : this(Path.Combine(paths.DataPath, "lumen", "optimize.json"), logger)
+    {
+    }
+
+    internal OptimizeJournal(string path, ILogger<OptimizeJournal> logger)
+    {
+        _path = path;
+        _logger = logger;
+    }
+
+    public bool Usable
+    {
+        get
+        {
+            lock (_lock)
+            {
+                Records();
+                return !_unreadable;
+            }
+        }
+    }
+
+    public IReadOnlyList<OptimizeRecord> All()
+    {
+        lock (_lock)
+        {
+            return Records().ToList();
+        }
+    }
+
+    public OptimizeRecord? Find(string id)
+    {
+        lock (_lock)
+        {
+            return Records().Find(r => r.Id == id);
+        }
+    }
+
+    public void Save(OptimizeRecord record) => SaveAll([record]);
+
+    public void SaveAll(IReadOnlyList<OptimizeRecord> records)
+    {
+        lock (_lock)
+        {
+            var current = Records();
+            if (_unreadable)
+            {
+                throw new IOException($"Lumen's optimizer history at {_path} couldn't be read, so it isn't being changed.");
+            }
+
+            var next = current.ToList();
+            foreach (var record in records)
+            {
+                var at = next.FindIndex(r => r.Id == record.Id);
+                if (at >= 0)
+                {
+                    next[at] = record;
+                }
+                else
+                {
+                    next.Add(record);
+                }
+            }
+
+            Write(next);
+            _records = next;
+        }
+    }
+
+    public Func<StorageFile, OptimizeSkip> History(string codec)
+    {
+        var bySource = new Dictionary<string, OptimizeRecord>(OptimizePaths.Comparer);
+        var byFinal = new Dictionary<string, OptimizeRecord>(OptimizePaths.Comparer);
+        foreach (var record in All())
+        {
+            // Oldest first, so the newest record for a path is the one left.
+            bySource[record.Source] = record;
+            if (record.State == OptimizeState.Done)
+            {
+                byFinal[record.Final] = record;
+            }
+        }
+
+        return file =>
+        {
+            if (file.Path is null)
+            {
+                return OptimizeSkip.None;
+            }
+
+            // The optimized file itself, should the rules not already leave it alone.
+            if (byFinal.TryGetValue(file.Path, out var done) && done.OptimizedSize == file.Size)
+            {
+                return OptimizeSkip.AlreadyOptimized;
+            }
+
+            // A record is about the file it was made for: one of another size at the same path is a different file.
+            if (!bySource.TryGetValue(file.Path, out var record) || record.SourceSize != file.Size)
+            {
+                return OptimizeSkip.None;
+            }
+
+            return record.State switch
+            {
+                OptimizeState.Undone when !record.Retry => OptimizeSkip.Undone,
+
+                // Jellyfin's database can still describe the original for a while after the optimized file took its
+                // place (or went to another folder): either way this file is done.
+                OptimizeState.Done or OptimizeState.Swapping => OptimizeSkip.AlreadyOptimized,
+                OptimizeState.Failed or OptimizeState.NoSaving when record.ToCodec == codec && !record.Retry => OptimizeSkip.TriedBefore,
+                _ => OptimizeSkip.None,
+            };
+        };
+    }
+
+    private List<OptimizeRecord> Records()
+    {
+        if (_records is not null)
+        {
+            return _records;
+        }
+
+        try
+        {
+            _records = File.Exists(_path)
+                ? JsonSerializer.Deserialize<List<OptimizeRecord>>(File.ReadAllText(_path), Json) ?? throw new JsonException("It holds no list of records.")
+                : [];
+
+            // A record without its paths can't be acted on, and dropping it would lose where an original is.
+            if (_records.Exists(r => r is not { Id: not null, Source: not null, Final: not null, Work: not null, Name: not null }))
+            {
+                throw new JsonException("One of its records is incomplete.");
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // Left exactly as it is: it may be the only record of where kept originals are.
+            _logger.LogError("Lumen couldn't read its optimizer history at {Path}, so the optimizer won't run: {Message}", _path, e.Message);
+            _unreadable = true;
+            _records = [];
+        }
+
+        return _records;
+    }
+
+    private void Write(List<OptimizeRecord> records)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        var temp = _path + ".tmp";
+        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(stream, records, Json);
+
+            // On the disk before the move: a power cut then can't leave an empty file in place of the old one.
+            stream.Flush(true);
+        }
+
+        File.Move(temp, _path, true);
+    }
+}

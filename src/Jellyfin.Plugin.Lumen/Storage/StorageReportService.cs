@@ -23,6 +23,7 @@ public sealed class StorageReportService : IDisposable
     private readonly CancellationTokenSource _stopping = new();
     private readonly Lock _lock = new();
     private StorageReportDto? _report;
+    private IReadOnlyList<StorageFile>? _files;
     private Task? _running;
     private DateTimeOffset? _failedAt;
     private bool _disposed;
@@ -37,7 +38,13 @@ public sealed class StorageReportService : IDisposable
     /// <summary>The report, or where its scan has got to.</summary>
     /// <param name="refresh">Scan again even if the report is fresh (unless a scan is already running).</param>
     /// <param name="cancellationToken">Stops waiting for the scan; the scan itself carries on for the next request.</param>
-    public async Task<StorageStatusDto> GetAsync(bool refresh, CancellationToken cancellationToken)
+    public async Task<StorageStatusDto> GetAsync(bool refresh, CancellationToken cancellationToken) =>
+        (await GetScanAsync(refresh, cancellationToken).ConfigureAwait(false)).Status;
+
+    /// <summary>As <see cref="GetAsync"/>, with the files behind the report (null until the first scan finishes).</summary>
+    /// <param name="refresh">Scan again even if the report is fresh (unless a scan is already running).</param>
+    /// <param name="cancellationToken">Stops waiting for the scan; the scan itself carries on for the next request.</param>
+    public async Task<(StorageStatusDto Status, IReadOnlyList<StorageFile>? Files)> GetScanAsync(bool refresh, CancellationToken cancellationToken)
     {
         Task? running;
         lock (_lock)
@@ -60,12 +67,12 @@ public sealed class StorageReportService : IDisposable
         {
             if (_running is not null)
             {
-                return new StorageStatusDto(StorageState.Computing, _report, null);
+                return (new StorageStatusDto(StorageState.Computing, _report, null), _files);
             }
 
             return _failedAt is not null
-                ? new StorageStatusDto(StorageState.Failed, _report, "Couldn't read the libraries. Try again in a moment.")
-                : new StorageStatusDto(StorageState.Ready, _report, null);
+                ? (new StorageStatusDto(StorageState.Failed, _report, "Couldn't read the libraries. Try again in a moment."), _files)
+                : (new StorageStatusDto(StorageState.Ready, _report, null), _files);
         }
     }
 
@@ -104,10 +111,11 @@ public sealed class StorageReportService : IDisposable
         await Task.Yield();
         try
         {
-            var report = await Task.Run(() => _scanner.Scan(token), token).ConfigureAwait(false);
+            var scan = await Task.Run(() => _scanner.Scan(token), token).ConfigureAwait(false);
             lock (_lock)
             {
-                _report = report;
+                _report = scan.Report;
+                _files = scan.Files;
                 _failedAt = null;
             }
         }

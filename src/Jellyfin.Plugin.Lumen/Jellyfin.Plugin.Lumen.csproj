@@ -17,6 +17,7 @@
     <EmbeddedResource Include="Configuration\configPage.html" />
     <!-- The client's icons are Lucide's: their license notice goes wherever the plugin does (README, License). -->
     <EmbeddedResource Include="..\..\LICENSES\lucide.txt" LogicalName="Lumen.Licenses.lucide.txt" />
+    <EmbeddedResource Include="..\..\LICENSES\optimisarr.txt" LogicalName="Lumen.Licenses.optimisarr.txt" />
   </ItemGroup>
   <PropertyGroup>
     <ClientDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'client'))</ClientDir>

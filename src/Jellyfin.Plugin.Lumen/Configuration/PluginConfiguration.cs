@@ -84,6 +84,34 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool RememberAudio { get; set; } = true;
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the library optimizer may re-encode files. Off, nothing is re-encoded
+    /// or replaced: its preview (what optimizing would save, read from Jellyfin's database) still works, and so do
+    /// undoing or cleaning up after what it did while it was on.
+    /// </summary>
+    public bool OptimizeEnabled { get; set; }
+
+    /// <summary>Gets or sets the codec video is optimized to: <c>hevc</c> or <c>h264</c>.</summary>
+    public string OptimizeCodec { get; set; } = "hevc";
+
+    /// <summary>Gets or sets how video is encoded: <c>auto</c>, <c>hardware</c> or <c>software</c>.</summary>
+    public string OptimizeEncoder { get; set; } = "auto";
+
+    /// <summary>
+    /// Gets or sets how many days a replaced original is kept before it's deleted; 0 (the default) keeps it until an
+    /// admin deletes it.
+    /// </summary>
+    public int OptimizeOriginalsDays { get; set; }
+
+    /// <summary>
+    /// Gets or sets where optimized files go: <c>library</c> (in the original's place, the original moved aside) or
+    /// <c>folder</c> (under <see cref="OptimizeFolder"/>, the library left alone).
+    /// </summary>
+    public string OptimizeLocation { get; set; } = "library";
+
+    /// <summary>Gets or sets the folder optimized files go in when <see cref="OptimizeLocation"/> is <c>folder</c>.</summary>
+    public string? OptimizeFolder { get; set; }
+
     public HeroSource HeroSource { get; set; } = HeroSource.RecentlyAdded;
 
     public Guid? HeroCollectionId { get; set; }
