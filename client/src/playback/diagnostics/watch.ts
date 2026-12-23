@@ -11,7 +11,7 @@ import { webPluginDeps } from '../../compat/webPlugin';
 import { getPlaybackManager, type Player, type PlayerState } from '../../compat/playbackManager';
 import type { ViewContext } from '../../views/context';
 import { findOwnSession } from '../play';
-import { startingInfo, type StartingInfo } from '../starting';
+import { starts } from '../starting';
 import {
   errorName,
   type Outcome,
@@ -31,9 +31,14 @@ const TICK_MS = 1000;
 export const RETRY_WAIT_MS = 6000;
 /** Long enough for a server that converts slowly: it isn't an error, only worth saying. */
 export const STALL_MS = 45_000;
+/** Ticks without a video before playback is over. Longer after a failure: a slow server leaves a gap before its retry. */
+const GONE_TICKS = 3;
+const GONE_TICKS_FAILED = 10;
 /** Ticks with nothing playing before the watch rests until the next stream loads. */
 const IDLE_TICKS = 60;
 const MAX_PROBLEMS = 5;
+/** The stream of a failure whose player was never named: no other stream's. */
+const REPLACED = 'replaced';
 /** Enough progress to be playback. */
 const MOVED_S = 0.25;
 
@@ -70,8 +75,12 @@ let waited = 0;
 let failedStream: string | undefined;
 /** The <video> it was on: with no stream yet, that's what tells it's still the same playback. */
 let failedVideo = 0;
-/** The loading screen that was up when the title first failed: a newer one is another Play click's. */
-let failedStart: StartingInfo | null = null;
+/** The Play click it came from. */
+let failedStart = 0;
+/** Its error then: gone once something else loads there. */
+let failedError: MediaError | null = null;
+/** The last failure's title is a guess: the server isn't told until it's known. */
+let guessed = false;
 
 /** The stream playing now, and how far it has got. */
 let last: Playing | null = null;
@@ -87,13 +96,16 @@ let early: {
   kind: ProblemKind;
   code: string;
   video: HTMLVideoElement;
+  error: MediaError;
+  /** The title, when the address says. */
+  item: string | undefined;
   ticks: number;
-  starting: StartingInfo | null;
+  play: number;
 } | null = null;
 
 /** What `listen` already listens to. */
 let listening = new WeakSet<object>();
-/** jellyfin-web makes a new <video> for each playback. A direct play has no session id to tell it from the last one. */
+/** jellyfin-web makes a new <video> for each playback, but keeps it from one queued title to the next. A direct play has no session id to tell it from the last one. */
 let videos = new WeakMap<HTMLVideoElement, number>();
 let videoCount = 0;
 
@@ -137,24 +149,33 @@ export const currentReport = (item: string | undefined): Report | null =>
 /** Whether `r` is still about what's playing: not once playback has ended or another title has started. */
 export const isLive = (r: Report): boolean => report === r;
 
-/** The player `r` left dead, or null when playback has moved on since: a player outlives one title. */
-export function deadPlayer(r: Report): Player | null {
+/**
+ * The playback `r` left dead on the page, or null when it has moved on since: a player outlives one title. Its `player`
+ * is null when jellyfin-web never named one.
+ */
+export function deadPlayback(r: Report): { player: Player | null } | null {
   const now = read();
-  if (!now) return null;
-  const dead = report === r && !settled && r.outcome === 'notRetried' && now.stream === failedStream;
-  return dead && theVideo()?.error ? now.player : null;
+  const video = theVideo();
+  const dead =
+    report === r &&
+    !settled &&
+    r.outcome === 'notRetried' &&
+    !!video?.error &&
+    videoNumber(video) === failedVideo &&
+    // Named since: still the same <video>.
+    (failedStream === undefined || now?.stream === failedStream);
+  return dead ? { player: now?.player ?? null } : null;
 }
 
-/** Whether Play has been clicked again since the title failed, and that playback is still being prepared. */
-export const startedSince = (): boolean => !!startingInfo() && startingInfo() !== failedStart;
+/** Whether Play has been clicked again since the title failed. */
+export const startedSince = (): boolean => starts !== failedStart;
 
-/** Forgets the report: the next failure is a new one. */
+/** Forgets the report: the next failure is a new one. Not `early`: that may be the next playback's. */
 export function forget(): void {
   report = null;
   reportItem = failedStream = undefined;
   settled = true;
   told = false;
-  early = null;
 }
 
 /** Not util/uuid.ts: shared with the trailer preview's file, it would become a download of its own. */
@@ -162,7 +183,7 @@ const newId = (): string =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 function send(): void {
-  if (ctx && report && reportItem) sendReport(ctx.client, reportId, reportItem, report);
+  if (ctx && report && reportItem && !guessed) sendReport(ctx.client, reportId, reportItem, report);
 }
 
 /** What became of the problem. Sent as it changes: the page can be closed before the end is known. */
@@ -172,36 +193,41 @@ function setOutcome(outcome: Outcome): void {
   send();
 }
 
-/** Adds what the server says it sends for a converted stream. Looked up later, so never for a stream since replaced. */
+/**
+ * Adds what the server says it sends for a converted stream, and sends the report again with it: the report itself
+ * doesn't wait, as playback may be closed first. Looked up later, so never for a stream since replaced.
+ */
 async function addSent(facts: StreamFacts, of: string): Promise<void> {
   if (facts.method !== 'Transcode' || !ctx) return;
-  await findOwnSession(ctx.api, ctx.client).then(
-    (session) => {
-      if (session?.TranscodingInfo && read()?.stream === of) facts.sent = sentFacts(session.TranscodingInfo);
-    },
-    () => undefined,
-  );
+  const about = report;
+  const session = await findOwnSession(ctx.api, ctx.client).catch(() => undefined);
+  if (!session?.TranscodingInfo || report !== about || read()?.stream !== of) return;
+  facts.sent = sentFacts(session.TranscodingInfo);
+  send();
 }
 
 function add(
   kind: ProblemKind,
   code: string | undefined,
   video: HTMLVideoElement | null,
-  now: Playing | null = read(),
-  starting = startingInfo(),
+  now: Pick<Playing, 'state' | 'stream'> | null = read(),
+  play = starts,
 ): void {
   const state = now?.state ?? {};
-  const item = state.NowPlayingItem?.Id ?? itemInAddress(video);
+  // A converted stream that has no name yet is most likely the retry of the title that just failed.
+  const known = state.NowPlayingItem?.Id ?? itemInAddress(video);
+  const item = known ?? (settled ? undefined : reportItem);
   const before = report?.problems[report.problems.length - 1];
-  if (before && !settled && before.kind === kind && before.code === code && failedStream === now?.stream) {
+  const again = !settled && failedStream === now?.stream && (!!now || failedVideo === videoNumber(video));
+  if (before && again && before.kind === kind && before.code === code) {
     before.count++;
     return;
   }
-  if (!report || reportItem !== item || report.outcome === 'gaveUp') {
+  if (!report || play !== failedStart || reportItem !== item || report.outcome === 'gaveUp') {
     report = { at: new Date(), problems: [], outcome: 'checking' };
     reportItem = item;
     reportId = newId();
-    failedStart = starting;
+    failedStart = play;
   }
   const facts = streamFacts(state);
   // The converted stream's own time starts at 0 wherever it begins: jellyfin-web's position adds where that was.
@@ -222,6 +248,8 @@ function add(
   waited = 0;
   failedStream = now?.stream;
   failedVideo = videoNumber(video);
+  failedError = video?.error ?? null;
+  guessed = !known;
   send();
   if (now) void addSent(facts, now.stream);
   start();
@@ -241,9 +269,12 @@ function mediaError(video: HTMLVideoElement): void {
   seenError = error;
   const kind = error.code === 2 ? 'network' : error.code === 3 ? 'decoder' : 'unsupported';
   const code = errorName(error.message) ?? `MediaError ${error.code}`;
-  if (read()) add(kind, code, video);
+  const now = read();
+  // An earlier one that's still waiting goes first.
+  settleEarly(video, now);
+  if (now) add(kind, code, video, now);
   else {
-    early = { kind, code, video, ticks: 0, starting: startingInfo() };
+    early = { kind, code, video, error, item: itemInAddress(video), ticks: 0, play: starts };
     start();
   }
 }
@@ -251,11 +282,16 @@ function mediaError(video: HTMLVideoElement): void {
 /** Reports an early error once the player has a name, or without one when jellyfin-web never gets that far. */
 function settleEarly(video: HTMLVideoElement, now: Playing | null): void {
   if (!early) return;
-  if (early.video !== video) early = null;
-  else if (now || ++early.ticks * TICK_MS >= RETRY_WAIT_MS) {
-    const { kind, code, ticks, starting } = early;
+  const { kind, code, ticks, play, item } = early;
+  if (early.video !== video || early.error !== video.error) {
+    // Something else has loaded since. For the same title that's the retry: the error was the stream's before it.
     early = null;
-    add(kind, code, video, now, starting);
+    if (!item) return;
+    add(kind, code, null, { state: { NowPlayingItem: { Id: item } }, stream: REPLACED }, play);
+    if (play !== starts || (now && item !== now.state.NowPlayingItem?.Id)) forget();
+  } else if (now || ++early.ticks * TICK_MS >= RETRY_WAIT_MS) {
+    early = null;
+    add(kind, code, video, now, play);
     waited = ticks * TICK_MS;
   }
 }
@@ -309,8 +345,9 @@ function listen(player: Player | null): void {
 function nameStream(now: Playing): void {
   failedStream = now.stream;
   reportItem ??= now.state.NowPlayingItem?.Id;
-  report!.problems[report!.problems.length - 1]!.stream = streamFacts(now.state);
+  const facts = (report!.problems[report!.problems.length - 1]!.stream = streamFacts(now.state));
   send();
+  void addSent(facts, now.stream);
 }
 
 function tick(): void {
@@ -320,11 +357,13 @@ function tick(): void {
     listen(now.player);
     last = now;
   }
+  // Play was clicked again: whatever comes of that, it isn't the failed playback recovering.
+  if (report && startedSince()) forget();
   if (!video || remote() || (!now && !video.getAttribute('src'))) {
     // Over: playing the same title again starts afresh.
-    if (++idle === 3) {
+    if (++idle >= (settled ? GONE_TICKS : GONE_TICKS_FAILED)) {
       forget();
-      last = null;
+      early = last = null;
       stream = undefined;
     }
     if (idle > IDLE_TICKS) stop();
@@ -334,11 +373,11 @@ function tick(): void {
   // Another title: what became of the last one's problem won't be known.
   const item = now?.state.NowPlayingItem?.Id ?? itemInAddress(video);
   if (item && reportItem && item !== reportItem) {
-    // Its own error may have come before its name.
-    const pending = early;
+    // Taken for the last title's retry while it had no name: the error is this title's.
+    if (failedStream === undefined && failedVideo === videoNumber(video)) seenError = null;
     forget();
-    early = pending;
   }
+  if (item) guessed = false;
   mediaError(video);
   settleEarly(video, now);
   const current = now?.stream ?? `|${videoNumber(video)}`;
@@ -367,17 +406,21 @@ function tick(): void {
   // A new <video> without a name may be a retry or another title: wait until jellyfin-web says which.
   if (report && !settled && (now || failedVideo === videoNumber(video))) {
     waited += TICK_MS;
-    if (failedStream === undefined && now && failedVideo === videoNumber(video)) nameStream(now);
+    if (failedStream === undefined && now && failedVideo === videoNumber(video)) {
+      if (video.error === failedError) nameStream(now);
+      else {
+        // The retry, in the same <video>.
+        failedStream = REPLACED;
+        reportItem ??= item;
+      }
+    }
     const other = !!now && now.stream !== failedStream;
     if (moved) {
       settled = true;
       if (!other) return setOutcome('resumed');
       report.now = streamFacts(now.state);
-      report.outcome = 'recovered';
-      const recovered = report;
-      void addSent(report.now, now.stream).then(() => {
-        if (report === recovered) send();
-      });
+      setOutcome('recovered');
+      void addSent(report.now, now.stream);
       return;
     }
     const stalled = report.problems[report.problems.length - 1]?.kind === 'stall';
@@ -425,7 +468,7 @@ export function endWatch(): void {
   document.removeEventListener('loadstart', onLoad, true);
   document.removeEventListener('seeking', onSeek, true);
   forget();
-  ctx = notify = last = seenError = null;
+  ctx = notify = early = last = seenError = null;
   stream = undefined;
   everMoved = seeked = false;
   anchor = still = failedAt = waited = idle = 0;

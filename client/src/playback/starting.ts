@@ -12,6 +12,9 @@ export interface StartingInfo {
 /** Never cover the page longer than this if the player doesn't open (it clears on failure before that). */
 const MAX_MS = 30_000;
 
+/** Play clicks so far: tells one playback of a title from the next, however soon the loading screen goes. */
+export let starts = 0;
+
 let current: StartingInfo | null = null;
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -26,6 +29,7 @@ function notify(): void {
  */
 export function showStarting(info: StartingInfo): void {
   current = info;
+  starts++;
   clearTimeout(timer);
   timer = setTimeout(clearStarting, MAX_MS);
   notify();

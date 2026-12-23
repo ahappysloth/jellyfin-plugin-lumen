@@ -7,7 +7,7 @@ What Lumen records when a title won't play, what it can and can't control, and a
 - **Dashboard → Plugins → Lumen → Playback.** Every problem Lumen's web player and native TV app reported, newest first: the title, user, device, what failed, the stream, how it ended and what to try. **What keeps happening** groups repeats by failure, codec and device. **Copy report** leaves out users and titles.
 - **Jellyfin's log.** Search for `Playback problem`. Each problem is one line, with another when its end is known. A slow retry can add one more:
 
-  `Playback problem: Dune (2021), alice, Chrome 143, Windows. The device's decoder failed (PIPELINE_ERROR_DECODE) at 0:00 before the first frame. DirectPlay / mkv / hevc 10-bit HDR10 3840x2160 / eac3 6 ch. Result: no other stream was tried.`
+  `Playback problem: Dune (2021), alice, Chrome 143, Windows. The device's decoder failed (PIPELINE_ERROR_DECODE) at 0:00 before the first frame. DirectPlay / mkv / hevc 10-bit HDR10 3840x2160 / eac3 6 ch. Result: no further stream was tried.`
 
 The newest 200 are kept in `lumen/playback-problems.json` in Jellyfin's data folder, across restarts. **Clear** empties the list but not the log.
 
@@ -15,7 +15,7 @@ The newest 200 are kept in `lumen/playback-problems.json` in Jellyfin's data fol
 
 **Web, phone browsers and the WebView TV app.** Lumen watches the player from the moment its loading screen opens.
 
-- When the decoder fails and nothing recovers it, a **Playback problem** window says so, with **Copy details** and **Close**. Close stops the stuck player and returns to the title.
+- When the decoder fails and nothing recovers it, a **Playback problem** window says so, with **Copy details** and **Close**. Close stops the stuck player and returns to the title. In a Watch together group, or when jellyfin-web never set up its player, Close reloads the page instead, so the others in the group aren't stopped.
 - When Jellyfin tries another stream and it plays, Lumen shows nothing extra. **Playback info** in the player lists the problem and what followed.
 - After 45 seconds with no progress, Lumen says so and offers the details. Lumen reports a stall as a stall. It never calls one a decoder failure.
 
@@ -34,9 +34,9 @@ The details window also shows the local time, Lumen's build, the browser with it
 | Codecs | the file's, and those the server sent when it converts |
 | Tracks | the audio track in use, and the subtitle format or off |
 | Browser's claim | whether the browser says it can play this video |
-| Result | recovered, retrying, no other stream was tried, or gave up |
+| Result | recovered, retrying, no further stream was tried, or gave up |
 
-The device sends its report to its own Jellyfin server and nowhere else. It sends when playback fails and again as the outcome changes. The server adds the time, and takes the user from the sign-in and the title from the library. Only administrators can read the list. Each user can send 60 reports in 10 minutes. A converted stream that fails before jellyfin-web has set up its player can't be matched to a title, so the person sees it but the server isn't told.
+The device sends its report to its own Jellyfin server and nowhere else. It sends when playback fails and again as the outcome changes. The server adds the time, and takes the user from the sign-in and the title from the library. Only administrators can read the list. Each user can send 60 reports in 10 minutes. A converted stream that fails before jellyfin-web has set up its player can't be matched to a title, so the person sees it but the server isn't told. On the web, a title the server refuses to prepare isn't reported either: jellyfin-web shows its own message and no player starts.
 
 Privacy rules, enforced in `client/src/playback/diagnostics/report.ts`, `PlaybackDiagnostics.kt` and again on the server in `PlaybackProblems.cs`, with tests:
 

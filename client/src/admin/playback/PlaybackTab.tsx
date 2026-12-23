@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { formatDateTime } from '../../util/locale';
 import type { AdminApi } from '../adminApi';
 import { Card } from '../controls';
@@ -82,6 +82,7 @@ export function PlaybackTab({
   const [message, setMessage] = useState('');
   const [manual, setManual] = useState<string | null>(null);
   const [shown, setShown] = useState(PAGE);
+  const refresh = useRef<HTMLButtonElement>(null);
 
   const run = async (work: () => Promise<void>, failed: string): Promise<void> => {
     setBusy(true);
@@ -102,13 +103,17 @@ export function PlaybackTab({
   }, []);
 
   const clear = (): void => {
+    if (busy) return;
     if (!confirm('Clear the list of playback problems? Jellyfin’s log keeps its lines.')) return;
+    // Clear is disabled once the list is empty, and a TV's D-pad would be left nowhere.
+    refresh.current?.focus();
     void run(async () => {
       await api.clearPlaybackProblems();
       setProblems([]);
     }, "Couldn't clear the list.");
   };
   const onCopy = async (): Promise<void> => {
+    if (busy) return;
     const text = problemsText(problems!);
     const ok = await copy(text);
     setManual(ok ? null : text);
@@ -135,7 +140,7 @@ export function PlaybackTab({
     >
       <Card
         title="Playback problems"
-        intro="When a video fails or stops moving in Lumen, on the web or Lumen's TV app, it's listed here and in Jellyfin's log as “Playback problem”. Other Jellyfin apps don't report theirs. The newest 200 are kept."
+        intro="When a video fails or stops moving in Lumen, on the web or Lumen's TV app, it's listed here and in Jellyfin's log as “Playback problem”. Other Jellyfin apps don't report theirs, and a video the server refuses before it starts isn't listed for the web. The newest 200 are kept."
       >
         <div class="lmna-health__bar">
           <p class="lmna-health__summary" role="status">
@@ -148,13 +153,32 @@ export function PlaybackTab({
                     : `${problems.length} reported. ${unresolved} not known to have recovered.`))}
           </p>
           <div class="lmna-health__actions">
-            <button type="button" class="lmna-btn" disabled={busy} onClick={() => void load()}>
+            {/* While it's busy they stay focusable: a disabled button loses the focus, and a TV's D-pad its place. */}
+            <button
+              ref={refresh}
+              type="button"
+              class="lmna-btn"
+              aria-disabled={busy || undefined}
+              onClick={() => !busy && void load()}
+            >
               Refresh
             </button>
-            <button type="button" class="lmna-btn" disabled={busy || none} onClick={() => void onCopy()}>
+            <button
+              type="button"
+              class="lmna-btn"
+              disabled={none}
+              aria-disabled={busy || undefined}
+              onClick={() => void onCopy()}
+            >
               Copy report
             </button>
-            <button type="button" class="lmna-btn" disabled={busy || none} onClick={clear}>
+            <button
+              type="button"
+              class="lmna-btn"
+              disabled={none}
+              aria-disabled={busy || undefined}
+              onClick={clear}
+            >
               Clear
             </button>
           </div>

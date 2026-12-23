@@ -59,7 +59,7 @@ public static partial class PlaybackProblems
         ["retrying"] = "another stream was requested",
         ["recovered"] = "another stream played",
         ["resumed"] = "the same stream played on",
-        ["notRetried"] = "no other stream was tried",
+        ["notRetried"] = "no further stream was tried",
         ["gaveUp"] = "playback ended",
     };
 
@@ -87,7 +87,7 @@ public static partial class PlaybackProblems
     {
         var failure = problem.Failures[^1];
         var time = TimeSpan.FromSeconds(failure.Position);
-        var position = time.TotalHours >= 1 ? time.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture) : time.ToString(@"m\:ss", CultureInfo.InvariantCulture);
+        var position = time.TotalHours >= 1 ? string.Create(CultureInfo.InvariantCulture, $"{(int)time.TotalHours}:{time:mm\\:ss}") : time.ToString(@"m\:ss", CultureInfo.InvariantCulture);
         string?[] stream = [failure.Method, failure.Container, failure.Video, failure.Audio, failure.Decoder];
         var facts = string.Join(" / ", stream.Where(s => !string.IsNullOrEmpty(s)));
         return string.Concat(

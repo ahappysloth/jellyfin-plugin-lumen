@@ -38,7 +38,7 @@ export const diagnosticsStrings = {
     retrying: 'another stream was requested and has not started yet',
     recovered: 'another stream is playing',
     resumed: 'playback continued on the same stream',
-    notRetried: 'no other stream was tried',
+    notRetried: 'no further stream was tried',
     gaveUp: 'playback ended',
   },
   stalled: 'Playback has stopped moving.',
