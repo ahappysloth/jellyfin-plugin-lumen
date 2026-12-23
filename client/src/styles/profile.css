@@ -144,15 +144,15 @@
 .lmn-profile__switch {
   display: flex;
   align-items: center;
-  gap: 12px;
   cursor: pointer;
 }
+/* A margin, not flex gap: Chromium 68 (webOS 5) and Safari 13 have no gap on flex containers. */
 .lmn-profile__switch input {
   position: relative;
   flex: none;
   width: 38px;
   height: 22px;
-  margin: 0;
+  margin: 0 12px 0 0;
   border-radius: 999px;
   background: var(--lmn-line-strong);
   cursor: inherit;
@@ -177,6 +177,10 @@
 }
 .lmn-profile__switch input:checked::after {
   transform: translateX(16px);
+}
+.lmn-profile__switch input:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .lmn-profile__switch input:focus-visible {
   outline: 2px solid var(--lmn-focus);
