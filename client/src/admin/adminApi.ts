@@ -37,6 +37,11 @@ export interface LumenConfig {
   RememberAudio?: boolean;
   SchemaVersion: number;
   ConfigVersion: number;
+  /**
+   * Which settings these are: it goes up when they're saved or reset. Sent back as loaded, so the server can refuse a
+   * save from a page that has missed a change.
+   */
+  SettingsRevision?: number;
   Enabled: boolean;
   HomeTakeover: boolean;
   DetailsTakeover: boolean;
@@ -295,10 +300,18 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
         });
         return { ok: true };
       } catch (error) {
-        // jellyfin-web's ajax rejects with the Response for status >= 400.
-        if (isResponse(error) && error.status === 400) {
+        // jellyfin-web's ajax rejects with the Response for status >= 400. 400 is a setting the server won't take;
+        // 409 is settings that were changed somewhere else after this page loaded them. Nothing was saved either way.
+        if (isResponse(error) && (error.status === 400 || error.status === 409)) {
           const body = (await error.json()) as { Errors?: string[] };
-          return { ok: false, errors: body.Errors ?? ['The configuration is invalid.'] };
+          return {
+            ok: false,
+            errors:
+              body.Errors ??
+              (error.status === 409
+                ? ['The settings were changed somewhere else after this page loaded. Reload the page.']
+                : ['The configuration is invalid.']),
+          };
         }
         throw error;
       }

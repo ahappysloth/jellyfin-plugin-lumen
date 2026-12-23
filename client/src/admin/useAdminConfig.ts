@@ -182,6 +182,8 @@ export function useAdminConfig(api: AdminApi) {
       // so the key fields are blank and a change after it compares with what's really saved.
       const sent: LumenConfig = {
         ...config,
+        // The save was one change: the next is made from it, and mustn't be refused as made from older settings.
+        SettingsRevision: (config.SettingsRevision ?? 0) + 1,
         SeerrApiKey: null,
         SeerrApiKeySet: config.SeerrApiKeySet || !!config.SeerrApiKey,
         TraktClientId: null,

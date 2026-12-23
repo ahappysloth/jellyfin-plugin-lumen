@@ -649,6 +649,26 @@ describe('AdminApp', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Accent color must look like #RRGGBB.');
   });
 
+  it('sends back which settings it loaded, and keeps the changes with the reason when they have changed since', async () => {
+    const stale =
+      "Lumen's settings were changed somewhere else after this page loaded (another tab, or another admin). Reload the page to see them, then make your change again.";
+    const api = fakeApi({
+      getConfig: vi.fn(async () => ({ ...config(), SettingsRevision: 7 })),
+      saveConfig: vi.fn(async () => ({ ok: false as const, errors: [stale] })),
+    });
+    const { container } = render(<AdminApp api={api} />);
+
+    await screen.findByText('Genre rows');
+    move('Continue Watching', 'down');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(stale);
+    expect(vi.mocked(api.saveConfig).mock.calls[0]![0].SettingsRevision).toBe(7);
+    // Nothing was saved, and nothing the admin did is thrown away.
+    expect(container.querySelector('.lmna-savebar')).toHaveClass('is-shown');
+    expect(api.getConfig).toHaveBeenCalledTimes(1);
+  });
+
   it('shows the collection picker only for the collection hero source', async () => {
     render(<AdminApp api={fakeApi()} />);
 
@@ -723,6 +743,24 @@ describe('AdminApp', () => {
       expect(screen.getByText(/Settings saved, but they couldn't be reloaded/)).toBeInTheDocument();
       expect(screen.queryByRole('alert')).toBeNull();
       expect(api.saveConfig).toHaveBeenCalledTimes(1);
+    });
+
+    it('after a save it couldn’t reload, makes the next save from the settings that save made', async () => {
+      const getConfig = vi.fn(async () => ({ ...config(), SettingsRevision: 7 }));
+      const api = fakeApi({ getConfig });
+      render(<AdminApp api={api} />);
+
+      await screen.findByText('Genre rows');
+      getConfig.mockRejectedValueOnce(new Error('x'));
+      move('Continue Watching', 'down');
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(await screen.findByRole('status')).toHaveTextContent('Settings saved.');
+
+      fireEvent.click(screen.getByRole('switch', { name: 'Replace the home screen' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(api.saveConfig).mock.calls.map(([sent]) => sent.SettingsRevision)).toEqual([7, 8]);
     });
 
     it('after a save it couldn’t reload, shows the keys as saved, and compares later changes with what was sent', async () => {

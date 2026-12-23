@@ -1,0 +1,49 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { JellyfinApiClient } from '../compat/jellyfin';
+import { createAdminApi, type LumenConfig } from './adminApi';
+
+function client(ajax: (request: { type: string; url: string; data?: string }) => Promise<unknown>) {
+  return {
+    ajax: vi.fn(ajax),
+    getUrl: (path: string) => `/${path}`,
+    getCurrentUserId: () => 'u1',
+  } as unknown as JellyfinApiClient;
+}
+
+const settings = { SchemaVersion: 1, ConfigVersion: 4, SettingsRevision: 7 } as LumenConfig;
+
+describe('saveConfig', () => {
+  it('posts the settings with the revision they were loaded at', async () => {
+    const jellyfin = client(async () => undefined);
+
+    await expect(createAdminApi(jellyfin).saveConfig(settings)).resolves.toEqual({ ok: true });
+
+    const sent = vi.mocked(jellyfin.ajax).mock.calls[0]![0] as { type: string; url: string; data: string };
+    expect([sent.type, sent.url]).toEqual(['POST', '/Lumen/Admin/Config']);
+    expect(JSON.parse(sent.data)).toMatchObject({ SettingsRevision: 7 });
+  });
+
+  it.each([
+    [400, { Errors: ['Accent color must look like #RRGGBB.'] }, 'Accent color must look like #RRGGBB.'],
+    [409, { Errors: ['Changed somewhere else.'] }, 'Changed somewhere else.'],
+    [400, {}, 'The configuration is invalid.'],
+    [409, {}, 'The settings were changed somewhere else after this page loaded. Reload the page.'],
+  ])('answers a %i with the reason, as a save that did not happen', async (status, body, reason) => {
+    const jellyfin = client(async () => {
+      throw new Response(JSON.stringify(body), { status });
+    });
+
+    await expect(createAdminApi(jellyfin).saveConfig(settings)).resolves.toEqual({
+      ok: false,
+      errors: [reason],
+    });
+  });
+
+  it('lets any other failure through', async () => {
+    const jellyfin = client(async () => {
+      throw new Response(null, { status: 500 });
+    });
+
+    await expect(createAdminApi(jellyfin).saveConfig(settings)).rejects.toBeInstanceOf(Response);
+  });
+});

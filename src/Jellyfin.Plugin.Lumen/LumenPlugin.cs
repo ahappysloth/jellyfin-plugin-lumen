@@ -57,7 +57,8 @@ public class LumenPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// Jellyfin's own <c>POST /Plugins/{id}/Configuration</c> (used by backup tools and scripts) lands here. It goes
     /// through <see cref="ILumenConfigStore.Save"/> like the admin page's saves: the stored Seerr key is kept when none
     /// is posted for the same address, the configuration is validated, and ConfigVersion is bumped so caches refresh.
-    /// An invalid configuration throws <see cref="ArgumentException"/>, which Jellyfin answers with 400.
+    /// Unlike the admin page's, a save here isn't refused for being made from older settings: a backup being restored
+    /// is exactly that. An invalid configuration throws <see cref="ArgumentException"/>, which Jellyfin answers with 400.
     /// </summary>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {

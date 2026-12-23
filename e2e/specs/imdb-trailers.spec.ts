@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { ADMIN, api, loadState, SEERR_URL, STUB_SEERR } from '../support/api';
+import { ADMIN, api, loadState, saveLumenConfig, SEERR_URL, STUB_SEERR } from '../support/api';
 import { login } from '../support/login';
 import { resetStub } from '../support/trakt';
 
@@ -38,12 +38,8 @@ async function setIds(name: string, ids: Record<string, string>): Promise<void> 
 
 async function configure(online: boolean): Promise<void> {
   const { admin, items } = loadState();
-  await api('/Lumen/Admin/Config', {
-    method: 'POST',
-    token: admin.token,
-    // Ten slides: every fixture title is one, Lumen Show among them.
-    body: { ...saved, YouTubeTrailers: online, HeroCount: 10, RequestsEnabled: true, SeerrUrl: SEERR_URL, SeerrApiKey: 'stub-key' },
-  });
+  // Ten slides: every fixture title is one, Lumen Show among them.
+  await saveLumenConfig({ ...saved, YouTubeTrailers: online, HeroCount: 10, RequestsEnabled: true, SeerrUrl: SEERR_URL, SeerrApiKey: 'stub-key' });
   // The hero gives the lookups a moment per build and takes what's known by then; asked here first, the answer is there.
   if (online) await api(`/Lumen/Items/${items[SHOW]}/Trailer`, { token: admin.token });
 }
@@ -72,10 +68,10 @@ test.beforeAll(async () => {
   await configure(true);
 });
 test.afterAll(async () => {
-  const { admin } = loadState();
   await setIds(SHOW, {});
   await setIds('Lumen Alpha', {});
-  await api('/Lumen/Admin/Config', { method: 'POST', token: admin.token, body: saved });
+  // Nothing was read if setup failed first, and posting nothing but a revision would save defaults over the fixture.
+  if (saved) await saveLumenConfig(saved);
 });
 
 /** Opens home with `first` as the first slide, previews starting at once, and the slide waiting for its trailer. */

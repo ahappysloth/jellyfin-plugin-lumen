@@ -337,6 +337,10 @@ real phone shows what the installer and the launch do.
 - [ ] On a phone (320 px wide too): every Home section's name shows whole, on two lines or more if it must, and the
       "Choose a section to add…" list stays inside the screen.
 - [ ] The save bar slides up with the first change and stays at the bottom of the window wherever you scroll, on a phone too (clear of the home indicator); after Save it says "Settings saved." and slides away. A failed save keeps it up.
+- [ ] Settings in two browser tabs: change and Save in one, then change something else and Save in the other without
+      reloading it. The second save is refused with "settings were changed somewhere else", its changes stay in the
+      form, and the first tab's values are still the saved ones. Reload it: saving works again. Resetting Web Push's
+      keys in one tab doesn't stop the other from saving.
 - [ ] Health tab (next to Settings and Storage): every group shows, each row with its status in words; the tab is kept
       across a reload in the same browser tab, and shows a red count while a row is a Problem.
 - [ ] Health: set Dashboard → Branding → Custom CSS, then Run checks again: "Branding custom CSS" is a Warning with

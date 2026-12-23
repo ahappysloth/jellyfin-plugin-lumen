@@ -93,6 +93,17 @@ export function loadState(): E2EState {
   return JSON.parse(readFileSync(STATE_FILE, 'utf8')) as E2EState;
 }
 
+/**
+ * Saves a configuration a spec has been holding since before another save: what it found, put back, or the same one
+ * with another change. Lumen refuses a save that wasn't made from the settings as they are now, so the values go as
+ * held and the revision as it is now.
+ */
+export async function saveLumenConfig(config: Record<string, unknown>): Promise<void> {
+  const { admin } = loadState();
+  const { SettingsRevision } = await api<{ SettingsRevision: number }>('/Lumen/Admin/Config', { token: admin.token });
+  await api('/Lumen/Admin/Config', { method: 'POST', token: admin.token, body: { ...config, SettingsRevision } });
+}
+
 export async function resetLumen(): Promise<void> {
   await api('/Lumen/Admin/Config/Reset', { method: 'POST', token: loadState().admin.token });
 }

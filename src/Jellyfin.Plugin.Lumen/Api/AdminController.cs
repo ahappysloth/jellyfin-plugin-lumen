@@ -47,11 +47,21 @@ public sealed class AdminController : ControllerBase
     [HttpGet("Config")]
     public ActionResult<PluginConfiguration> GetConfig() => _store.Current.WithoutSecrets();
 
+    /// <summary>
+    /// Saves the admin page's settings. 409 when they were made from settings that have changed since the page loaded
+    /// them (nothing is saved); 400 when they're invalid, or don't say which settings they were made from: the page
+    /// of a Lumen from before that was asked shows a 400's reason, and takes a 409 for a server fault.
+    /// </summary>
     [HttpPost("Config")]
     public IActionResult SaveConfig([FromBody] PluginConfiguration config)
     {
-        var result = _store.Save(config);
-        return result.Success ? NoContent() : BadRequest(new ValidationErrorsDto(result.Errors));
+        var unstated = config.SettingsRevision == 0;
+        var result = _store.Save(config, ifCurrent: true);
+        return result.Success
+            ? NoContent()
+            : result.Stale && !unstated
+                ? Conflict(new ValidationErrorsDto(result.Errors))
+                : BadRequest(new ValidationErrorsDto(result.Errors));
     }
 
     [HttpPost("Config/Reset")]
