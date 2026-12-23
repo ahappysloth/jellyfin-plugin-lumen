@@ -269,8 +269,11 @@ export function OptimizeSettings({
     setNotice('');
     try {
       const result = await action();
-      if (!result.ok) setProblems(result.errors);
-      else {
+      if (!result.ok) {
+        setProblems(result.errors);
+        // A refusal usually means the page is behind (a result changed, a job was interrupted): show what's there now.
+        activity.reload();
+      } else {
         if (starts) watchUntil.current = Date.now() + startWatchMs;
         // An action answers with the latest results only: the full list is asked for again.
         if (showAll) activity.reload();

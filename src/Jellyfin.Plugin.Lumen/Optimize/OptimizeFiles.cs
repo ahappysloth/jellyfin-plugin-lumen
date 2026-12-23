@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 namespace Jellyfin.Plugin.Lumen.Optimize;
 
 /// <summary>A file's size and when it was last written: enough to tell it's still the file that was read.</summary>
@@ -20,6 +22,12 @@ public readonly record struct FileStamp(long Size, DateTime ModifiedUtc)
     }
 }
 
+/// <summary>What became of an Undo.</summary>
+/// <param name="Problem">Why the original isn't back; null when it is.</param>
+/// <param name="Open">Whether files were moved and couldn't all be put back as they were: the Undo stays on record as
+/// begun, and is finished from what's on disk at the next run.</param>
+public readonly record struct UndoOutcome(string? Problem, bool Open = false);
+
 /// <summary>What became of a verified new file.</summary>
 /// <param name="Placed">Whether it's now at its final path (and the original, if it was to be replaced, moved aside).</param>
 /// <param name="Verdict">How its size stood against the original's, as read from disk just before.</param>
@@ -34,7 +42,8 @@ public sealed record PlaceResult(bool Placed, SizeVerdict Verdict, long? Origina
 /// The only code that moves or deletes media files. Each step is a rename or a delete of one whole file, and the rule
 /// throughout is that an original is never out of reach: it's either where the library has it or where the journal says
 /// it was moved to, until an admin (or the retention they chose) deletes it. A file is only ever taken for the original
-/// or for the optimized file when it has the size the journal recorded for it. After Optimisarr's
+/// or for the optimized file when it has the size and the <see cref="Print"/> the journal recorded for it, and a file
+/// is only ever cleared as a leftover when it's byte for byte the start of the one being moved. After Optimisarr's
 /// <c>ReplacementService</c> (GPL-3.0; see LICENSES/optimisarr.txt): the original is moved aside first, then the new
 /// file moved in, and put back if that fails.
 /// </summary>
@@ -52,6 +61,10 @@ public static class OptimizeFiles
     /// <summary>Gets the seam tests use to make one move fail, or fail after it has happened, as a dropped share
     /// does. Never set outside tests.</summary>
     internal static AsyncLocal<Action<string, string>?> MoveForTests { get; } = new();
+
+    /// <summary>Gets the seam tests use to make a rename fail as it does between two disks, so the move becomes a
+    /// copy. Never set outside tests.</summary>
+    internal static AsyncLocal<Action<string, string>?> RenameForTests { get; } = new();
 
     /// <summary>A file's bytes as the disk has them now; null when it's missing, empty or can't be read.</summary>
     public static long? ActualSize(string path) => FileStamp.Of(path) is { Size: > 0 } stamp ? stamp.Size : null;
@@ -76,10 +89,56 @@ public static class OptimizeFiles
     }
 
     /// <summary>
+    /// A file's fingerprint: its length and a hash of blocks spread evenly through it, first and last included (the
+    /// whole of a small file). Two files of one length are told apart by it without reading either end to end, so it
+    /// can be asked before every move and delete. It answers "is this still that file", not "is every byte as it
+    /// was": a change that falls between two blocks of a large file isn't seen. Null when the file is missing or
+    /// can't be read.
+    /// </summary>
+    public static string? Print(string path)
+    {
+        const int Block = 64 * 1024;
+        const int Blocks = 32;
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var length = file.Length;
+            hash.AppendData(BitConverter.GetBytes(length));
+            var buffer = new byte[Block];
+            if (length <= (long)Block * Blocks)
+            {
+                int read;
+                while ((read = file.Read(buffer)) > 0)
+                {
+                    hash.AppendData(buffer, 0, read);
+                }
+            }
+            else
+            {
+                for (var i = 0; i < Blocks; i++)
+                {
+                    // The last one ends where the file does.
+                    file.Position = i == Blocks - 1 ? length - Block : (length - Block) / (Blocks - 1) * i;
+                    file.ReadExactly(buffer);
+                    hash.AppendData(buffer);
+                }
+            }
+
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Whether a file is the start of another and no more: what a copy that was cut off leaves behind. It's how Lumen
     /// tells its own leftover from a file something else put at the same path, which is never Lumen's to delete. Shorter
-    /// than the whole file, with the same bytes at its start and at its end as the whole file has there (an empty file
-    /// counts: there is nothing in it to lose). False when either can't be read.
+    /// than the whole file, and byte for byte what the whole file starts with (an empty file counts: there is nothing
+    /// in it to lose). Read to its end, which is affordable because it's only asked after a move failed or was
+    /// interrupted. False when either can't be read.
     /// </summary>
     /// <param name="part">The file that may be a leftover.</param>
     /// <param name="whole">The file it would be a copy of.</param>
@@ -87,35 +146,47 @@ public static class OptimizeFiles
     /// to take the first one away.</param>
     public static bool IsPartOf(string part, string whole, bool orAll = false)
     {
-        const int Sample = 64 * 1024;
+        const int Chunk = 1024 * 1024;
+        if (OptimizePaths.Same(part, whole))
+        {
+            return false;
+        }
+
         try
         {
-            using var partial = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var full = new FileStream(whole, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var partial = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
+            using var full = new FileStream(whole, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
             if (partial.Length > full.Length || (partial.Length == full.Length && !orAll))
             {
                 return false;
             }
 
-            var length = (int)Math.Min(Sample, partial.Length);
-            return Same(partial, full, 0, length) && Same(partial, full, partial.Length - length, length);
+            var one = new byte[Chunk];
+            var other = new byte[Chunk];
+            for (var left = partial.Length; left > 0;)
+            {
+                var take = (int)Math.Min(Chunk, left);
+                partial.ReadExactly(one, 0, take);
+                full.ReadExactly(other, 0, take);
+                if (!one.AsSpan(0, take).SequenceEqual(other.AsSpan(0, take)))
+                {
+                    return false;
+                }
+
+                left -= take;
+            }
+
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return false;
         }
-
-        static bool Same(FileStream a, FileStream b, long at, int length)
-        {
-            var one = new byte[length];
-            var other = new byte[length];
-            a.Position = at;
-            b.Position = at;
-            a.ReadExactly(one);
-            b.ReadExactly(other);
-            return one.AsSpan().SequenceEqual(other);
-        }
     }
+
+    /// <summary>Where an Undo sets a job's optimized file aside while the original goes back.</summary>
+    public static string UndoAside(OptimizeRecord record) =>
+        Path.Combine(Path.GetDirectoryName(record.Work)!, "undo-" + Path.GetFileName(record.Work));
 
     /// <summary>Makes Lumen's folder and marks it so Jellyfin leaves what's in it out of the library.</summary>
     public static void Hide(string hidden)
@@ -142,6 +213,16 @@ public static class OptimizeFiles
         }
     }
 
+    /// <summary>Deletes a job's work file, unless its folder has been made a link to another since the job began:
+    /// what's at that path then isn't Lumen's.</summary>
+    public static void DiscardWork(OptimizePlan plan)
+    {
+        if (Link(plan.Hidden, plan.Work) is null)
+        {
+            Discard(plan.Work);
+        }
+    }
+
     /// <summary>
     /// Has the disk take a file's bytes now. A file checked while part of it was only in memory could come back
     /// shorter after a power cut, once it has taken the original's place.
@@ -149,16 +230,28 @@ public static class OptimizeFiles
     /// <returns>Whether it's on the disk.</returns>
     public static bool Flush(string path)
     {
-        try
+        // A file Jellyfin may read but not write can still be flushed through a handle opened for reading, where the
+        // system allows that (not on Windows).
+        FileAccess[] ways = OperatingSystem.IsWindows() ? [FileAccess.ReadWrite] : [FileAccess.ReadWrite, FileAccess.Read];
+        foreach (var access in ways)
         {
-            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
-            RandomAccess.FlushToDisk(handle);
-            return true;
+            try
+            {
+                using var handle = File.OpenHandle(path, FileMode.Open, access, FileShare.Read);
+                RandomAccess.FlushToDisk(handle);
+                return true;
+            }
+            catch (UnauthorizedAccessException) when (access != ways[^1])
+            {
+                // Tried the other way.
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
+
+        return false;
     }
 
     /// <summary>
@@ -213,13 +306,13 @@ public static class OptimizeFiles
         var verdict = OptimizeVerifier.CompareSizes(originalSize, optimizedSize);
         if (verdict != SizeVerdict.Smaller)
         {
-            Discard(plan.Work);
+            DiscardWork(plan);
             return new PlaceResult(false, verdict, originalSize, optimizedSize, null);
         }
 
         PlaceResult Refuse(string problem)
         {
-            Discard(plan.Work);
+            DiscardWork(plan);
             return new PlaceResult(false, verdict, originalSize, optimizedSize, problem);
         }
 
@@ -263,12 +356,12 @@ public static class OptimizeFiles
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // Where a move is a copy (across disks) it can leave part of one behind. Only that is cleared: a file that
-            // isn't the start of the one being moved got there some other way (in the moment since the checks above)
-            // and isn't Lumen's.
+            // Where a move is a copy (across disks) it can leave one behind, cut off or whole. Only that is cleared: a
+            // file that isn't the one being moved, as far as it goes, got there some other way (in the moment since the
+            // checks above) and isn't Lumen's.
             if (!replacing)
             {
-                if (IsPartOf(plan.Final, plan.Work))
+                if (IsPartOf(plan.Final, plan.Work, orAll: true))
                 {
                     Discard(plan.Final);
                 }
@@ -307,7 +400,12 @@ public static class OptimizeFiles
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // The new file didn't get there: the original goes straight back.
+            // The new file didn't get there: what there is of it goes, and the original goes straight back.
+            if (IsPartOf(plan.Final, plan.Work, orAll: true))
+            {
+                Discard(plan.Final);
+            }
+
             try
             {
                 Move(plan.Original!, plan.Source);
@@ -331,96 +429,80 @@ public static class OptimizeFiles
 
     /// <summary>
     /// Puts a job's original back, taking the optimized file away. Only for a finished job, only when the optimized
-    /// file is still the one Lumen wrote (by size): a file someone has since replaced isn't Lumen's to remove; and only
-    /// when the file that would be left is whole: the kept original at the size it had, or, for a copy in another
-    /// folder, the library's own file still there at that size.
+    /// file is still the one Lumen wrote: a file someone has since replaced isn't Lumen's to remove; and only when the
+    /// file that would be left is whole: the kept original as it was, or, for a copy in another folder, the library's
+    /// own file still there.
     /// </summary>
-    /// <returns>Null when it's undone; otherwise why not, with nothing changed.</returns>
-    public static string? Undo(OptimizeRecord record)
+    /// <param name="record">The job.</param>
+    /// <param name="begin">Called once every check has passed, just before the first file moves, to put the Undo on
+    /// record; when it answers false nothing is moved. Not called for a copy in another folder, whose Undo is one
+    /// delete.</param>
+    /// <returns>Whether it's undone, and otherwise why not: with nothing changed, unless it says the Undo is open.</returns>
+    public static UndoOutcome Undo(OptimizeRecord record, Func<bool>? begin = null)
     {
         if (record.State != OptimizeState.Done)
         {
-            return "Only a finished optimization can be undone.";
+            return new("Only a finished optimization can be undone.");
         }
 
         try
         {
             var there = File.Exists(record.Final);
-            if (there && ActualSize(record.Final) != record.OptimizedSize)
+            if (there && !IsOptimized(record, record.Final))
             {
-                return "The optimized file has changed since Lumen wrote it, so nothing was touched.";
+                return new("The optimized file has changed since Lumen wrote it, so nothing was touched.");
             }
 
             if (record.Original is null)
             {
                 // Optimized into another folder: the library was never changed, so only the copy goes, and only while
                 // the library still has its own file. With that gone, the copy is the only one there is.
-                if (ActualSize(record.Source) != record.SourceSize)
+                if (!IsOriginal(record, record.Source))
                 {
-                    return $"The library's own file is no longer at {record.Source}, so the optimized copy is the only one left and was kept.";
+                    return new($"The library's own file is no longer at {record.Source}, so the optimized copy is the only one left and was kept.");
                 }
 
                 File.Delete(record.Final);
-                return null;
+                return default;
             }
 
             if (Linked(record) is { } link)
             {
-                return $"{link} is a link to another folder, so Lumen didn't move anything through it.";
+                return new($"{link} is a link to another folder, so Lumen didn't move anything through it.");
             }
 
             if (record.OriginalDeletedAt is not null || !File.Exists(record.Original))
             {
-                return "The original is no longer kept, so there's nothing to put back.";
+                return new("The original is no longer kept, so there's nothing to put back.");
             }
 
-            if (ActualSize(record.Original) != record.SourceSize)
+            if (!IsOriginal(record, record.Original))
             {
-                return $"The kept original at {record.Original} isn't the size it was, so nothing was touched.";
+                return new($"The file kept at {record.Original} isn't the original as it was, so nothing was touched.");
             }
 
             if (!OptimizePaths.Same(record.Final, record.Source) && File.Exists(record.Source))
             {
-                return $"There's a file at {record.Source} again, so the original wasn't put back over it.";
+                return new($"There's a file at {record.Source} again, so the original wasn't put back over it.");
             }
 
-            // The optimized file steps aside first, so the original's path is free; it's deleted only once the original
-            // is back, and returned if the original can't be moved. Never onto another file: whatever is already at
-            // the aside path isn't known to be disposable.
-            var aside = Path.Combine(Path.GetDirectoryName(record.Work)!, "undo-" + Path.GetFileName(record.Work));
-            if (there)
+            // Never onto another file: whatever is already at the aside path isn't known to be disposable.
+            if (there && File.Exists(UndoAside(record)))
             {
-                if (File.Exists(aside))
-                {
-                    return $"An earlier Undo left a file at {aside}. Remove it and try again.";
-                }
-
-                Directory.CreateDirectory(Path.GetDirectoryName(aside)!);
-                Move(record.Final, aside);
+                return new($"An earlier Undo left a file at {UndoAside(record)}. Remove it and try again.");
             }
-
-            try
-            {
-                Move(record.Original, record.Source);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                if (there)
-                {
-                    Move(aside, record.Final);
-                }
-
-                return $"The original couldn't be moved back: {e.Message}";
-            }
-
-            Discard(aside);
-            Prune(Path.GetDirectoryName(record.Original)!, Path.GetDirectoryName(Path.GetDirectoryName(record.Work)!)!);
-            return null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return $"Jellyfin couldn't move the files: {e.Message}";
+            return new($"Jellyfin couldn't read the files: {e.Message}");
         }
+
+        if (begin is not null && !begin())
+        {
+            return new("Lumen couldn't note the Undo in its history, so nothing was changed.");
+        }
+
+        return FinishUndo(record);
     }
 
     /// <summary>
@@ -430,6 +512,11 @@ public static class OptimizeFiles
     /// <returns>Null when it's deleted; otherwise why not, with nothing changed.</returns>
     public static string? DeleteOriginal(OptimizeRecord record)
     {
+        if (record.Undoing)
+        {
+            return "An Undo of this file was interrupted and is finished at the next run.";
+        }
+
         if (!record.OriginalKept)
         {
             return "No original is kept for this file.";
@@ -442,17 +529,15 @@ public static class OptimizeFiles
                 return $"{link} is a link to another folder, so Lumen didn't delete anything through it.";
             }
 
-            var optimized = ActualSize(record.Final);
-            var kept = ActualSize(record.Original!);
-            if (optimized != record.OptimizedSize || OptimizeVerifier.CompareSizes(kept, optimized) != SizeVerdict.Smaller)
+            if (!IsOptimized(record, record.Final) || OptimizeVerifier.CompareSizes(ActualSize(record.Original!), ActualSize(record.Final)) != SizeVerdict.Smaller)
             {
                 return "The optimized file is missing, changed or no smaller, so its original was kept.";
             }
 
-            // As for Undo: a file that isn't the size the original had isn't known to be it, and isn't Lumen's to delete.
-            if (kept != record.SourceSize)
+            // As for Undo: a file that isn't shown to be the original isn't Lumen's to delete.
+            if (!IsOriginal(record, record.Original!))
             {
-                return $"The file kept at {record.Original} isn't the size the original was, so it was left alone.";
+                return $"The file kept at {record.Original} isn't the original as it was, so it was left alone.";
             }
 
             File.Delete(record.Original!);
@@ -467,9 +552,9 @@ public static class OptimizeFiles
 
     /// <summary>
     /// Settles a swap that was interrupted (Jellyfin stopped, the power went, a move failed both ways), from what's on
-    /// disk. A file counts as the original only at the size recorded for it, and as the finished optimized file only at
-    /// the size that was verified, so a file cut short by a power cut, part of a copy, or someone else's file is never
-    /// taken for either. Whatever can't be told for certain is left exactly as it is and the job stays open.
+    /// disk. A file counts as the original, or as the finished optimized file, only when it is what was recorded for
+    /// it, so a file cut short by a power cut, part of a copy, or someone else's file is never taken for either.
+    /// Whatever can't be told for certain is left exactly as it is and the job stays open.
     /// </summary>
     /// <returns>The record as it now stands: Done; Failed, with the original in the library; or still Swapping, with
     /// why in its reason.</returns>
@@ -497,13 +582,41 @@ public static class OptimizeFiles
     }
 
     /// <summary>
-    /// Brings a finished job's record back in line with the disk, for when an Undo or a delete changed the files and
-    /// the record couldn't then be saved. Changes no file.
+    /// Settles an Undo that was begun and isn't known to have finished, from what's on disk: it's carried through, so
+    /// the original ends up back in the library as the admin asked.
+    /// </summary>
+    /// <returns>The record as it now stands: Undone; Done again, with why in its reason, when the original couldn't go
+    /// back and the optimized file is in its place; or still open, with why in its reason.</returns>
+    public static OptimizeRecord RecoverUndo(OptimizeRecord record, DateTimeOffset now)
+    {
+        if (record is not { State: OptimizeState.Done, Undoing: true, Original: not null })
+        {
+            return record;
+        }
+
+        if (Linked(record) is { } link)
+        {
+            return record with { Reason = $"{link} is a link to another folder, so Lumen didn't move anything through it. Make it a real folder again and this file is put right at the next run." };
+        }
+
+        var outcome = FinishUndo(record);
+        if (outcome.Problem is null)
+        {
+            return record with { State = OptimizeState.Undone, Undoing = false, Reason = null, At = now };
+        }
+
+        // Closed without the original going back: the result says why, where a later look can find it.
+        return outcome.Open ? record with { Reason = outcome.Problem } : record with { Undoing = false, Reason = outcome.Problem };
+    }
+
+    /// <summary>
+    /// Brings a finished job's record back in line with the disk, for when a delete changed the files and the record
+    /// couldn't then be saved, or the original was out of reach when a run looked. Changes no file.
     /// </summary>
     /// <returns>The record as the disk shows it; the same record when it's already right or can't be told.</returns>
     public static OptimizeRecord Reconcile(OptimizeRecord record, DateTimeOffset now)
     {
-        if (record.State != OptimizeState.Done || record.Original is null)
+        if (record.State != OptimizeState.Done || record.Original is null || record.Undoing)
         {
             return record;
         }
@@ -516,10 +629,10 @@ public static class OptimizeFiles
 
         if (record.OriginalDeletedAt is not null)
         {
-            // On record as deleted, yet there at the size it had: it was only out of reach (its disk offline for a
-            // moment) when the record was made. It's kept after all, and Undo works again; all the more needed if the
-            // optimized file has gone meanwhile.
-            return ActualSize(record.Original) == record.SourceSize ? record with { OriginalDeletedAt = null } : record;
+            // On record as deleted, yet there as it was: it was only out of reach (its disk offline for a moment) when
+            // the record was made. It's kept after all, and Undo works again; all the more needed if the optimized
+            // file has gone meanwhile.
+            return IsOriginal(record, record.Original) ? record with { OriginalDeletedAt = null } : record;
         }
 
         // Lumen's folder itself out of reach says nothing about what's in it.
@@ -528,24 +641,158 @@ public static class OptimizeFiles
             return record;
         }
 
-        // The original isn't aside any more. Back in the library, at its size: an Undo. Gone, with the optimized file
+        // The original isn't aside any more. Back in the library, as it was: an Undo. Gone, with the optimized file
         // in place: a delete. Anything else (a drive that's offline) says nothing.
-        if (ActualSize(record.Source) == record.SourceSize && (OptimizePaths.Same(record.Final, record.Source) || !File.Exists(record.Final)))
+        if (IsOriginal(record, record.Source) && (OptimizePaths.Same(record.Final, record.Source) || !File.Exists(record.Final)))
         {
             return record with { State = OptimizeState.Undone, At = now };
         }
 
-        return ActualSize(record.Final) == record.OptimizedSize ? record with { OriginalDeletedAt = now } : record;
+        return IsOptimized(record, record.Final) ? record with { OriginalDeletedAt = now } : record;
+    }
+
+    /// <summary>
+    /// Carries an Undo through from wherever it stands, each step looked at afresh: the optimized file steps aside so
+    /// the original's path is free, the original goes back, and only then is the optimized file deleted. If the
+    /// original can't go back, the optimized file is returned to its place.
+    /// </summary>
+    private static UndoOutcome FinishUndo(OptimizeRecord record)
+    {
+        var aside = UndoAside(record);
+        try
+        {
+            if (!IsOriginal(record, record.Source))
+            {
+                if (!IsOriginal(record, record.Original!))
+                {
+                    return new($"Lumen can't find this file's original at {record.Source} or at {record.Original}. If its drive is offline, the Undo is finished once it's back.", true);
+                }
+
+                // Looked at before anything moves: with a file in the way, the optimized one stays where it plays.
+                if (!OptimizePaths.Same(record.Final, record.Source) && File.Exists(record.Source)
+                    && !IsPartOf(record.Source, record.Original!) && !IsPartOf(record.Source, aside))
+                {
+                    return new($"There's a file Lumen doesn't recognize at {record.Source}, so the original wasn't put back over it. The original is safe at {record.Original}.", true);
+                }
+
+                var steppedAside = false;
+                if (IsOptimized(record, record.Final))
+                {
+                    if (File.Exists(aside))
+                    {
+                        // What an earlier go at this left when its copy was cut off.
+                        if (!IsPartOf(aside, record.Final, orAll: true))
+                        {
+                            return new($"There's a file Lumen doesn't recognize at {aside}. Remove it and the Undo is finished at the next run.", true);
+                        }
+
+                        File.Delete(aside);
+                    }
+
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(aside)!);
+                        Move(record.Final, aside);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                    {
+                        // Both files are where they were: an Undo that changed nothing isn't left waiting to happen
+                        // by itself some later night.
+                        return new($"The optimized file couldn't be set aside, so nothing was changed: {e.Message}");
+                    }
+
+                    steppedAside = true;
+                }
+
+                if (File.Exists(record.Source))
+                {
+                    // Part of the original, from a move back that was cut off (the whole of it is still aside); or
+                    // part of the optimized file, from being returned here when the original couldn't go back and that
+                    // was cut off too (the whole of it is still set aside).
+                    if (!IsPartOf(record.Source, record.Original!) && !IsPartOf(record.Source, aside))
+                    {
+                        return new($"There's a file Lumen doesn't recognize at {record.Source}, so the original wasn't put back over it. The original is safe at {record.Original}.", true);
+                    }
+
+                    File.Delete(record.Source);
+                }
+
+                try
+                {
+                    Move(record.Original!, record.Source);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // A share can report an error for a move that went through: with the original home after all,
+                    // the Undo carries on. Otherwise the optimized file goes back where it was.
+                    if (!IsOriginal(record, record.Source))
+                    {
+                        if (!steppedAside)
+                        {
+                            // Nothing was moved by this go; an earlier one may have left the optimized file aside.
+                            return new($"The original couldn't be moved back: {e.Message}", File.Exists(aside));
+                        }
+
+                        try
+                        {
+                            Move(aside, record.Final);
+                            return new($"The original couldn't be moved back: {e.Message}");
+                        }
+                        catch (Exception back) when (back is IOException or UnauthorizedAccessException)
+                        {
+                            return new($"The original couldn't be moved back ({e.Message}), nor the optimized file returned ({back.Message}). The original is safe at {record.Original}, and the Undo is finished at the next run.", true);
+                        }
+                    }
+                }
+            }
+
+            // The original is home. A copy of it still aside is what a move that copied left when it couldn't take the
+            // first one away; then the optimized file goes, wherever this Undo or an earlier go at it left it.
+            if (File.Exists(record.Original!) && IsPartOf(record.Original!, record.Source, orAll: true))
+            {
+                // Not before the disk has all of the one that's home: it may have been read back from memory only.
+                if (!Flush(record.Source))
+                {
+                    return new($"The original is back at {record.Source} but couldn't be written through to the disk yet, so its copy at {record.Original} is kept. The Undo is finished at the next run.", true);
+                }
+
+                File.Delete(record.Original!);
+            }
+
+            // Part of the optimized file, where returning it to a path of its own was cut off.
+            if (!OptimizePaths.Same(record.Final, record.Source) && IsPartOf(record.Final, aside))
+            {
+                File.Delete(record.Final);
+            }
+
+            Discard(aside);
+            if (!OptimizePaths.Same(record.Final, record.Source) && IsOptimized(record, record.Final))
+            {
+                File.Delete(record.Final);
+            }
+
+            Prune(Path.GetDirectoryName(record.Original!)!, Path.GetDirectoryName(Path.GetDirectoryName(record.Work)!)!);
+            return default;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return new($"Jellyfin couldn't move the files: {e.Message}", true);
+        }
     }
 
     private static OptimizeRecord RecoverCopy(OptimizeRecord record, DateTimeOffset now)
     {
         // Into another folder: one move, and the library was never touched.
-        var final = ActualSize(record.Final);
-        if (record.OptimizedSize > 0 && final == record.OptimizedSize)
+        if (IsOptimized(record, record.Final))
         {
             Discard(record.Work);
             return record with { State = OptimizeState.Done, Reason = null, At = now };
+        }
+
+        // The right size, and can't be read to tell whether it's the optimized file: not decided yet.
+        if (record.OptimizedSize > 0 && ActualSize(record.Final) == record.OptimizedSize && Print(record.Final) is null)
+        {
+            return record with { Reason = $"Lumen couldn't read {record.Final} to tell whether it's the optimized file. It's looked at again at the next run." };
         }
 
         // A file there that is the start of the work file is what Lumen's own copy left when it was cut off. Anything
@@ -562,39 +809,56 @@ public static class OptimizeFiles
     {
         OptimizeRecord Open(string why) => record with { Reason = why };
 
-        if (ActualSize(record.Original!) != record.SourceSize)
+        if (IsOriginal(record, record.Source))
         {
-            // The original was never moved aside (what's at that path, if anything, is an earlier one): it must still
-            // be in the library.
-            return ActualSize(record.Source) == record.SourceSize
-                ? Fail(record, now, "Jellyfin stopped while this file was being optimized. The original is in place.")
-                : Open($"Lumen can't find this file's original at {record.Source} or at {record.Original}. If its drive is offline, it's put right once it's back.");
+            // The original never left the library. What's aside, if it's the original as far as it goes, is a copy that
+            // was cut off, or one that finished without the first being taken away: Lumen's own, and in the way of the
+            // next try. (Anything else there is an earlier original, and stays.)
+            if (File.Exists(record.Original!) && IsPartOf(record.Original!, record.Source, orAll: true))
+            {
+                // It may be the other way about, a put-back whose copy finished and was never written through: the
+                // one in the library is on the disk for good before the one aside goes.
+                if (!Flush(record.Source))
+                {
+                    return Open($"The original is at {record.Source} but couldn't be written through to the disk yet, so its copy at {record.Original} is kept for now.");
+                }
+
+                File.Delete(record.Original!);
+                Prune(Path.GetDirectoryName(record.Original!)!, Path.GetDirectoryName(Path.GetDirectoryName(record.Work)!)!);
+            }
+
+            return Fail(record, now, "Jellyfin stopped while this file was being optimized. The original is in place.");
         }
 
-        // The original is aside.
-        var final = ActualSize(record.Final);
-        if (record.OptimizedSize > 0 && final == record.OptimizedSize)
+        if (!IsOriginal(record, record.Original!))
+        {
+            return Open($"Lumen can't find this file's original at {record.Source} or at {record.Original}. If its drive is offline, it's put right once it's back.");
+        }
+
+        // The original is aside, whole.
+        if (IsOptimized(record, record.Final))
         {
             Discard(record.Work);
             return record with { State = OptimizeState.Done, Reason = null, At = now };
         }
 
-        // The new file didn't arrive whole, so the original goes back. A file in its way that is the start of the work
-        // file is what a copy that was cut off left (a copy's source goes only once the copy is whole). Anything else
-        // there, such as a file another program has since put in the gap, isn't Lumen's to remove.
-        if (File.Exists(record.Final))
+        // The new file didn't arrive whole, so the original goes back. A file in its way is cleared only when it's a
+        // copy that was cut off: the start of the work file, or (where the original's own path is the one in the way)
+        // the start of the original, from a put-back that was itself interrupted. Anything else there, such as a file
+        // another program has since put in the gap, isn't Lumen's to remove.
+        foreach (var path in OptimizePaths.Same(record.Final, record.Source) ? new[] { record.Source } : [record.Final, record.Source])
         {
-            if (!IsPartOf(record.Final, record.Work))
+            if (!File.Exists(path))
             {
-                return Open($"There's a file Lumen doesn't recognize at {record.Final}. The original is safe at {record.Original}: remove the other file and the original is put back at the next run.");
+                continue;
             }
 
-            File.Delete(record.Final);
-        }
+            if (!IsPartOf(path, record.Work) && !(OptimizePaths.Same(path, record.Source) && IsPartOf(path, record.Original!)))
+            {
+                return Open($"There's a file Lumen doesn't recognize at {path}. The original is safe at {record.Original}: remove the other file and the original is put back at the next run.");
+            }
 
-        if (File.Exists(record.Source))
-        {
-            return Open($"There's a file at {record.Source} again. The original is safe at {record.Original}.");
+            File.Delete(path);
         }
 
         Move(record.Original!, record.Source);
@@ -609,15 +873,70 @@ public static class OptimizeFiles
         return record with { State = OptimizeState.Failed, Reason = why, At = now, Retry = true };
     }
 
+    private static bool Is(string path, long size, string? print) =>
+        size > 0 && ActualSize(path) == size && (print is null || string.Equals(Print(path), print, StringComparison.Ordinal));
+
+    /// <summary>Whether the file at a path is this job's original: its size, and its print where one was taken.</summary>
+    private static bool IsOriginal(OptimizeRecord record, string path) => Is(path, record.SourceSize, record.SourcePrint);
+
+    /// <summary>Whether the file at a path is this job's optimized file, likewise.</summary>
+    private static bool IsOptimized(OptimizeRecord record, string path) => Is(path, record.OptimizedSize, record.OptimizedPrint);
+
+    /// <summary>
+    /// Moves one file, never onto another. On one disk that's a rename: nothing is copied, so nothing can be cut off
+    /// part-way. Between two disks it has to be a copy, and the first file is deleted only once the copy is whole and
+    /// the disk has all of it: a copy still in memory when the power went would otherwise leave neither. A copy that
+    /// fails takes what it wrote away again, so a failed move has moved nothing.
+    /// </summary>
     private static void Move(string from, string to)
     {
         if (MoveForTests.Value is { } move)
         {
             move(from, to);
+            return;
         }
-        else
+
+        try
         {
-            File.Move(from, to);
+            if (RenameForTests.Value is { } rename)
+            {
+                rename(from, to);
+            }
+            else
+            {
+                // Renames a file as it does a folder and, unlike File.Move, doesn't turn into a copy by itself on
+                // Linux or macOS. Windows may still copy between two volumes under one drive letter, unflushed.
+                Directory.Move(from, to);
+            }
+
+            return;
+        }
+        catch (IOException) when (File.Exists(from) && !File.Exists(to))
+        {
+            // Not one disk (or a share that won't rename): a copy.
+        }
+
+        try
+        {
+            File.Copy(from, to);
+
+            // Both sizes read, and the same: a size that can't be read is no reason to think the copy is whole.
+            if (!Flush(to) || FileStamp.Of(from) is not { } first || FileStamp.Of(to)?.Size != first.Size)
+            {
+                throw new IOException($"The copy at {to} couldn't be written through to the disk.");
+            }
+
+            File.Delete(from);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Only what this copy wrote: a file something else put there in the meantime isn't the start of this one.
+            if (File.Exists(from) && IsPartOf(to, from, orAll: true))
+            {
+                Discard(to);
+            }
+
+            throw;
         }
     }
 

@@ -468,6 +468,25 @@ describe('OptimizeSettings activity', () => {
     await waitFor(() => expect(api.undoOptimize).toHaveBeenCalledWith('r1'));
   });
 
+  it('asks for the results again when an action is refused, since the page may be behind', async () => {
+    const getStatus = vi.fn(async () => status({ Recent: [result()] }));
+    const api = fakeApi({
+      getOptimizeStatus: getStatus,
+      undoOptimize: vi.fn(async () => ({
+        ok: false as const,
+        errors: ['The original couldn’t be moved back.'],
+      })),
+    });
+    render(<Page api={api} confirm={() => true} />);
+
+    const undo = await screen.findByRole('button', { name: 'Undo Heat (1995)' });
+    const asked = getStatus.mock.calls.length;
+    fireEvent.click(undo);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('couldn’t be moved back');
+    await waitFor(() => expect(getStatus.mock.calls.length).toBeGreaterThan(asked));
+  });
+
   it('leaves everything alone when Undo is not confirmed', async () => {
     const api = fakeApi({
       getOptimizeStatus: vi.fn(async () => status({ Recent: [result()] })),

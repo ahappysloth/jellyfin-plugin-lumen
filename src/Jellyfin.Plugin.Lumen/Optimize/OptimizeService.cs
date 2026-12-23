@@ -64,14 +64,19 @@ public sealed class OptimizeService
         var kept = records.Where(r => r.OriginalKept).ToList();
         var copies = records.Where(r => r.Copy).ToList();
 
-        // A swap that's open while nothing is running is one that was interrupted: shown, with where its original is.
-        var open = now.Running ? [] : records.Where(r => r.State == OptimizeState.Swapping).ToList();
+        // A swap (or an Undo) that's open while nothing is running is one that was interrupted: shown, with where its
+        // original is.
+        var open = now.Running ? [] : records.Where(Open).ToList();
         var shown = records.Where(r => r.State != OptimizeState.Swapping || !now.Running).OrderByDescending(r => r.At).ToList();
         var newest = Newest(records);
         bool Retryable(OptimizeRecord r) => CanRetry(r) && newest[r.Source].Id == r.Id;
 
         // Only a file's newest result says what is to become of it.
         bool Pending(OptimizeRecord r) => r.Retry && newest[r.Source].Id == r.Id;
+
+        // An Undo that was cut off reads as what it is, an interrupted job with its original still kept, and Undo on
+        // it carries it through.
+        static OptimizeState Shown(OptimizeRecord r) => r.Undoing ? OptimizeState.Swapping : r.State;
         var listed = shown.Take(RecentCount).Concat(all ? shown.Skip(RecentCount).Where(r => Undoable(r) || Retryable(r)) : []);
         var message = !_journal.Usable
             ? "Lumen can't read its optimizer history, so the optimizer is off. Check the file lumen/optimize.json in Jellyfin's data folder."
@@ -87,7 +92,7 @@ public sealed class OptimizeService
             now.Total,
             message,
             new OptimizeDoneDto(
-                records.Count(r => r.State == OptimizeState.Done && !r.Copy),
+                records.Count(r => r.State == OptimizeState.Done && !r.Copy && !r.Undoing),
                 records.Sum(r => r.Saved),
                 kept.Count,
                 kept.Sum(r => r.SourceSize),
@@ -102,13 +107,13 @@ public sealed class OptimizeService
                     r.Id,
                     r.ItemId,
                     r.Name,
-                    r.State.ToString(),
+                    Shown(r).ToString(),
                     r.SourceSize,
                     r.OptimizedSize,
                     r.Reason,
                     r.At,
                     Undoable(r),
-                    r.OriginalKept,
+                    r.OriginalKept || r.Undoing,
                     Pending(r),
                     Retryable(r)))
                 .ToList());
@@ -124,7 +129,19 @@ public sealed class OptimizeService
     public async Task RunAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
         var settings = OptimizeSettings.From(_config.Current);
-        if ((!settings.Enabled && !Interrupted()) || !_activity.TryBegin())
+        if (!settings.Enabled && !Interrupted())
+        {
+            // Nothing to optimize or put right; but a record a past run left out of line with the disk (an original
+            // whose drive was offline when it looked) is corrected, which changes no file.
+            if (_journal.Usable && !_activity.Snapshot().Running)
+            {
+                Reconcile();
+            }
+
+            return;
+        }
+
+        if (!_activity.TryBegin())
         {
             return;
         }
@@ -156,9 +173,9 @@ public sealed class OptimizeService
         }
     }
 
-    /// <summary>Whether a swap is on record as begun and not finished, and nothing is running that could be doing it.</summary>
-    public bool Interrupted() =>
-        _journal.Usable && !_activity.Snapshot().Running && _journal.All().Any(r => r.State == OptimizeState.Swapping);
+    /// <summary>Whether a swap or an Undo is on record as begun and not finished, and nothing is running that could
+    /// be doing it.</summary>
+    public bool Interrupted() => _journal.Usable && !_activity.Snapshot().Running && _journal.All().Any(Open);
 
     /// <summary>
     /// Puts a finished file's original back. Works whether or not the optimizer is turned on: it's the way back from
@@ -179,22 +196,46 @@ public sealed class OptimizeService
                 return (true, "Stop the optimizer first.");
             }
 
+            var now = _time.GetUtcNow();
+            if (record.Undoing)
+            {
+                // Begun before and never finished: carried through from where it stands.
+                var settled = OptimizeFiles.RecoverUndo(record, now);
+                var unsaved = settled == record ? null : Save(settled, settled.State == OptimizeState.Undone ? "The original is back" : "Nothing was changed");
+                if (settled.State != OptimizeState.Undone)
+                {
+                    return (true, unsaved ?? settled.Reason ?? "The original couldn't be moved back.");
+                }
+
+                Changed(settled);
+                return (true, unsaved);
+            }
+
             // The record as the disk shows it: an original that was out of reach when a run looked is kept after all,
             // and an Undo that was made but never recorded is recorded now.
-            var seen = OptimizeFiles.Reconcile(record, _time.GetUtcNow());
+            var seen = OptimizeFiles.Reconcile(record, now);
             if (record.State == OptimizeState.Done && seen.State == OptimizeState.Undone)
             {
                 return (true, Save(seen, "The original is back"));
             }
 
+            // On record before a file moves, like a swap: an Undo that Jellyfin stopping, or a move failing, cut off
+            // is then finished at the next run, not left with the title missing and nothing to say why.
             record = seen;
-            if (OptimizeFiles.Undo(record) is { } problem)
+            var began = false;
+            var outcome = OptimizeFiles.Undo(record, () => began = Save(record with { Undoing = true }, "Nothing was changed") is null);
+            if (outcome.Problem is { } problem)
             {
+                if (began)
+                {
+                    Save(outcome.Open ? record with { Undoing = true, Reason = problem } : record, "Nothing was changed");
+                }
+
                 return (true, problem);
             }
 
             Changed(record);
-            return (true, Save(record with { State = OptimizeState.Undone, At = _time.GetUtcNow() }, "The original is back"));
+            return (true, Save(record with { State = OptimizeState.Undone, Reason = null, At = now }, "The original is back"));
         }
     }
 
@@ -297,7 +338,10 @@ public sealed class OptimizeService
         return string.Join(", ", parts) + ".";
     }
 
-    private static bool Undoable(OptimizeRecord record) => record.State == OptimizeState.Done && (record.Original is null || record.OriginalKept);
+    private static bool Undoable(OptimizeRecord record) =>
+        record.State == OptimizeState.Done && (record.Original is null || record.OriginalKept || record.Undoing);
+
+    private static bool Open(OptimizeRecord record) => record.State == OptimizeState.Swapping || record.Undoing;
 
     private static bool CanRetry(OptimizeRecord record) =>
         !record.Retry && record.State is OptimizeState.Failed or OptimizeState.NoSaving or OptimizeState.Undone;
@@ -469,6 +513,34 @@ public sealed class OptimizeService
                 Changed(settled);
             }
 
+            foreach (var record in _journal.All().Where(r => r.Undoing))
+            {
+                var settled = OptimizeFiles.RecoverUndo(record, now);
+                if (settled != record && Save(settled, "An interrupted Undo was put right") is { } problem)
+                {
+                    throw new OptimizeStopException(problem);
+                }
+
+                if (settled.Undoing)
+                {
+                    _logger.LogWarning("Lumen optimizer: an Undo of {Name} was interrupted and couldn't be finished yet: {Reason}", record.Name, settled.Reason);
+                    continue;
+                }
+
+                _logger.LogWarning("Lumen optimizer: an Undo of {Name} was interrupted and is now {State}", record.Name, settled.State);
+                Changed(settled);
+            }
+
+            Reconcile();
+        }
+    }
+
+    /// <summary>Brings finished jobs' records back in line with the disk. Changes no file.</summary>
+    private void Reconcile()
+    {
+        lock (OptimizeFiles.Gate)
+        {
+            var now = _time.GetUtcNow();
             var stale = _journal.All()
                 .Where(r => r.State == OptimizeState.Done && r.Original is not null)
                 .Select(r => (Was: r, Is: OptimizeFiles.Reconcile(r, now)))
@@ -485,7 +557,11 @@ public sealed class OptimizeService
     /// <summary>Clears work files that interrupted runs left behind, in every folder Lumen keeps them in.</summary>
     private void Sweep(OptimizeSettings settings)
     {
-        var open = _journal.All().Where(r => r.State == OptimizeState.Swapping).Select(r => r.Work).ToHashSet(OptimizePaths.Comparer);
+        // An open Undo's set-aside optimized file is kept like an open swap's work file: recovery may want it back.
+        var open = _journal.All()
+            .Where(Open)
+            .Select(r => r.Undoing ? OptimizeFiles.UndoAside(r) : r.Work)
+            .ToHashSet(OptimizePaths.Comparer);
         var hidden = _host.LibraryFolders()
             .Where(r => !string.IsNullOrWhiteSpace(r) && Path.IsPathFullyQualified(r))
             .Select(r => Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(r)), OptimizePaths.HiddenFolder));
@@ -543,7 +619,7 @@ public sealed class OptimizeService
                 }
 
                 bytes += record.SourceSize;
-                deleted.Add(record with { OriginalDeletedAt = _time.GetUtcNow() });
+                deleted.Add(record with { OriginalDeletedAt = _time.GetUtcNow(), Reason = null });
             }
         }
         finally

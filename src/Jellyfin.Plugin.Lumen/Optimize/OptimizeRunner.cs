@@ -111,6 +111,8 @@ public sealed class OptimizeRunner
             return new FileOutcome(null, "It has changed since Jellyfin last read it.");
         }
 
+        // Taken just before a swap, and on every record from then on: how the two files are known again afterward.
+        (string? Source, string? Optimized) prints = default;
         OptimizeRecord Record(OptimizeState state, string? reason, long optimizedSize = 0, string? used = null, bool retry = false) => new(
             id,
             file.ItemId,
@@ -127,7 +129,9 @@ public sealed class OptimizeRunner
             state,
             reason,
             _time.GetUtcNow(),
-            Retry: retry);
+            Retry: retry,
+            SourcePrint: prints.Source,
+            OptimizedPrint: prints.Optimized);
 
         var probed = await _tools.RunAsync(ffprobe, OptimizeCommand.Probe(plan.Source), null, ProbeLimit, cancellationToken).ConfigureAwait(false);
         var source = probed.Ok ? OptimizeProbe.Parse(probed.Output) : null;
@@ -190,7 +194,13 @@ public sealed class OptimizeRunner
             OptimizeRecord? failed = null;
             foreach (var with in attempts)
             {
-                OptimizeFiles.Discard(plan.Work);
+                // Made a link since the run looked: nothing more is written or deleted through it.
+                if (OptimizeFiles.Link(plan.Hidden, plan.Work) is { } redirected)
+                {
+                    return new FileOutcome(null, $"{redirected} is a link to another folder, so Lumen won't work in it.");
+                }
+
+                OptimizeFiles.DiscardWork(plan);
                 if (!stillOn())
                 {
                     return TurnedOff();
@@ -257,7 +267,7 @@ public sealed class OptimizeRunner
             // exception is a swap that couldn't be completed or put back: recovery wants the file.
             if (!keepWork)
             {
-                OptimizeFiles.Discard(plan.Work);
+                OptimizeFiles.DiscardWork(plan);
             }
         }
 
@@ -284,6 +294,12 @@ public sealed class OptimizeRunner
                 return Save(Record(OptimizeState.NoSaving, NoSaving(verdict), measured ?? 0, used.Name));
             }
 
+            if (OptimizeFiles.Print(plan.Source) is not { } sourcePrint || OptimizeFiles.Print(plan.Work) is not { } optimizedPrint)
+            {
+                return Save(Record(OptimizeState.Failed, "The files couldn't be read to tell them apart later, so the original was kept.", measured!.Value, used.Name, retry: true));
+            }
+
+            prints = (sourcePrint, optimizedPrint);
             OptimizeRecord done;
             PlaceResult placed;
             lock (OptimizeFiles.Gate)

@@ -65,7 +65,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
         var (record, plan) = Optimized();
         TempLibrary.Write(plan.Original!, nowSize, (byte)'D');
 
-        var problem = OptimizeFiles.Undo(record);
+        var problem = OptimizeFiles.Undo(record).Problem;
 
         Assert.NotNull(problem);
         Assert.Equal((byte)'N', TempLibrary.First(plan.Final));
@@ -79,7 +79,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
         var (record, plan) = Optimized(settings: _library.InFolder);
         File.Delete(plan.Source);
 
-        var problem = OptimizeFiles.Undo(record);
+        var problem = OptimizeFiles.Undo(record).Problem;
 
         Assert.Contains("only one left", problem, StringComparison.Ordinal);
         Assert.Equal((byte)'N', TempLibrary.First(plan.Final));
@@ -91,7 +91,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
         var (record, plan) = Optimized(settings: _library.InFolder);
         TempLibrary.Write(plan.Source, 300, (byte)'X');
 
-        Assert.NotNull(OptimizeFiles.Undo(record));
+        Assert.NotNull(OptimizeFiles.Undo(record).Problem);
 
         Assert.Equal((byte)'N', TempLibrary.First(plan.Final));
         Assert.Equal((byte)'X', TempLibrary.First(plan.Source));
@@ -104,7 +104,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
         var aside = Path.Combine(Path.GetDirectoryName(plan.Work)!, "undo-" + Path.GetFileName(plan.Work));
         TempLibrary.Write(aside, 50, (byte)'Z');
 
-        var problem = OptimizeFiles.Undo(record);
+        var problem = OptimizeFiles.Undo(record).Problem;
 
         Assert.NotNull(problem);
         Assert.Equal((byte)'Z', TempLibrary.First(aside));
@@ -290,7 +290,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
         Assert.Contains("in place", settled.Reason, StringComparison.Ordinal);
         Assert.Equal((byte)'O', TempLibrary.First(source));
         Assert.Equal((byte)'E', TempLibrary.First(plan.Original!));
-        Assert.NotNull(OptimizeFiles.Undo(settled));
+        Assert.NotNull(OptimizeFiles.Undo(settled).Problem);
         Assert.Equal((byte)'O', TempLibrary.First(source));
     }
 
@@ -369,7 +369,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
     public void Reconcile_SeesAnUndoThatWasNeverRecorded()
     {
         var (record, _) = Optimized();
-        Assert.Null(OptimizeFiles.Undo(record));
+        Assert.Null(OptimizeFiles.Undo(record).Problem);
 
         var now = OptimizeFiles.Reconcile(record, TestData.Now);
 
@@ -412,7 +412,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
 
         Directory.Move(away, plan.Hidden);
         Assert.Same(record, OptimizeFiles.Reconcile(record, TestData.Now));
-        Assert.Null(OptimizeFiles.Undo(record));
+        Assert.Null(OptimizeFiles.Undo(record).Problem);
         Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
     }
 
@@ -427,14 +427,14 @@ public sealed class OptimizeRecoveryTests : IDisposable
         var gone = OptimizeFiles.Reconcile(record, TestData.Now);
 
         Assert.NotNull(gone.OriginalDeletedAt);
-        Assert.NotNull(OptimizeFiles.Undo(gone));
+        Assert.NotNull(OptimizeFiles.Undo(gone).Problem);
 
         // The disk comes back.
         File.Move(away, plan.Original!);
         var back = OptimizeFiles.Reconcile(gone, TestData.Now);
 
         Assert.True(back.OriginalKept);
-        Assert.Null(OptimizeFiles.Undo(back));
+        Assert.Null(OptimizeFiles.Undo(back).Problem);
         Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
         Assert.Equal(1000, new FileInfo(plan.Source).Length);
     }
@@ -465,7 +465,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
         var back = OptimizeFiles.Reconcile(gone, TestData.Now);
 
         Assert.True(back.OriginalKept);
-        Assert.Null(OptimizeFiles.Undo(back));
+        Assert.Null(OptimizeFiles.Undo(back).Problem);
         Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
         Assert.Equal(1000, new FileInfo(plan.Source).Length);
     }
@@ -481,7 +481,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
 
         var problem = OptimizeFiles.DeleteOriginal(record);
 
-        Assert.Contains("isn't the size", problem, StringComparison.Ordinal);
+        Assert.Contains("isn't the original", problem, StringComparison.Ordinal);
         Assert.Equal((byte)'X', TempLibrary.First(plan.Original!));
         Assert.Equal((byte)'N', TempLibrary.First(plan.Final));
     }
@@ -690,7 +690,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
         Directory.CreateSymbolicLink(originals, elsewhere);
         var theirs = Path.Combine(elsewhere, Path.GetRelativePath(originals, plan.Original!));
 
-        Assert.Contains("link", OptimizeFiles.Undo(record), StringComparison.Ordinal);
+        Assert.Contains("link", OptimizeFiles.Undo(record).Problem, StringComparison.Ordinal);
         Assert.Contains("link", OptimizeFiles.DeleteOriginal(record), StringComparison.Ordinal);
 
         Assert.Equal((byte)'O', TempLibrary.First(theirs));

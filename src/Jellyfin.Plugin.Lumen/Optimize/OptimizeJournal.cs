@@ -69,6 +69,11 @@ public interface IOptimizeJournal
 /// <param name="OriginalDeletedAt">When the kept original was deleted; null while it's kept.</param>
 /// <param name="Retry">Whether the file is to be tried again although this attempt failed, saved nothing or was undone:
 /// the failure was a passing one (an interrupted run or swap), or an admin asked.</param>
+/// <param name="SourcePrint">The original's <see cref="OptimizeFiles.Print"/>, taken just before the swap; null when
+/// there was no swap.</param>
+/// <param name="OptimizedPrint">The new file's, likewise.</param>
+/// <param name="Undoing">Whether an Undo of this job was begun and isn't known to have finished: like a swap, it's on
+/// record before a file moves, and is settled from what's on disk if it's still here at the next run.</param>
 public sealed record OptimizeRecord(
     string Id,
     Guid ItemId,
@@ -86,11 +91,15 @@ public sealed record OptimizeRecord(
     string? Reason,
     DateTimeOffset At,
     DateTimeOffset? OriginalDeletedAt = null,
-    bool Retry = false)
+    bool Retry = false,
+    string? SourcePrint = null,
+    string? OptimizedPrint = null,
+    bool Undoing = false)
 {
-    /// <summary>Gets a value indicating whether the original is still kept aside, to be put back or deleted.</summary>
+    /// <summary>Gets a value indicating whether the original is still kept aside, to be put back or deleted. Not while
+    /// an Undo of it is half-done: where it is then is for recovery to find out.</summary>
     [JsonIgnore]
-    public bool OriginalKept => State == OptimizeState.Done && Original is not null && OriginalDeletedAt is null;
+    public bool OriginalKept => State == OptimizeState.Done && Original is not null && OriginalDeletedAt is null && !Undoing;
 
     /// <summary>Gets a value indicating whether the optimized file is a copy in another folder, the library's own
     /// file left where it was.</summary>
@@ -98,9 +107,9 @@ public sealed record OptimizeRecord(
     public bool Copy => State == OptimizeState.Done && Original is null;
 
     /// <summary>Gets the bytes this file's optimizing freed, or will once its original is deleted. A copy in another
-    /// folder frees nothing: the library's file is still there.</summary>
+    /// folder frees nothing: the library's file is still there. Nor is anything counted while an Undo is half-done.</summary>
     [JsonIgnore]
-    public long Saved => State == OptimizeState.Done && Original is not null ? Math.Max(0, SourceSize - OptimizedSize) : 0;
+    public long Saved => State == OptimizeState.Done && Original is not null && !Undoing ? Math.Max(0, SourceSize - OptimizedSize) : 0;
 }
 
 /// <summary>
