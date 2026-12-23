@@ -305,6 +305,10 @@ export function OptimizeSettings({
     if (confirm(message)) void act(() => api.undoOptimize(result.Id));
   };
 
+  // How many originals of replaced files the admin was asked about and kept, so the next ask names the ones after
+  // them: otherwise the same first few would stand in the way of the rest for good.
+  const keptReplaced = useRef(0);
+
   const deleteOriginals = async (): Promise<void> => {
     if (!status) return;
     const { OriginalsKept: kept, OriginalsSize: size, OriginalsSet: set } = status.Totals;
@@ -321,16 +325,57 @@ export function OptimizeSettings({
     try {
       // What was agreed to goes with the request: if the kept originals are no longer the ones this page showed (a
       // run added one, another was put back), the server deletes none and the new total is shown to be confirmed.
-      const done = await api.deleteOptimizeOriginals(set);
+      const done = await api.deleteOptimizeOriginals(set, keptReplaced.current);
       if (!done)
         setProblems([
           'The kept originals have changed since this page loaded. Check the new total and confirm again.',
         ]);
       else {
-        setProblems(done.Problems);
-        if (done.Deleted > 0)
+        let { Deleted: deleted, Freed: freed } = done;
+        const problems = [...done.Problems];
+        // An original whose file was since replaced in the library (an upgrade does this) isn't deleted with the
+        // rest: Lumen never checked the file that's there now. Every one that would go is named, and only those go.
+        const replaced = done.Replaced ?? [];
+        // None left after the ones already asked about: the next ask starts from the top.
+        if (replaced.length === 0) keptReplaced.current = 0;
+        else {
+          const one = replaced.length === 1;
+          const more = done.ReplacedMore ?? 0;
+          const size = replaced.reduce((sum, r) => sum + r.Size, 0);
+          const again = `${formatNumber(more)} more like ${one ? 'it' : 'these'} ${more === 1 ? 'is' : 'are'} asked about when you choose “Delete kept originals” again.`;
+          // The file is named with the title: two versions of a film, or two parts, share a title.
+          const names = replaced.map((r) => [r.Name, r.File].filter(Boolean).join('\n    ') || r.Id);
+          const agreed = confirm(
+            `${one ? 'One kept original belongs to a file that was' : `${formatNumber(replaced.length)} kept originals belong to files that were`} ` +
+              `since replaced or changed in your library (an upgrade by Radarr or Sonarr does this):\n\n${names.join('\n')}\n\n` +
+              `Undo can’t put ${one ? 'it' : 'them'} back. Lumen hasn’t checked the ${one ? 'file' : 'files'} there now, so make sure ${one ? 'it plays' : 'they play'}. ` +
+              `Delete ${one ? 'this original' : 'these originals'} too (${formatBytes(size)})? This can’t be undone.` +
+              (more > 0 ? ` ${again}` : ''),
+          );
+          // Past the last of them, the next ask starts from the top.
+          keptReplaced.current = more > 0 ? keptReplaced.current + (agreed ? 0 : replaced.length) : 0;
+          if (!agreed)
+            problems.push(
+              `${formatNumber(replaced.length)} ${one ? 'original was' : 'originals were'} kept: ${one ? 'its file was' : 'their files were'} replaced or changed in your library.` +
+                (more > 0 ? ` ${again}` : ''),
+            );
+          else
+            try {
+              const also = await api.deleteReplacedOriginals(replaced);
+              deleted += also.Deleted;
+              freed += also.Freed;
+              problems.push(...also.Problems);
+            } catch {
+              // What the first request deleted is still said below.
+              problems.push(
+                'Jellyfin didn’t answer about the replaced files, so some of their originals may already be deleted. Check the total below before trying again.',
+              );
+            }
+        }
+        setProblems(problems);
+        if (deleted > 0)
           setNotice(
-            `Deleted ${formatNumber(done.Deleted)} ${done.Deleted === 1 ? 'original' : 'originals'}, freeing ${formatBytes(done.Freed)}.`,
+            `Deleted ${formatNumber(deleted)} ${deleted === 1 ? 'original' : 'originals'}, freeing ${formatBytes(freed)}.`,
           );
       }
       activity.reload();

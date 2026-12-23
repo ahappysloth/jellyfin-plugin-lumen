@@ -300,6 +300,21 @@ export interface OptimizeDeleted {
   Deleted: number;
   Freed: number;
   Problems: string[];
+  /** Originals kept because another file is now where the optimized one was: asked about by name, apart. */
+  Replaced?: OptimizeReplaced[] | null;
+  /** How many of those come after the ones named here. */
+  ReplacedMore?: number;
+}
+
+/** A kept original whose optimized file was since replaced in the library (OptimizeReplacedDto). */
+export interface OptimizeReplaced {
+  Id: string;
+  Name?: string | null;
+  /** Where its file is in the library: tells two versions of one title apart. */
+  File?: string | null;
+  Size: number;
+  /** Which file was in the library when the admin was asked; sent back as given. */
+  Seen: string;
 }
 
 /** How one notification went (PushSendReport): on how many devices each way, and the push service's last complaint. */
@@ -379,8 +394,12 @@ export interface AdminApi {
   /**
    * Deletes every kept original, given the status's `OriginalsSet` for the ones the admin was shown and agreed to.
    * Null when those are no longer the ones kept: nothing was deleted, and the admin is to be asked again.
+   * `skipReplaced` is how many originals of replaced files the admin was already asked about and kept: the answer
+   * names the ones after those.
    */
-  deleteOptimizeOriginals(set: string): Promise<OptimizeDeleted | null>;
+  deleteOptimizeOriginals(set: string, skipReplaced?: number): Promise<OptimizeDeleted | null>;
+  /** Deletes the originals the admin agreed to by name, each only if its library file is still the one they saw. */
+  deleteReplacedOriginals(agreed: OptimizeReplaced[]): Promise<OptimizeDeleted>;
   /**
    * Where a restart has got to: 'down' while Jellyfin doesn't answer; 'up' when it answers, with whether it still has
    * a restart pending (it does until it has actually restarted).
@@ -527,11 +546,22 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
     stopOptimize: () => optimizeAction('Lumen/Admin/Optimize/Stop'),
     undoOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Undo`),
     retryOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Retry`),
-    deleteOptimizeOriginals: async (set) => {
+    deleteReplacedOriginals: async (agreed) =>
+      (await client.ajax({
+        type: 'POST',
+        url: client.getUrl('Lumen/Admin/Optimize/Originals/DeleteReplaced'),
+        data: JSON.stringify(agreed),
+        contentType: 'application/json',
+        dataType: 'json',
+      })) as OptimizeDeleted,
+    deleteOptimizeOriginals: async (set, skipReplaced) => {
       try {
         return (await client.ajax({
           type: 'POST',
-          url: client.getUrl('Lumen/Admin/Optimize/Originals/Delete', { set }),
+          url: client.getUrl(
+            'Lumen/Admin/Optimize/Originals/Delete',
+            skipReplaced ? { set, skipReplaced } : { set },
+          ),
           dataType: 'json',
         })) as OptimizeDeleted;
       } catch (error) {

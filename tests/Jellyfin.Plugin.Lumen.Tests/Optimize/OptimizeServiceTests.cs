@@ -282,11 +282,120 @@ public sealed class OptimizeServiceTests : IDisposable
 
         var deleted = _h.Service.DeleteOriginals(null)!;
 
+        // Not a problem to read past: named, for the admin to be asked about by itself.
         Assert.Equal((1, 1000L), (deleted.Deleted, deleted.Freed));
-        Assert.StartsWith("Ronin (1998)", Assert.Single(deleted.Problems), StringComparison.Ordinal);
+        Assert.Empty(deleted.Problems);
+        var asked = Assert.Single(deleted.Replaced!);
+        Assert.Equal(("Ronin (1998)", 1000L, OptimizeFiles.Print(ronin.Path!)), (asked.Name, asked.Size, asked.Seen));
         Assert.False(File.Exists(records.Single(r => r.Source == heat.Path).Original));
         Assert.True(File.Exists(records.Single(r => r.Source == ronin.Path).Original));
         Assert.False(_h.Service.Status().Recent.Single(r => r.Name == "Heat (1995)").CanUndo);
+    }
+
+    [Fact]
+    public async Task TheOriginalOfAFileSinceReplaced_IsDeletedOnlyOnceTheAdminAgreesToThatOne()
+    {
+        // As an upgrade by Radarr leaves things: another, bigger file where the optimized one was. Beside it, a file
+        // that wasn't replaced and is as old.
+        var ronin = _h.Film("Ronin (1998)");
+        var heat = _h.Film("Heat (1995)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single(r => r.Source == ronin.Path);
+        var other = _h.Journal.All().Single(r => r.Source == heat.Path);
+        TempLibrary.Write(ronin.Path!, 700, (byte)'U');
+
+        // Not by age, however old: a run never asks, and Lumen hasn't checked the file that's there now.
+        _h.Time.Advance(TimeSpan.FromDays(60));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        _h.Scanner.Files.Clear();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.False(File.Exists(other.Original));
+        Assert.True(File.Exists(record.Original));
+
+        var first = _h.Service.DeleteOriginals(null, _h.Service.Status().Totals.OriginalsSet)!;
+        Assert.Equal(0, first.Deleted);
+        Assert.True(File.Exists(record.Original));
+        var asked = Assert.Single(first.Replaced!);
+
+        var agreed = _h.Service.DeleteReplaced([asked]);
+
+        Assert.Equal((1, 1000L), (agreed.Deleted, agreed.Freed));
+        Assert.Empty(agreed.Problems);
+        Assert.False(File.Exists(record.Original));
+        Assert.NotNull(_h.Journal.Find(record.Id)!.OriginalDeletedAt);
+        Assert.Equal((byte)'U', TempLibrary.First(ronin.Path!));
+        Assert.Equal(0, _h.Service.Status().Totals.OriginalsKept);
+    }
+
+    [Fact]
+    public async Task AgreeingToAReplacedFile_DeletesNothingOnceThatFileHasChangedAgain_OrWasNeverShown()
+    {
+        var ronin = _h.Film("Ronin (1998)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        TempLibrary.Write(ronin.Path!, 700, (byte)'U');
+        var asked = Assert.Single(_h.Service.DeleteOriginals(null)!.Replaced!);
+
+        // The file the admin checked is replaced once more before their answer arrives.
+        TempLibrary.Write(ronin.Path!, 700, (byte)'V');
+        var late = _h.Service.DeleteReplaced([asked]);
+        Assert.Equal(0, late.Deleted);
+        Assert.Contains("changed again", Assert.Single(late.Problems), StringComparison.Ordinal);
+
+        // An answer made up without the question: no fingerprint, or one of no file there.
+        Assert.Equal(0, _h.Service.DeleteReplaced([asked with { Seen = string.Empty }]).Deleted);
+        Assert.Equal(0, _h.Service.DeleteReplaced([asked with { Seen = "0000" }]).Deleted);
+        Assert.Equal(0, _h.Service.DeleteReplaced([asked with { Id = "no-such-result" }]).Deleted);
+        Assert.True(File.Exists(record.Original));
+    }
+
+    [Fact]
+    public async Task AgreeingToReplacedOnes_NeverTakesAnOriginalWhoseOptimizedFileIsInPlaceOrGone()
+    {
+        var heat = _h.Film("Heat (1995)");
+        var ronin = _h.Film("Ronin (1998)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var records = _h.Journal.All();
+        var inPlace = OptimizeFiles.Print(heat.Path!)!;
+        File.Delete(ronin.Path!);
+
+        // Even with the fingerprint of the very file that's there.
+        var agreed = _h.Service.DeleteReplaced(records.Select(r => new OptimizeReplacedDto(r.Id, r.Name, r.SourceSize, inPlace)).ToList());
+
+        Assert.Equal(0, agreed.Deleted);
+        Assert.Equal(2, agreed.Problems.Count);
+        Assert.All(records, r => Assert.True(File.Exists(r.Original)));
+        Assert.Equal((byte)'N', TempLibrary.First(heat.Path!));
+    }
+
+    [Fact]
+    public async Task OneQuestion_NamesNoMoreReplacedFilesThanItCanShow_AndSaysHowManyAreLeft()
+    {
+        var films = Enumerable.Range(1, OptimizeService.ReplacedPerQuestion + 2).Select(i => _h.Film($"Film {i:00}")).ToList();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        foreach (var film in films)
+        {
+            TempLibrary.Write(film.Path!, 700, (byte)'U');
+        }
+
+        var first = _h.Service.DeleteOriginals(null)!;
+
+        Assert.Equal(OptimizeService.ReplacedPerQuestion, first.Replaced!.Count);
+        Assert.Equal(2, first.ReplacedMore);
+        Assert.Equal(("Film 01", films[0].Path), (first.Replaced[0].Name, first.Replaced[0].File));
+
+        // An admin who kept those is asked about the ones after them, not the same ones again.
+        var next = _h.Service.DeleteOriginals(null, null, OptimizeService.ReplacedPerQuestion)!;
+        Assert.Equal((2, 0), (next.Replaced!.Count, next.ReplacedMore));
+        Assert.DoesNotContain(next.Replaced, r => first.Replaced.Any(f => f.Id == r.Id));
+        var past = _h.Service.DeleteOriginals(null, null, 500)!;
+        Assert.Equal((0, 0), (past.Replaced!.Count, past.ReplacedMore));
+        Assert.Equal(first.Replaced.Count, _h.Service.DeleteOriginals(null, null, -3)!.Replaced!.Count);
+
+        // Only those named go; the rest are asked about the next time.
+        Assert.Equal(OptimizeService.ReplacedPerQuestion, _h.Service.DeleteReplaced(first.Replaced).Deleted);
+        Assert.Equal(2, _h.Service.Status().Totals.OriginalsKept);
+        Assert.Equal((2, 0), (_h.Service.DeleteOriginals(null)!.Replaced!.Count, _h.Service.DeleteOriginals(null)!.ReplacedMore));
     }
 
     [Fact]

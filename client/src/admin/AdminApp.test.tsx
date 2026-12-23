@@ -167,6 +167,7 @@ function fakeApi(overrides: Partial<AdminApi> = {}): AdminApi {
     undoOptimize: vi.fn(async () => ({ ok: true as const, status: optimizeIdle })),
     retryOptimize: vi.fn(async () => ({ ok: true as const, status: optimizeIdle })),
     deleteOptimizeOriginals: vi.fn(async () => ({ Deleted: 0, Freed: 0, Problems: [] })),
+    deleteReplacedOriginals: vi.fn(async () => ({ Deleted: 0, Freed: 0, Problems: [] })),
     ...overrides,
   };
 }

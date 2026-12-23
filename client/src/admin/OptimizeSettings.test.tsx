@@ -136,6 +136,7 @@ type OptimizeApi = Pick<
   | 'undoOptimize'
   | 'retryOptimize'
   | 'deleteOptimizeOriginals'
+  | 'deleteReplacedOriginals'
 >;
 
 function fakeApi(overrides: Partial<OptimizeApi> = {}) {
@@ -147,6 +148,11 @@ function fakeApi(overrides: Partial<OptimizeApi> = {}) {
     undoOptimize: vi.fn<AdminApi['undoOptimize']>(async () => ({ ok: true as const, status: status() })),
     retryOptimize: vi.fn<AdminApi['retryOptimize']>(async () => ({ ok: true as const, status: status() })),
     deleteOptimizeOriginals: vi.fn<AdminApi['deleteOptimizeOriginals']>(async () => ({
+      Deleted: 0,
+      Freed: 0,
+      Problems: [],
+    })),
+    deleteReplacedOriginals: vi.fn<AdminApi['deleteReplacedOriginals']>(async () => ({
       Deleted: 0,
       Freed: 0,
       Problems: [],
@@ -534,7 +540,156 @@ describe('OptimizeSettings activity', () => {
     expect(await screen.findByText('Deleted 2 originals, freeing 60 GB.')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('Ronin (1998): The optimized file is missing');
     // Which originals the admin agreed to goes with the request.
-    expect(api.deleteOptimizeOriginals).toHaveBeenCalledWith('A1B2');
+    expect(api.deleteOptimizeOriginals).toHaveBeenCalledWith('A1B2', 0);
+  });
+
+  const replacedOne = {
+    Id: 'r1',
+    Name: 'Ronin (1998)',
+    File: '/media/films/Ronin (1998)/Ronin (1998) 1080p.mkv',
+    Size: 20 * GB,
+    Seen: 'P1',
+  };
+  const replacedTwo = {
+    Id: 'h1',
+    Name: 'Ronin (1998)',
+    File: '/media/films/Ronin (1998)/Ronin (1998) 4K.mkv',
+    Size: 20 * GB,
+    Seen: 'P2',
+  };
+  const keptStatus = (kept: number) =>
+    vi.fn(async () =>
+      status({
+        Totals: totals({
+          Files: kept,
+          OriginalsKept: kept,
+          OriginalsSize: kept * 20 * GB,
+          OriginalsSet: 'A1B2',
+        }),
+      }),
+    );
+
+  it('names every original of a file since replaced before deleting it, and deletes exactly those once agreed', async () => {
+    const deleteReplaced = vi.fn(async () => ({ Deleted: 2, Freed: 40 * GB, Problems: [] }));
+    const api = fakeApi({
+      getOptimizeStatus: keptStatus(4),
+      deleteOptimizeOriginals: vi.fn(async () => ({
+        Deleted: 2,
+        Freed: 40 * GB,
+        Problems: [],
+        Replaced: [replacedOne, replacedTwo],
+        ReplacedMore: 3,
+      })),
+      deleteReplacedOriginals: deleteReplaced,
+    });
+    const confirm = vi.fn<(message: string) => boolean>(() => true);
+    render(<Page api={api} confirm={confirm} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete kept originals…' }));
+
+    expect(await screen.findByText('Deleted 4 originals, freeing 80 GB.')).toBeInTheDocument();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    const asked = confirm.mock.calls[1]![0];
+    // Two versions of one film are told apart by their files.
+    expect(asked).toContain(
+      'Ronin (1998)\n    /media/films/Ronin (1998)/Ronin (1998) 1080p.mkv\n' +
+        'Ronin (1998)\n    /media/films/Ronin (1998)/Ronin (1998) 4K.mkv',
+    );
+    expect(asked).toContain('replaced or changed in your library');
+    expect(asked).toContain('Delete these originals too (40 GB)?');
+    expect(asked).toContain(
+      '3 more like these are asked about when you choose “Delete kept originals” again.',
+    );
+    // What was named is what's sent, as it was given.
+    expect(deleteReplaced).toHaveBeenCalledWith([replacedOne, replacedTwo]);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the original of a file since replaced when that is not agreed to, and says so', async () => {
+    const api = fakeApi({
+      getOptimizeStatus: keptStatus(2),
+      deleteOptimizeOriginals: vi.fn(async () => ({
+        Deleted: 0,
+        Freed: 0,
+        Problems: [],
+        Replaced: [replacedOne, replacedTwo],
+      })),
+    });
+    const confirm = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+    render(<Page api={api} confirm={confirm} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete kept originals…' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '2 originals were kept: their files were replaced or changed in your library.',
+    );
+    expect(api.deleteReplacedOriginals).not.toHaveBeenCalled();
+  });
+
+  it('asks about the replaced files after the ones just kept, then starts over past the last', async () => {
+    const replacedLast = {
+      Id: 'x1',
+      Name: 'Heat (1995)',
+      File: '/media/films/Heat.mkv',
+      Size: GB,
+      Seen: 'P3',
+    };
+    const deleteOriginals = vi
+      .fn<AdminApi['deleteOptimizeOriginals']>()
+      .mockResolvedValueOnce({
+        Deleted: 0,
+        Freed: 0,
+        Problems: [],
+        Replaced: [replacedOne, replacedTwo],
+        ReplacedMore: 1,
+      })
+      .mockResolvedValue({ Deleted: 0, Freed: 0, Problems: [], Replaced: [replacedLast], ReplacedMore: 0 });
+    const api = fakeApi({ getOptimizeStatus: keptStatus(3), deleteOptimizeOriginals: deleteOriginals });
+    // Yes to the total, no to the named ones, each time.
+    const confirm = vi.fn<(message: string) => boolean>((message) => message.startsWith('Delete 3 kept'));
+    render(<Page api={api} confirm={confirm} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete kept originals…' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '2 originals were kept: their files were replaced or changed in your library. 1 more like these is asked about when you choose “Delete kept originals” again.',
+    );
+    expect(deleteOriginals).toHaveBeenLastCalledWith('A1B2', 0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete kept originals…' }));
+    await waitFor(() => expect(deleteOriginals).toHaveBeenLastCalledWith('A1B2', 2));
+    await waitFor(() =>
+      expect(confirm.mock.calls.at(-1)![0]).toContain('Heat (1995)\n    /media/films/Heat.mkv'),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^1 original was kept: its file was replaced/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete kept originals…' }));
+    await waitFor(() => expect(deleteOriginals).toHaveBeenCalledTimes(3));
+    expect(deleteOriginals).toHaveBeenLastCalledWith('A1B2', 0);
+  });
+
+  it('still says what the first request deleted when the one for the replaced files fails', async () => {
+    const getStatus = keptStatus(3);
+    const api = fakeApi({
+      getOptimizeStatus: getStatus,
+      deleteOptimizeOriginals: vi.fn(async () => ({
+        Deleted: 2,
+        Freed: 40 * GB,
+        Problems: [],
+        Replaced: [replacedOne],
+      })),
+      deleteReplacedOriginals: vi.fn(async () => {
+        throw new Error('network');
+      }),
+    });
+    render(<Page api={api} confirm={() => true} />);
+
+    const button = await screen.findByRole('button', { name: 'Delete kept originals…' });
+    const before = getStatus.mock.calls.length;
+    fireEvent.click(button);
+
+    expect(await screen.findByText('Deleted 2 originals, freeing 40 GB.')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('didn’t answer about the replaced files');
+    await waitFor(() => expect(getStatus.mock.calls.length).toBeGreaterThan(before));
   });
 
   it('deletes nothing and asks again when the kept originals changed since the page loaded', async () => {

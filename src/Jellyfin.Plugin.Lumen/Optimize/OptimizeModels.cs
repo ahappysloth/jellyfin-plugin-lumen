@@ -130,4 +130,22 @@ public sealed record OptimizeResultDto(
 /// <param name="Deleted">How many were deleted.</param>
 /// <param name="Freed">The bytes that freed.</param>
 /// <param name="Problems">Why any were kept.</param>
-public sealed record OptimizeDeletedDto(int Deleted, long Freed, IReadOnlyList<string> Problems);
+/// <param name="Replaced">Originals kept because another file is now where the optimized one was (an upgrade, or
+/// an edit): at most as many as one question can name. Each is deleted only when the admin agrees to that one.</param>
+/// <param name="ReplacedMore">How many such originals come after these, to be asked about next.</param>
+public sealed record OptimizeDeletedDto(
+    int Deleted,
+    long Freed,
+    IReadOnlyList<string> Problems,
+    IReadOnlyList<OptimizeReplacedDto>? Replaced = null,
+    int ReplacedMore = 0);
+
+/// <summary>A kept original whose optimized file was since replaced in the library: what the admin is asked about,
+/// and what they send back to agree.</summary>
+/// <param name="Id">The result's id.</param>
+/// <param name="Name">The title's name, for the question.</param>
+/// <param name="File">Where its file is in the library, which tells two versions of one title apart.</param>
+/// <param name="Size">The original's bytes.</param>
+/// <param name="Seen">The fingerprint of the file that's in the library now. Sent back with the agreement, so the
+/// original goes only if that is still the file there.</param>
+public sealed record OptimizeReplacedDto(string Id, string? Name, long Size, string Seen, string? File = null);
