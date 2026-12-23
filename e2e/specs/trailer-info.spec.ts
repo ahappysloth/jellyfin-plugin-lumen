@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { ADMIN, api, KID, loadState, SEERR_URL, STUB_SEERR } from '../support/api';
+import { ADMIN, api, KID, loadState, saveLumenConfig, SEERR_URL, STUB_SEERR } from '../support/api';
 import { login } from '../support/login';
 import { resetStub } from '../support/trakt';
 
@@ -65,10 +65,10 @@ test.beforeAll(async () => {
   await setIds(SHOW, { Imdb: 'tt9000010', Tmdb: '1399' });
 });
 test.afterAll(async () => {
-  const { admin } = loadState();
   await setIds(MOVIE, {});
   await setIds(SHOW, {});
-  await api('/Lumen/Admin/Config', { method: 'POST', token: admin.token, body: saved });
+  // Nothing was read if setup failed first, and posting nothing but a revision would save defaults over the fixture.
+  if (saved) await saveLumenConfig(saved);
 });
 
 test("a movie's Media info says what IMDb and YouTube have, that its local trailer wins, and what played here", { tag: '@smoke' }, async ({ page }) => {
@@ -317,7 +317,7 @@ test.describe("a title the server doesn't have", () => {
       await expect(dialog(page)).toContainText('Online trailersOff (“Use online trailers” is off)');
       await expect(dialog(page)).not.toContainText('IMDbFound');
     } finally {
-      await api('/Lumen/Admin/Config', { method: 'POST', token: admin.token, body: config });
+      await saveLumenConfig(config);
     }
   });
 });

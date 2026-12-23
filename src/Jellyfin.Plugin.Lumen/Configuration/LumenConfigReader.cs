@@ -27,9 +27,15 @@ public sealed class LumenConfigReader : ILumenConfigReader
             lock (_gate)
             {
                 var config = _persistence.Load();
+
+                // Counted from 1, so a save that doesn't say which settings it was made from (0: a page from before
+                // the count existed) never passes for one made from these.
+                config.SettingsRevision = Math.Max(1, config.SettingsRevision);
                 if (config.SchemaVersion < PluginConfiguration.CurrentSchemaVersion
                     && ConfigMigrator.Migrate(config, _libraries.GetLibraries()))
                 {
+                    // A migration changes settings: a page that loaded them before it hasn't seen them.
+                    config.SettingsRevision++;
                     config.ConfigVersion++;
                     _persistence.Save(config);
                     if (_logger.IsEnabled(LogLevel.Information))

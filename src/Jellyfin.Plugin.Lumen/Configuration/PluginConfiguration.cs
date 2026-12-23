@@ -30,6 +30,14 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a counter bumped on every save; used as a cache key.</summary>
     public int ConfigVersion { get; set; }
 
+    /// <summary>
+    /// Gets or sets a counter that goes up when the settings are saved, reset or migrated, and not when Lumen writes
+    /// values of its own (Web Push's keys). The admin page sends back the one it loaded, and its save is refused when
+    /// the settings have changed since: a page left open can't put its old values over newer ones. Read settings
+    /// always have one of 1 or more (see LumenConfigReader), so 0 is a save that didn't say.
+    /// </summary>
+    public int SettingsRevision { get; set; }
+
     public bool Enabled { get; set; } = true;
 
     public bool HomeTakeover { get; set; } = true;

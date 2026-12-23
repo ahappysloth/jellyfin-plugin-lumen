@@ -54,6 +54,124 @@ public class LumenConfigStoreTests
     }
 
     [Fact]
+    public void Save_FromAPageThatMissedAChange_IsRefused_AndNothingIsWritten()
+    {
+        var store = CreateStore();
+        var leftOpen = Page(store, "#445566");
+        Assert.True(store.Save(Page(store, "#112233"), ifCurrent: true).Success);
+        var saves = _persistence.SaveCount;
+
+        var result = store.Save(leftOpen, ifCurrent: true);
+
+        Assert.Equal((false, true), (result.Success, result.Stale));
+        Assert.Equal([LumenConfigStore.StaleMessage], result.Errors);
+        Assert.Equal(saves, _persistence.SaveCount);
+        Assert.Equal("#112233", store.Current.AccentColor);
+    }
+
+    [Fact]
+    public void Save_FromThePageThatLoadedTheSettingsAsTheyAre_GoesThrough_EachTimeItReloads()
+    {
+        var store = CreateStore();
+
+        Assert.True(store.Save(Page(store, "#112233"), ifCurrent: true).Success);
+
+        // The page reloads what it saved, and saves again.
+        Assert.True(store.Save(Page(store, "#445566"), ifCurrent: true).Success);
+        Assert.Equal("#445566", store.Current.AccentColor);
+    }
+
+    [Fact]
+    public void Save_ThatDoesNotSayWhichSettingsItWasMadeFrom_IsRefused_EvenBeforeAnySaveHasBeenCounted()
+    {
+        // A page from before the count existed, still open after the update: stored settings that have never been
+        // counted read as 1, never as the 0 a missing value is.
+        _persistence.Save(new PluginConfiguration { SchemaVersion = PluginConfiguration.CurrentSchemaVersion });
+        var store = CreateStore();
+        var saves = _persistence.SaveCount;
+
+        var result = store.Save(new PluginConfiguration { AccentColor = "#445566" }, ifCurrent: true);
+
+        Assert.True(result.Stale);
+        Assert.Equal([LumenConfigStore.UnstatedMessage], result.Errors);
+        Assert.Equal(saves, _persistence.SaveCount);
+        Assert.Equal(1, store.Current.SettingsRevision);
+        Assert.True(store.Save(Page(store), ifCurrent: true).Success);
+    }
+
+    [Fact]
+    public void Save_FromAPageThatLoadedBeforeAMigration_IsRefused()
+    {
+        // Settings on an old schema, counted once already; the page loaded them as they were stored.
+        _persistence.Save(new PluginConfiguration { SchemaVersion = 0, SettingsRevision = 4 });
+        var page = new PluginConfiguration { SettingsRevision = 4, AccentColor = "#445566" };
+        var store = CreateStore();
+
+        Assert.True(store.Save(page, ifCurrent: true).Stale);
+        Assert.Equal(5, store.Current.SettingsRevision);
+    }
+
+    [Fact]
+    public void Save_IsNotRefused_ForValuesLumenWroteItself()
+    {
+        // Web Push's keys are made the first time they're asked for, and replaced on request: neither is a change to
+        // anything the page holds.
+        var store = CreateStore();
+        var page = Page(store);
+        var loadedAt = store.Current.ConfigVersion;
+        store.GetPushSecrets();
+        var keys = store.ResetPushSecrets();
+        Assert.NotEqual(loadedAt, store.Current.ConfigVersion);
+
+        Assert.True(store.Save(page, ifCurrent: true).Success);
+        Assert.Equal(keys, store.GetPushSecrets());
+    }
+
+    [Fact]
+    public void Save_FromAPageOpenedBeforeAReset_IsRefused()
+    {
+        var store = CreateStore();
+        Assert.True(store.Save(Page(store), ifCurrent: true).Success);
+        var page = Page(store);
+        store.ResetToDefaults();
+
+        Assert.True(store.Save(page, ifCurrent: true).Stale);
+
+        // And one opened after it isn't, however many resets there have been.
+        store.ResetToDefaults();
+        Assert.True(store.Save(Page(store), ifCurrent: true).Success);
+    }
+
+    [Fact]
+    public void Save_ThatIsInvalid_LeavesThePageAbleToSaveOnceItIsPutRight()
+    {
+        var store = CreateStore();
+        var page = Page(store, "nope");
+        var refused = store.Save(page, ifCurrent: true);
+        Assert.Equal((false, false), (refused.Success, refused.Stale));
+
+        page.AccentColor = "#112233";
+
+        Assert.True(store.Save(page, ifCurrent: true).Success);
+    }
+
+    [Fact]
+    public void Save_ThroughJellyfinsOwnEndpoint_IsNeverRefusedAsOld_ButCountsAsAChange()
+    {
+        // A backup being restored is older than what's stored, by design.
+        var store = CreateStore();
+        var page = Page(store);
+        var loadedAt = page.SettingsRevision;
+        var backup = new PluginConfiguration { SettingsRevision = 999, AccentColor = "#445566" };
+
+        Assert.True(store.Save(backup).Success);
+
+        Assert.Equal("#445566", store.Current.AccentColor);
+        Assert.Equal(loadedAt + 1, store.Current.SettingsRevision);
+        Assert.True(store.Save(page, ifCurrent: true).Stale);
+    }
+
+    [Fact]
     public void ResetToDefaults_ReseedsSections_AndBumpsVersion()
     {
         var store = CreateStore();
@@ -269,6 +387,14 @@ public class LumenConfigStoreTests
         xml.Serialize(writer, config);
         Assert.Contains("<VapidPrivateKey>" + secrets.Keys.PrivateKey + "</VapidPrivateKey>", writer.ToString(), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void WithoutSecrets_KeepsTheRevision_SoThePageCanSendItBack() =>
+        Assert.Equal(7, new PluginConfiguration { SettingsRevision = 7 }.WithoutSecrets().SettingsRevision);
+
+    /// <summary>What a page that loads the settings now sends back when it saves, with one setting changed.</summary>
+    private static PluginConfiguration Page(LumenConfigStore store, string accent = "#112233") =>
+        new() { SettingsRevision = store.Current.SettingsRevision, AccentColor = accent };
 
     private LumenConfigStore CreateStore() => new(
         new LumenConfigReader(_persistence, _libraries, NullLogger<LumenConfigReader>.Instance),

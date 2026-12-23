@@ -155,19 +155,43 @@ public class AdminControllerTests
     [Fact]
     public void Save_Valid_Returns204()
     {
-        _store.Save(Arg.Any<PluginConfiguration>()).Returns(new ConfigSaveResult(true, []));
+        _store.Save(Arg.Any<PluginConfiguration>(), true).Returns(new ConfigSaveResult(true, []));
 
         Assert.IsType<NoContentResult>(Create().SaveConfig(new PluginConfiguration()));
     }
 
     [Fact]
+    public void Save_FromSettingsThatHaveChangedSince_Returns409WithTheReason()
+    {
+        // The page's save is always checked against the settings as they are.
+        var posted = new PluginConfiguration { SettingsRevision = 3 };
+        _store.Save(posted, true).Returns(new ConfigSaveResult(false, [LumenConfigStore.StaleMessage], true));
+
+        var result = Assert.IsType<ConflictObjectResult>(Create().SaveConfig(posted));
+
+        Assert.Equal([LumenConfigStore.StaleMessage], Assert.IsType<ValidationErrorsDto>(result.Value).Errors);
+        _store.DidNotReceive().Save(Arg.Any<PluginConfiguration>(), false);
+    }
+
+    [Fact]
     public void Save_Invalid_Returns400WithErrors()
     {
-        _store.Save(Arg.Any<PluginConfiguration>()).Returns(new ConfigSaveResult(false, ["bad"]));
+        _store.Save(Arg.Any<PluginConfiguration>(), true).Returns(new ConfigSaveResult(false, ["bad"]));
 
         var result = Assert.IsType<BadRequestObjectResult>(Create().SaveConfig(new PluginConfiguration()));
 
         Assert.Equal(["bad"], Assert.IsType<ValidationErrorsDto>(result.Value).Errors);
+    }
+
+    [Fact]
+    public void Save_ThatDoesNotSayWhichSettingsItWasMadeFrom_Returns400_WhichAnOlderPageShows()
+    {
+        var posted = new PluginConfiguration();
+        _store.Save(posted, true).Returns(new ConfigSaveResult(false, [LumenConfigStore.UnstatedMessage], true));
+
+        var result = Assert.IsType<BadRequestObjectResult>(Create().SaveConfig(posted));
+
+        Assert.Equal([LumenConfigStore.UnstatedMessage], Assert.IsType<ValidationErrorsDto>(result.Value).Errors);
     }
 
     [Fact]

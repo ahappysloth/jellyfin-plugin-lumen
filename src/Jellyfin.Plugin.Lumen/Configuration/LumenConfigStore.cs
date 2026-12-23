@@ -11,6 +11,12 @@ namespace Jellyfin.Plugin.Lumen.Configuration;
 /// </summary>
 public sealed class LumenConfigStore : ILumenConfigStore
 {
+    /// <summary>What a save from a page that doesn't say which settings it was made from is answered with.</summary>
+    public const string UnstatedMessage = "This page is from before Lumen was updated. Reload it to see the settings as they are, then make your change again.";
+
+    /// <summary>What a save from a page that has missed a change is answered with.</summary>
+    public const string StaleMessage = "Lumen's settings were changed somewhere else after this page loaded (another tab, or another admin). Reload the page to see them, then make your change again.";
+
     /// <summary>One write at a time: a save that started before Web Push's keys were made must not write over them.</summary>
     private readonly Lock _writes = new();
     private readonly LumenConfigReader _reader;
@@ -24,11 +30,11 @@ public sealed class LumenConfigStore : ILumenConfigStore
 
     public PluginConfiguration Current => _reader.Current;
 
-    public ConfigSaveResult Save(PluginConfiguration configuration)
+    public ConfigSaveResult Save(PluginConfiguration configuration, bool ifCurrent = false)
     {
         lock (_writes)
         {
-            return SaveLocked(configuration);
+            return SaveLocked(configuration, ifCurrent);
         }
     }
 
@@ -40,7 +46,11 @@ public sealed class LumenConfigStore : ILumenConfigStore
             ConfigMigrator.Migrate(fresh, _reader.GetLibraries());
 
             // Settings go back to their defaults; the browsers that subscribed to notifications keep working.
-            KeepPushSecrets(fresh, Current);
+            var stored = Current;
+            KeepPushSecrets(fresh, stored);
+
+            // A reset is a change like any other: the count goes on, so a page from before it can't save over it.
+            fresh.SettingsRevision = stored.SettingsRevision + 1;
             _reader.Write(fresh);
         }
     }
@@ -81,11 +91,18 @@ public sealed class LumenConfigStore : ILumenConfigStore
         return secrets;
     }
 
-    private ConfigSaveResult SaveLocked(PluginConfiguration configuration)
+    private ConfigSaveResult SaveLocked(PluginConfiguration configuration, bool ifCurrent)
     {
+        // Checked under the lock every write takes, so of two pages saving at once from the same settings, one wins
+        // and the other is told.
+        var stored = Current;
+        if (ifCurrent && configuration.SettingsRevision != stored.SettingsRevision)
+        {
+            return new ConfigSaveResult(false, [configuration.SettingsRevision == 0 ? UnstatedMessage : StaleMessage], true);
+        }
+
         // The admin page never sees the Seerr key, so an empty key on save means "keep the stored one", but only for
         // the same Seerr: a new address needs its key typed again, so the stored key is never sent somewhere new.
-        var stored = Current;
         if (string.IsNullOrEmpty(configuration.SeerrApiKey)
             && ConfigValidator.SameSeerr(configuration.SeerrUrl, stored.SeerrUrl))
         {
@@ -109,6 +126,7 @@ public sealed class LumenConfigStore : ILumenConfigStore
             return new ConfigSaveResult(false, errors);
         }
 
+        configuration.SettingsRevision = stored.SettingsRevision + 1;
         _reader.Write(configuration);
         return new ConfigSaveResult(true, []);
     }

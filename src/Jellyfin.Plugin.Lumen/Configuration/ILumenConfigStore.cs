@@ -13,7 +13,14 @@ public interface ILumenConfigReader
 /// <summary>Reads (migrated) configuration and saves validated configuration.</summary>
 public interface ILumenConfigStore : ILumenConfigReader
 {
-    ConfigSaveResult Save(PluginConfiguration configuration);
+    /// <summary>Validates and saves a configuration.</summary>
+    /// <param name="configuration">What to save.</param>
+    /// <param name="ifCurrent">
+    /// Whether to refuse a configuration that wasn't made from the settings as they are now: one whose
+    /// <see cref="PluginConfiguration.SettingsRevision"/> isn't the stored one. The admin page saves this way; a
+    /// backup being restored through Jellyfin's own endpoint doesn't.
+    /// </param>
+    ConfigSaveResult Save(PluginConfiguration configuration, bool ifCurrent = false);
 
     void ResetToDefaults();
 
@@ -45,7 +52,10 @@ public interface ILibraryCatalog
 }
 
 /// <summary>Result of a configuration save.</summary>
-public sealed record ConfigSaveResult(bool Success, IReadOnlyList<string> Errors);
+/// <param name="Success">Whether it was saved.</param>
+/// <param name="Errors">Why not, in the admin page's words.</param>
+/// <param name="Stale">Whether it was refused for being made from settings that have changed since.</param>
+public sealed record ConfigSaveResult(bool Success, IReadOnlyList<string> Errors, bool Stale = false);
 
 /// <summary>What Web Push needs that no client may read: see <see cref="ILumenConfigStore.GetPushSecrets"/>.</summary>
 public sealed record PushSecrets(Jellyfin.Plugin.Lumen.Push.VapidKeys Keys, string WebhookSecret)
