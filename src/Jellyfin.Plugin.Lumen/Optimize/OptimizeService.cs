@@ -1,0 +1,605 @@
+using System.Security.Cryptography;
+using System.Text;
+using Jellyfin.Plugin.Lumen.Configuration;
+using Jellyfin.Plugin.Lumen.Storage;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.Lumen.Optimize;
+
+/// <summary>
+/// The optimizer as the settings page and the scheduled task see it: a run over the files the rules choose, what it has
+/// done so far, and the two things an admin can do about a finished file (put the original back, or delete it).
+/// </summary>
+public sealed class OptimizeService
+{
+    /// <summary>How many results the page is shown.</summary>
+    public const int RecentCount = 25;
+
+    private static readonly TimeSpan PlaybackCheck = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ScanCheck = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan EncoderTestLimit = TimeSpan.FromSeconds(30);
+
+    private readonly ILumenConfigReader _config;
+    private readonly StorageReportService _storage;
+    private readonly IOptimizeJournal _journal;
+    private readonly IOptimizeHost _host;
+    private readonly IOptimizeTools _tools;
+    private readonly OptimizeRunner _runner;
+    private readonly OptimizeActivity _activity;
+    private readonly TimeProvider _time;
+    private readonly ILogger<OptimizeService> _logger;
+
+    public OptimizeService(
+        ILumenConfigReader config,
+        StorageReportService storage,
+        IOptimizeJournal journal,
+        IOptimizeHost host,
+        IOptimizeTools tools,
+        OptimizeRunner runner,
+        OptimizeActivity activity,
+        TimeProvider time,
+        ILogger<OptimizeService> logger)
+    {
+        _config = config;
+        _storage = storage;
+        _journal = journal;
+        _host = host;
+        _tools = tools;
+        _runner = runner;
+        _activity = activity;
+        _time = time;
+        _logger = logger;
+    }
+
+    /// <summary>Seam for tests, whose made-up files are a few bytes: the smallest file a run takes on.</summary>
+    internal long MinSize { get; set; } = OptimizeRules.MinSize;
+
+    /// <summary>What the optimizer is doing and has done.</summary>
+    /// <param name="all">Whether to list every result that can still be undone or tried again, however old, and not
+    /// just the latest results.</param>
+    public OptimizeStatusDto Status(bool all = false)
+    {
+        var now = _activity.Snapshot();
+        var records = _journal.All();
+        var kept = records.Where(r => r.OriginalKept).ToList();
+        var copies = records.Where(r => r.Copy).ToList();
+
+        // A swap that's open while nothing is running is one that was interrupted: shown, with where its original is.
+        var open = now.Running ? [] : records.Where(r => r.State == OptimizeState.Swapping).ToList();
+        var shown = records.Where(r => r.State != OptimizeState.Swapping || !now.Running).OrderByDescending(r => r.At).ToList();
+        var newest = Newest(records);
+        bool Retryable(OptimizeRecord r) => CanRetry(r) && newest[r.Source].Id == r.Id;
+
+        // Only a file's newest result says what is to become of it.
+        bool Pending(OptimizeRecord r) => r.Retry && newest[r.Source].Id == r.Id;
+        var listed = shown.Take(RecentCount).Concat(all ? shown.Skip(RecentCount).Where(r => Undoable(r) || Retryable(r)) : []);
+        var message = !_journal.Usable
+            ? "Lumen can't read its optimizer history, so the optimizer is off. Check the file lumen/optimize.json in Jellyfin's data folder."
+            : open.Count > 0
+                ? ((open.Count == 1 ? "1 file was" : $"{open.Count} files were") + " interrupted part-way and will be put right at the next run. " + open[0].Reason).TrimEnd()
+                : now.Message;
+        return new OptimizeStatusDto(
+            now.Running,
+            now.Paused,
+            now.Current,
+            now.Percent,
+            now.Done,
+            now.Total,
+            message,
+            new OptimizeDoneDto(
+                records.Count(r => r.State == OptimizeState.Done && !r.Copy),
+                records.Sum(r => r.Saved),
+                kept.Count,
+                kept.Sum(r => r.SourceSize),
+                copies.Count,
+                copies.Sum(r => r.OptimizedSize),
+                shown.Count(Undoable),
+                open.Count,
+                shown.Count(Retryable),
+                SetOf(kept)),
+            listed
+                .Select(r => new OptimizeResultDto(
+                    r.Id,
+                    r.ItemId,
+                    r.Name,
+                    r.State.ToString(),
+                    r.SourceSize,
+                    r.OptimizedSize,
+                    r.Reason,
+                    r.At,
+                    Undoable(r),
+                    r.OriginalKept,
+                    Pending(r),
+                    Retryable(r)))
+                .ToList());
+    }
+
+    /// <summary>
+    /// One run: put right anything interrupted, delete originals past the days the admin chose, then optimize the
+    /// rules' candidates one at a time, the most to save first, waiting while anyone is watching. With the optimizer
+    /// turned off it optimizes nothing, and only puts right a swap that was interrupted while it was on.
+    /// </summary>
+    /// <param name="progress">Told how far through the run, 0–100.</param>
+    /// <param name="cancellationToken">Stops the run; a file being encoded is left as it was.</param>
+    public async Task RunAsync(IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        var settings = OptimizeSettings.From(_config.Current);
+        if ((!settings.Enabled && !Interrupted()) || !_activity.TryBegin())
+        {
+            return;
+        }
+
+        string? message = null;
+        try
+        {
+            message = await RunAsync(settings, progress, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OptimizeStopException e)
+        {
+            message = e.Message;
+            _logger.LogWarning("Lumen optimizer stopped: {Message}", e.Message);
+        }
+        catch (OperationCanceledException)
+        {
+            message = "Stopped. The file it was working on was left as it was.";
+            throw;
+        }
+        catch (Exception e)
+        {
+            message = "The optimizer stopped on an error. Jellyfin's log has the details.";
+            _logger.LogError(e, "Lumen optimizer failed");
+            throw;
+        }
+        finally
+        {
+            _activity.End(message);
+        }
+    }
+
+    /// <summary>Whether a swap is on record as begun and not finished, and nothing is running that could be doing it.</summary>
+    public bool Interrupted() =>
+        _journal.Usable && !_activity.Snapshot().Running && _journal.All().Any(r => r.State == OptimizeState.Swapping);
+
+    /// <summary>
+    /// Puts a finished file's original back. Works whether or not the optimizer is turned on: it's the way back from
+    /// what the optimizer did, and turning it off is often the first thing an admin does on wanting one.
+    /// </summary>
+    /// <returns>Whether there is such a file, and why it couldn't be undone (null when it was).</returns>
+    public (bool Found, string? Problem) Undo(string id)
+    {
+        lock (OptimizeFiles.Gate)
+        {
+            if (_journal.Find(id) is not { } record)
+            {
+                return (false, null);
+            }
+
+            if (_activity.Snapshot().Running)
+            {
+                return (true, "Stop the optimizer first.");
+            }
+
+            // The record as the disk shows it: an original that was out of reach when a run looked is kept after all,
+            // and an Undo that was made but never recorded is recorded now.
+            var seen = OptimizeFiles.Reconcile(record, _time.GetUtcNow());
+            if (record.State == OptimizeState.Done && seen.State == OptimizeState.Undone)
+            {
+                return (true, Save(seen, "The original is back"));
+            }
+
+            record = seen;
+            if (OptimizeFiles.Undo(record) is { } problem)
+            {
+                return (true, problem);
+            }
+
+            Changed(record);
+            return (true, Save(record with { State = OptimizeState.Undone, At = _time.GetUtcNow() }, "The original is back"));
+        }
+    }
+
+    /// <summary>Marks a file that failed, saved nothing or was undone to be tried again at the next run.</summary>
+    /// <returns>Whether there is such a result, and why it can't be tried again (null when it will be).</returns>
+    public (bool Found, string? Problem) Retry(string id)
+    {
+        lock (OptimizeFiles.Gate)
+        {
+            if (_journal.Find(id) is not { } record)
+            {
+                return (false, null);
+            }
+
+            if (record.State is not (OptimizeState.Failed or OptimizeState.NoSaving or OptimizeState.Undone))
+            {
+                return (true, "Only a file that failed, saved nothing or was undone can be tried again.");
+            }
+
+            // History goes by the newest result for a file: marking an older one would change nothing.
+            if (Newest()[record.Source].Id != record.Id)
+            {
+                return (true, "There's a newer result for this file. Reload the page to see it.");
+            }
+
+            return (true, record.Retry ? null : Save(record with { Retry = true }, "It will be tried again"));
+        }
+    }
+
+    /// <summary>
+    /// Deletes kept originals, freeing their space: one file's, or all of them. Works whether or not the optimizer is
+    /// turned on, like <see cref="Undo"/>.
+    /// </summary>
+    /// <param name="id">One result's id; every kept original when null.</param>
+    /// <param name="set">For all of them: the <see cref="OptimizeDoneDto.OriginalsSet"/> the admin was shown and agreed
+    /// to. When the originals kept now aren't exactly those, nothing is deleted.</param>
+    /// <returns>How many were deleted, the bytes freed, and why any were kept; null when the kept originals have
+    /// changed.</returns>
+    public OptimizeDeletedDto? DeleteOriginals(string? id, string? set = null)
+    {
+        lock (OptimizeFiles.Gate)
+        {
+            if (_activity.Snapshot().Running)
+            {
+                return new OptimizeDeletedDto(0, 0, ["Stop the optimizer first."]);
+            }
+
+            var kept = _journal.All().Where(r => r.OriginalKept && (id is null || r.Id == id)).ToList();
+            if (id is null && set is not null && !string.Equals(set, SetOf(kept), StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            var problems = new List<string>();
+            var (count, bytes) = DeleteOriginals(kept, problems, CancellationToken.None);
+            return new OptimizeDeletedDto(count, bytes, problems);
+        }
+    }
+
+    /// <summary>The encoder for a run: the graphics card only when a test encode on it really works.</summary>
+    internal async Task<EncoderChoice> ChooseEncoderAsync(OptimizeSettings settings, CancellationToken cancellationToken)
+    {
+        if (_host.FfmpegPath is not { } ffmpeg)
+        {
+            return new EncoderChoice(null, null, "Jellyfin has no FFmpeg to optimize with.");
+        }
+
+        var hardware = settings.Encoder == OptimizeSettings.EncoderSoftware
+            ? null
+            : OptimizeEncoders.Hardware(settings.Codec, _host.HardwareAcceleration, _host.VaapiDevice);
+        var works = hardware is not null
+            && _host.HasEncoder(hardware.Name)
+            && (await _tools.RunAsync(ffmpeg, OptimizeEncoders.ProbeCommand(hardware), null, EncoderTestLimit, cancellationToken).ConfigureAwait(false)).Ok;
+        return OptimizeEncoders.Choose(settings.Codec, settings.Encoder, hardware, works, _host.HasEncoder(OptimizeEncoders.Software(settings.Codec).Name));
+    }
+
+    private static string? Summary(int optimized, int noSaving, int failed, int passedOver)
+    {
+        if (optimized + noSaving + failed + passedOver == 0)
+        {
+            return null;
+        }
+
+        var parts = new List<string> { optimized == 1 ? "1 file optimized" : $"{optimized} files optimized" };
+        if (noSaving > 0)
+        {
+            parts.Add($"{noSaving} kept as they were (no saving)");
+        }
+
+        if (failed > 0)
+        {
+            parts.Add($"{failed} failed (originals untouched)");
+        }
+
+        if (passedOver > 0)
+        {
+            parts.Add($"{passedOver} left for next time");
+        }
+
+        return string.Join(", ", parts) + ".";
+    }
+
+    private static bool Undoable(OptimizeRecord record) => record.State == OptimizeState.Done && (record.Original is null || record.OriginalKept);
+
+    private static bool CanRetry(OptimizeRecord record) =>
+        !record.Retry && record.State is OptimizeState.Failed or OptimizeState.NoSaving or OptimizeState.Undone;
+
+    /// <summary>A short stand-in for a set of results: the same for the same results, whatever their order.</summary>
+    private static string SetOf(IEnumerable<OptimizeRecord> records)
+    {
+        var ids = string.Join('\n', records.Select(r => r.Id).Order(StringComparer.Ordinal));
+        return ids.Length == 0 ? string.Empty : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ids)))[..16];
+    }
+
+    private async Task<string?> RunAsync(OptimizeSettings settings, IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        if (!_journal.Usable)
+        {
+            throw new OptimizeStopException("Lumen can't read its optimizer history, so nothing was optimized.");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        Settle();
+        if (!settings.Enabled)
+        {
+            return null;
+        }
+
+        if (settings.Location == OptimizeSettings.InFolder && OptimizeSettings.FolderProblem(settings.Folder) is { } folderProblem)
+        {
+            throw new OptimizeStopException(folderProblem);
+        }
+
+        Sweep(settings);
+        if (settings.OriginalsDays > 0)
+        {
+            var cutoff = _time.GetUtcNow().AddDays(-settings.OriginalsDays);
+            var problems = new List<string>();
+            lock (OptimizeFiles.Gate)
+            {
+                DeleteOriginals(_journal.All().Where(r => r.OriginalKept && r.At <= cutoff).ToList(), problems, cancellationToken);
+            }
+
+            foreach (var problem in problems)
+            {
+                _logger.LogWarning("Lumen optimizer kept an original past its days: {Problem}", problem);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        var choice = await ChooseEncoderAsync(settings, cancellationToken).ConfigureAwait(false);
+        if (choice.Encoder is null)
+        {
+            throw new OptimizeStopException(choice.Problem ?? "Jellyfin's FFmpeg has no encoder to optimize with.");
+        }
+
+        var files = await ScanAsync(cancellationToken).ConfigureAwait(false);
+
+        // The most to save first; but a file an earlier run was cut short on goes after the ones not yet tried, and
+        // among those the one left longest goes first, so one that outlasts the night can't hold up the rest every
+        // night.
+        var cutShort = CutShort();
+        var candidates = OptimizePreview.Candidates(files, settings.Codec, _journal.History(settings.Codec), minSize: MinSize)
+            .OrderBy(c => c.File.Path is { } path && cutShort.TryGetValue(path, out var last) ? last : DateTimeOffset.MinValue)
+            .ThenByDescending(c => c.File.Size!.Value - c.Decision.EstimatedSize)
+            .Select(c => c.File)
+            .ToList();
+        _activity.Total(candidates.Count);
+
+        int optimized = 0, noSaving = 0, failed = 0, passedOver = 0;
+        var turnedOff = false;
+        for (var i = 0; i < candidates.Count && !turnedOff; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Playback comes first: no new encode starts while anyone is watching.
+            while (!(turnedOff = !_config.Current.OptimizeEnabled) && _host.AnyonePlaying())
+            {
+                _activity.Paused(true);
+                await Task.Delay(PlaybackCheck, _time, cancellationToken).ConfigureAwait(false);
+            }
+
+            // Turned off and saved while the run was going: it ends here, before the next file.
+            if (turnedOff)
+            {
+                break;
+            }
+
+            var file = candidates[i];
+            var at = i;
+            _activity.File(file.Name);
+            var outcome = await _runner.RunAsync(
+                file,
+                settings,
+                choice,
+                percent =>
+                {
+                    _activity.Progress(percent);
+                    progress.Report((at + (percent / 100)) / candidates.Count * 100);
+                },
+                () => _config.Current.OptimizeEnabled,
+                cancellationToken).ConfigureAwait(false);
+            _activity.FileDone();
+            progress.Report((i + 1.0) / candidates.Count * 100);
+
+            switch (outcome.Record?.State)
+            {
+                case OptimizeState.Done:
+                    optimized++;
+                    break;
+                case OptimizeState.NoSaving:
+                    noSaving++;
+                    break;
+                case OptimizeState.Failed:
+                    failed++;
+                    break;
+                default:
+                    passedOver++;
+                    if (_logger.IsEnabled(LogLevel.Information))
+                    {
+                        _logger.LogInformation("Lumen optimizer passed over {Name}: {Why}", file.Name, outcome.PassedOver);
+                    }
+
+                    break;
+            }
+        }
+
+        var summary = Summary(optimized, noSaving, failed, passedOver);
+        return turnedOff ? $"The optimizer was turned off, so the run stopped. {summary}".TrimEnd() : summary;
+    }
+
+    private async Task<IReadOnlyList<StorageFile>> ScanAsync(CancellationToken cancellationToken)
+    {
+        var (status, files) = await _storage.GetScanAsync(true, cancellationToken).ConfigureAwait(false);
+        while (status.State == StorageState.Computing)
+        {
+            await Task.Delay(ScanCheck, _time, cancellationToken).ConfigureAwait(false);
+            (status, files) = await _storage.GetScanAsync(false, cancellationToken).ConfigureAwait(false);
+        }
+
+        return status.State == StorageState.Ready && files is not null
+            ? files
+            : throw new OptimizeStopException("Lumen couldn't read the libraries, so nothing was optimized.");
+    }
+
+    /// <summary>
+    /// Settles every swap a restart interrupted, before anything new is moved, and brings records an unsaved Undo or
+    /// delete left behind back in line with the disk. A swap that can't be settled yet (its drive is offline) stays
+    /// open, with why, and is no reason to hold up every other file.
+    /// </summary>
+    private void Settle()
+    {
+        lock (OptimizeFiles.Gate)
+        {
+            var now = _time.GetUtcNow();
+            foreach (var record in _journal.All().Where(r => r.State == OptimizeState.Swapping))
+            {
+                var settled = OptimizeFiles.Recover(record, now);
+                if (settled != record && Save(settled, "An interrupted file was put right") is { } problem)
+                {
+                    throw new OptimizeStopException(problem);
+                }
+
+                if (settled.State == OptimizeState.Swapping)
+                {
+                    _logger.LogWarning("Lumen optimizer: {Name} was interrupted mid-swap and couldn't be put right yet: {Reason}", record.Name, settled.Reason);
+                    continue;
+                }
+
+                _logger.LogWarning("Lumen optimizer: {Name} was interrupted mid-swap and is now {State}", record.Name, settled.State);
+                Changed(settled);
+            }
+
+            var stale = _journal.All()
+                .Where(r => r.State == OptimizeState.Done && r.Original is not null)
+                .Select(r => (Was: r, Is: OptimizeFiles.Reconcile(r, now)))
+                .Where(pair => pair.Is != pair.Was)
+                .Select(pair => pair.Is)
+                .ToList();
+            if (stale.Count > 0)
+            {
+                SaveAll(stale);
+            }
+        }
+    }
+
+    /// <summary>Clears work files that interrupted runs left behind, in every folder Lumen keeps them in.</summary>
+    private void Sweep(OptimizeSettings settings)
+    {
+        var open = _journal.All().Where(r => r.State == OptimizeState.Swapping).Select(r => r.Work).ToHashSet(OptimizePaths.Comparer);
+        var hidden = _host.LibraryFolders()
+            .Where(r => !string.IsNullOrWhiteSpace(r) && Path.IsPathFullyQualified(r))
+            .Select(r => Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(r)), OptimizePaths.HiddenFolder));
+        if (settings.Location == OptimizeSettings.InFolder && !string.IsNullOrWhiteSpace(settings.Folder))
+        {
+            hidden = hidden.Append(Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(settings.Folder)), OptimizePaths.HiddenFolder));
+        }
+
+        lock (OptimizeFiles.Gate)
+        {
+            var gone = hidden.Sum(folder => OptimizeFiles.Sweep(folder, open));
+            if (gone > 0 && _logger.IsEnabled(LogLevel.Information))
+            {
+                _logger.LogInformation("Lumen optimizer cleared {Count} leftover work files", gone);
+            }
+        }
+    }
+
+    /// <summary>The files whose newest record says a run was cut short on them, with when.</summary>
+    private Dictionary<string, DateTimeOffset> CutShort() => Newest()
+        .Where(pair => pair.Value is { State: OptimizeState.Failed, Retry: true })
+        .ToDictionary(pair => pair.Key, pair => pair.Value.At, OptimizePaths.Comparer);
+
+    /// <summary>The newest record for each file, which is the one history goes by.</summary>
+    private Dictionary<string, OptimizeRecord> Newest(IReadOnlyList<OptimizeRecord>? records = null)
+    {
+        var newest = new Dictionary<string, OptimizeRecord>(OptimizePaths.Comparer);
+        foreach (var record in records ?? _journal.All())
+        {
+            newest[record.Source] = record;
+        }
+
+        return newest;
+    }
+
+    /// <summary>Deletes the originals of these records, saving them all in one write at the end. Held under the gate
+    /// by the caller.</summary>
+    private (int Count, long Bytes) DeleteOriginals(IReadOnlyList<OptimizeRecord> records, List<string> problems, CancellationToken cancellationToken)
+    {
+        var deleted = new List<OptimizeRecord>();
+        long bytes = 0;
+        try
+        {
+            foreach (var record in records)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                if (OptimizeFiles.DeleteOriginal(record) is { } problem)
+                {
+                    problems.Add($"{record.Name}: {problem}");
+                    continue;
+                }
+
+                bytes += record.SourceSize;
+                deleted.Add(record with { OriginalDeletedAt = _time.GetUtcNow() });
+            }
+        }
+        finally
+        {
+            // One write for the lot. Should it fail, the next run sees the originals gone and corrects the records.
+            if (deleted.Count > 0 && SaveAll(deleted) is { } unsaved)
+            {
+                problems.Add(unsaved);
+            }
+        }
+
+        return (deleted.Count, bytes);
+    }
+
+    private string? SaveAll(IReadOnlyList<OptimizeRecord> records)
+    {
+        try
+        {
+            _journal.SaveAll(records);
+            return null;
+        }
+        catch (IOException e)
+        {
+            _logger.LogError("Lumen couldn't write its optimizer history: {Message}", e.Message);
+            return $"The files were changed, but Lumen couldn't update its history: {e.Message}";
+        }
+    }
+
+    /// <summary>Writes a record; null when it's written, else what to tell the admin.</summary>
+    private string? Save(OptimizeRecord record, string done)
+    {
+        try
+        {
+            _journal.Save(record);
+            return null;
+        }
+        catch (IOException e)
+        {
+            _logger.LogError("Lumen couldn't write its optimizer history for {Name}: {Message}", record.Name, e.Message);
+            return $"{done}, but Lumen couldn't update its history: {e.Message}";
+        }
+    }
+
+    private void Changed(OptimizeRecord record)
+    {
+        try
+        {
+            _host.FileChanged(record.Source);
+            if (!string.Equals(record.Final, record.Source, StringComparison.Ordinal))
+            {
+                _host.FileChanged(record.Final);
+            }
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException or ArgumentException)
+        {
+            _logger.LogWarning("Lumen couldn't tell Jellyfin that {Path} changed: {Message}", record.Source, e.Message);
+        }
+    }
+}

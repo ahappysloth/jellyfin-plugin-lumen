@@ -1,0 +1,123 @@
+using Jellyfin.Plugin.Lumen.Optimize;
+using Xunit;
+
+namespace Jellyfin.Plugin.Lumen.Tests.Optimize;
+
+public sealed class OptimizeJournalTests : IDisposable
+{
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), "lumen-journal-tests-" + Guid.NewGuid().ToString("N"));
+    private readonly string _path;
+
+    public OptimizeJournalTests()
+    {
+        _path = Path.Combine(_folder, "lumen", "optimize.json");
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_folder))
+        {
+            Directory.Delete(_folder, true);
+        }
+    }
+
+    [Fact]
+    public void Records_SurviveARestart_AndASaveReplacesByItsId()
+    {
+        var journal = Journal();
+        journal.Save(Record("a", OptimizeState.Swapping));
+        journal.Save(Record("b", OptimizeState.Failed));
+        journal.Save(Record("a", OptimizeState.Done) with { OriginalDeletedAt = TestData.Now });
+
+        var reopened = Journal();
+
+        Assert.True(reopened.Usable);
+        Assert.Equal(["a", "b"], reopened.All().Select(r => r.Id));
+        Assert.Equal(Record("a", OptimizeState.Done) with { OriginalDeletedAt = TestData.Now }, reopened.Find("a"));
+        Assert.Null(reopened.Find("c"));
+        Assert.False(File.Exists(_path + ".tmp"));
+    }
+
+    [Fact]
+    public void WithoutAFile_TheJournalIsEmptyAndUsable()
+    {
+        var journal = Journal();
+
+        Assert.True(journal.Usable);
+        Assert.Empty(journal.All());
+    }
+
+    [Fact]
+    public void AnUnreadableJournal_IsNeverOverwritten()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        File.WriteAllText(_path, "{ not the journal");
+        var journal = Journal();
+
+        Assert.False(journal.Usable);
+        Assert.Empty(journal.All());
+        Assert.Throws<IOException>(() => journal.Save(Record("a", OptimizeState.Done)));
+        Assert.Equal("{ not the journal", File.ReadAllText(_path));
+    }
+
+    [Fact]
+    public void History_KeepsAFileFromBeingTriedTwice_ForTheSameCodec()
+    {
+        var journal = Journal();
+        var file = OptimizeTestData.File(path: "/m/Heat.mkv", size: 1000);
+        journal.Save(Record("a", OptimizeState.NoSaving));
+
+        Assert.Equal(OptimizeSkip.TriedBefore, journal.History("hevc")(file));
+        Assert.Equal(OptimizeSkip.None, journal.History("h264")(file));
+
+        // The same path at another size is another file.
+        Assert.Equal(OptimizeSkip.None, journal.History("hevc")(file with { Size = 2000 }));
+        Assert.Equal(OptimizeSkip.None, journal.History("hevc")(file with { Path = "/m/Ronin.mkv" }));
+        Assert.Equal(OptimizeSkip.None, journal.History("hevc")(file with { Path = null }));
+    }
+
+    [Theory]
+    [InlineData(OptimizeState.Failed, OptimizeSkip.TriedBefore)]
+    [InlineData(OptimizeState.Done, OptimizeSkip.AlreadyOptimized)]
+    [InlineData(OptimizeState.Swapping, OptimizeSkip.AlreadyOptimized)]
+    [InlineData(OptimizeState.Undone, OptimizeSkip.Undone)]
+    public void History_SaysWhatBecameOfTheFile(OptimizeState state, OptimizeSkip expected)
+    {
+        var journal = Journal();
+        journal.Save(Record("a", state));
+
+        Assert.Equal(expected, journal.History("hevc")(OptimizeTestData.File(path: "/m/Heat.mkv", size: 1000)));
+    }
+
+    [Fact]
+    public void History_KnowsTheOptimizedFileItself_AndTheLatestRecordWins()
+    {
+        var journal = Journal();
+        journal.Save(Record("a", OptimizeState.Failed));
+        journal.Save(Record("b", OptimizeState.Done));
+
+        var history = journal.History("hevc");
+
+        Assert.Equal(OptimizeSkip.AlreadyOptimized, history(OptimizeTestData.File(path: "/m/Heat.mkv", size: 1000)));
+        Assert.Equal(OptimizeSkip.AlreadyOptimized, history(OptimizeTestData.File(path: "/m/Heat.mkv", size: 400)));
+    }
+
+    private static OptimizeRecord Record(string id, OptimizeState state) => new(
+        id,
+        Guid.Parse("11111111-1111-1111-1111-111111111111"),
+        "Heat (1995)",
+        "/m/Heat.mkv",
+        "/m/Heat.mkv",
+        "/m/.lumen/originals/Heat.mkv",
+        "/m/.lumen/work/" + id + ".mkv",
+        1000,
+        400,
+        "h264",
+        "hevc",
+        "libx265",
+        state,
+        null,
+        TestData.Now);
+
+    private OptimizeJournal Journal() => new(_path, new ListLogger<OptimizeJournal>());
+}

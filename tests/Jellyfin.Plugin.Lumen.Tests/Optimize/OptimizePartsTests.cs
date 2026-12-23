@@ -1,0 +1,390 @@
+using Jellyfin.Plugin.Lumen.Optimize;
+using Xunit;
+
+namespace Jellyfin.Plugin.Lumen.Tests.Optimize;
+
+/// <summary>The pure pieces: FFmpeg's arguments, the encoder choice, the progress and probe readers, and the paths.</summary>
+public class OptimizePartsTests
+{
+    private static readonly OptimizeSettings InLibrary = new(true, "hevc", "auto", 0, "library", null);
+    private static readonly OptimizeSettings InFolder = new(true, "hevc", "auto", 0, "folder", "/srv/optimized");
+
+    // The command.
+    [Fact]
+    public void ASoftwareHevcEncode_CopiesEverythingButTheMainVideo()
+    {
+        var args = OptimizeCommand.Build(new OptimizeJob("/m/in.mkv", "/m/.lumen/work/a.mkv", "hevc", new OptimizeEncoder("libx265"), 8, 0, "hevc"));
+
+        Assert.Equal(
+            [
+                "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats", "-max_error_rate", "0",
+                "-fflags", "+genpts", "-i", "/m/in.mkv", "-map", "0", "-map", "-0:d",
+                "-c", "copy", "-c:v:0", "libx265", "-crf", "24",
+                "-fps_mode", "passthrough", "-enc_time_base:v:0", "demux",
+                "-c:a", "copy", "-c:s", "copy",
+                "-metadata", "lumen_optimized=hevc",
+                "/m/.lumen/work/a.mkv",
+            ],
+            args);
+    }
+
+    [Fact]
+    public void AnMp4_DropsWhatItCannotHold_AndTagsHevcForAppleDevices()
+    {
+        var args = OptimizeCommand.Build(new OptimizeJob("/m/in.mp4", "/m/out.mp4", "hevc", new OptimizeEncoder("libx265"), 8, 4, "hevc")).ToList();
+
+        // After the input, where it limits the encoder: before it, it would only limit decoding.
+        Assert.Equal("4", args[args.IndexOf("-threads") + 1]);
+        Assert.True(args.IndexOf("-threads") > args.IndexOf("-i"));
+        Assert.Contains("-0:t", args);
+        Assert.Contains("-0:d", args);
+        Assert.Equal("hvc1", args[args.IndexOf("-tag:v:0") + 1]);
+        Assert.Equal("mov_text", args[args.IndexOf("-c:s") + 1]);
+        Assert.Equal("use_metadata_tags", args[args.IndexOf("-movflags") + 1]);
+        Assert.Equal("/m/out.mp4", args[^1]);
+    }
+
+    [Fact]
+    public void H264_GetsItsOwnQuality_AndNoHevcTag()
+    {
+        var args = OptimizeCommand.Build(new OptimizeJob("/m/in.mp4", "/m/out.mp4", "h264", new OptimizeEncoder("libx264"), 8, 0, "h264")).ToList();
+
+        Assert.Equal("20", args[args.IndexOf("-crf") + 1]);
+        Assert.DoesNotContain("-tag:v:0", args);
+    }
+
+    [Theory]
+    [InlineData("hevc_nvenc", "-rc vbr -cq 20 -b:v 0 -maxrate 500000k")]
+    [InlineData("hevc_qsv", "-global_quality 20")]
+    [InlineData("hevc_vaapi", "-rc_mode CQP -qp 20")]
+    [InlineData("hevc_amf", "-rc cqp -qp_i 20 -qp_p 20")]
+    [InlineData("hevc_videotoolbox", "-q:v 60 -g 250")]
+    public void EachGraphicsCardFamily_IsAskedForQualityItsOwnWay_WithHeadroom(string encoder, string expected)
+    {
+        var args = string.Join(' ', OptimizeCommand.Build(new OptimizeJob("/m/in.mkv", "/m/out.mkv", "hevc", new OptimizeEncoder(encoder), 8, 0, "hevc")));
+
+        Assert.Contains($"-c:v:0 {encoder} {expected}", args, StringComparison.Ordinal);
+        Assert.DoesNotContain("-crf", args, StringComparison.Ordinal);
+
+        // Neither container holds a data stream, and a hardware encoder can abort on one.
+        Assert.Contains("-map -0:d", args, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Vaapi_NamesItsDevice_AndUploadsFramesAtTheSourcesDepth()
+    {
+        var eight = string.Join(' ', OptimizeCommand.Build(new OptimizeJob("/m/in.mkv", "/m/out.mkv", "hevc", new OptimizeEncoder("hevc_vaapi", "/dev/dri/renderD129"), 8, 0, "hevc")));
+        var ten = string.Join(' ', OptimizeCommand.Build(new OptimizeJob("/m/in.mkv", "/m/out.mkv", "hevc", new OptimizeEncoder("hevc_vaapi"), 10, 0, "hevc")));
+
+        Assert.Contains("-vaapi_device /dev/dri/renderD129 -fflags", eight, StringComparison.Ordinal);
+        Assert.Contains("-filter:v:0 format=nv12,hwupload", eight, StringComparison.Ordinal);
+        Assert.Contains("-vaapi_device /dev/dri/renderD128", ten, StringComparison.Ordinal);
+        Assert.Contains("-filter:v:0 format=p010le,hwupload", ten, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/m/Heat.mkv", ".mkv")]
+    [InlineData("/m/Heat.MKV", ".MKV")]
+    [InlineData("/m/Heat.mp4", ".mp4")]
+    [InlineData("/m/Heat.m4v", ".mp4")]
+    [InlineData("/m/Heat.mov", ".mp4")]
+    [InlineData("/m/Heat.avi", ".mkv")]
+    [InlineData("/m/Heat.ts", ".mkv")]
+    [InlineData("/m/Heat", ".mkv")]
+    public void TheContainer_IsKeptWhereItCanHoldTheResult(string source, string extension)
+    {
+        Assert.Equal(extension, OptimizeCommand.OutputExtension(source));
+    }
+
+    [Fact]
+    public void TheDecodeCheck_ReadsTheWholeFileToNowhere()
+    {
+        var args = OptimizeCommand.DecodeCheck("/m/out.mkv").ToList();
+
+        Assert.Equal("/m/out.mkv", args[args.IndexOf("-i") + 1]);
+        Assert.Equal(["-f", "null", "-"], args.TakeLast(3));
+        Assert.Equal("error", args[args.IndexOf("-v") + 1]);
+    }
+
+    // The encoder.
+    [Theory]
+    [InlineData("nvenc", "hevc_nvenc")]
+    [InlineData("NVENC", "hevc_nvenc")]
+    [InlineData("qsv", "hevc_qsv")]
+    [InlineData("vaapi", "hevc_vaapi")]
+    [InlineData("amf", "hevc_amf")]
+    [InlineData("videotoolbox", "hevc_videotoolbox")]
+    [InlineData("v4l2m2m", null)]
+    [InlineData("rkmpp", null)]
+    [InlineData("none", null)]
+    [InlineData(null, null)]
+    public void TheGraphicsCardEncoder_FollowsJellyfinsOwnSetting(string? acceleration, string? expected)
+    {
+        Assert.Equal(expected, OptimizeEncoders.Hardware("hevc", acceleration)?.Name);
+    }
+
+    [Fact]
+    public void Automatic_PrefersAWorkingGraphicsCard_AndKeepsTheProcessorInReserve()
+    {
+        var card = new OptimizeEncoder("h264_qsv");
+
+        var works = OptimizeEncoders.Choose("h264", "auto", card, true, true);
+        var broken = OptimizeEncoders.Choose("h264", "auto", card, false, true);
+        var none = OptimizeEncoders.Choose("h264", "auto", null, false, true);
+        var nothing = OptimizeEncoders.Choose("h264", "auto", card, false, false);
+
+        Assert.Equal(new EncoderChoice(card, new OptimizeEncoder("libx264"), null), works);
+        Assert.Equal(new EncoderChoice(new OptimizeEncoder("libx264"), null, null), broken);
+        Assert.Equal(broken, none);
+        Assert.Null(nothing.Encoder);
+        Assert.NotNull(nothing.Problem);
+    }
+
+    [Fact]
+    public void GraphicsCardOnly_AndProcessorOnly_MeanOnlyThat()
+    {
+        var card = new OptimizeEncoder("hevc_nvenc");
+
+        Assert.Equal(new EncoderChoice(card, null, null), OptimizeEncoders.Choose("hevc", "hardware", card, true, true));
+        Assert.Null(OptimizeEncoders.Choose("hevc", "hardware", card, false, true).Encoder);
+        Assert.Contains("hardware acceleration", OptimizeEncoders.Choose("hevc", "hardware", null, false, true).Problem, StringComparison.Ordinal);
+        Assert.Equal(new EncoderChoice(new OptimizeEncoder("libx265"), null, null), OptimizeEncoders.Choose("hevc", "software", card, true, true));
+        Assert.Null(OptimizeEncoders.Choose("hevc", "software", card, true, false).Encoder);
+    }
+
+    [Fact]
+    public void TheEncoderTest_IsAFewBlackFramesToNowhere()
+    {
+        var args = string.Join(' ', OptimizeEncoders.ProbeCommand(new OptimizeEncoder("hevc_vaapi")));
+
+        Assert.Contains("-vaapi_device /dev/dri/renderD128", args, StringComparison.Ordinal);
+        Assert.Contains("-f lavfi -i color=c=black", args, StringComparison.Ordinal);
+        Assert.EndsWith("-c:v hevc_vaapi -f null -", args, StringComparison.Ordinal);
+    }
+
+    // Progress.
+    [Fact]
+    public void Progress_IsReadAtTheEndOfEachBlock_AndNeverCarriedOver()
+    {
+        var progress = new OptimizeProgress();
+
+        Assert.Null(progress.Read("frame=100"));
+        Assert.Null(progress.Read("out_time_us=61500000"));
+        Assert.Null(progress.Read("out_time=00:01:01.500000"));
+        Assert.Equal(61.5, progress.Read("progress=continue"));
+
+        // A block with no position reports none, rather than the last block's.
+        Assert.Null(progress.Read("frame=200"));
+        Assert.Null(progress.Read("progress=continue"));
+
+        Assert.Null(progress.Read("out_time_ms=120000000"));
+        Assert.Equal(120, progress.Read("progress=end"));
+    }
+
+    [Theory]
+    [InlineData("out_time=N/A")]
+    [InlineData("out_time_us=-5")]
+    [InlineData("out_time_us=abc")]
+    [InlineData("garbage")]
+    [InlineData("")]
+    public void MalformedProgress_IsIgnored(string line)
+    {
+        var progress = new OptimizeProgress();
+
+        Assert.Null(progress.Read(line));
+        Assert.Null(progress.Read("progress=continue"));
+    }
+
+    // The probe.
+    [Fact]
+    public void Probe_ReadsTheMainVideo_NotTheCoverArt()
+    {
+        const string Json = """
+            {"streams":[
+              {"codec_type":"video","codec_name":"mjpeg","width":600,"height":900,"disposition":{"attached_pic":1}},
+              {"codec_type":"video","codec_name":"hevc","width":3840,"height":2160,"pix_fmt":"yuv420p10le","disposition":{"attached_pic":0}},
+              {"codec_type":"audio","codec_name":"truehd"},{"codec_type":"audio","codec_name":"ac3"},
+              {"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle"},
+              {"codec_type":"attachment","codec_name":"ttf"}],
+             "format":{"duration":"7265.123000","tags":{"title":"Heat","LUMEN_OPTIMIZED":"hevc"}}}
+            """;
+
+        var facts = OptimizeProbe.Parse(Json)!;
+
+        Assert.Equal(new MediaFacts(7265.123, "hevc", 3840, 2160, 10, facts.AudioCodecs, 1, true) { VideoOrdinal = 1, SubtitleCodecs = facts.SubtitleCodecs }, facts);
+        Assert.Equal(["truehd", "ac3"], facts.AudioCodecs);
+        Assert.Equal(["hdmv_pgs_subtitle"], facts.SubtitleCodecs);
+    }
+
+    [Fact]
+    public void TheFilm_IsNamedByItsPlaceAmongTheVideoStreams_WhenTheCoverComesFirst()
+    {
+        // FFmpeg's "v:0" is the first video stream of any kind, cover art included.
+        var job = new OptimizeJob("/m/in.mp4", "/m/out.mp4", "hevc", new OptimizeEncoder("hevc_vaapi"), 8, 0, "hevc", VideoOrdinal: 1);
+
+        var args = string.Join(' ', OptimizeCommand.Build(job));
+
+        Assert.Contains("-c:v:1 hevc_vaapi", args, StringComparison.Ordinal);
+        Assert.Contains("-filter:v:1 ", args, StringComparison.Ordinal);
+        Assert.Contains("-tag:v:1 hvc1", args, StringComparison.Ordinal);
+        Assert.Contains("-enc_time_base:v:1 demux", args, StringComparison.Ordinal);
+        Assert.DoesNotContain("v:0", args, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnMp4_KeepsItsOwnSubtitleKinds_AndRewritesTextOnes()
+    {
+        var job = new OptimizeJob("/m/in.mp4", "/m/out.mp4", "hevc", new OptimizeEncoder("libx265"), 8, 0, "hevc", Subtitles: ["mov_text", "subrip", "dvd_subtitle"]);
+
+        var args = string.Join(' ', OptimizeCommand.Build(job));
+
+        Assert.Contains("-c:s:0 copy -c:s:1 mov_text -c:s:2 copy", args, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/m/out.mp4", "hdmv_pgs_subtitle", true)]
+    [InlineData("/m/out.mp4", "dvd_subtitle", false)]
+    [InlineData("/m/out.mp4", "subrip", false)]
+    [InlineData("/m/out.mkv", "hdmv_pgs_subtitle", false)]
+    public void SubtitlesAnMp4CannotKeep_AreKnownBeforeTheEncode(string output, string subtitle, bool refused)
+    {
+        var source = new MediaFacts(120, "h264", 1920, 1080, 8, ["aac"], 1, false) { SubtitleCodecs = [subtitle] };
+
+        Assert.Equal(refused, OptimizeCommand.Unsupported(source, output) is not null);
+    }
+
+    [Fact]
+    public void Probe_ReadsTheVideosOwnLength_WhereTheContainerGivesOne()
+    {
+        const string Mp4 = """
+            {"streams":[{"codec_type":"video","codec_name":"h264","width":1280,"height":720,"duration":"61.500000","nb_frames":"1476"}],
+             "format":{"duration":"62.000000"}}
+            """;
+        const string Matroska = """
+            {"streams":[{"codec_type":"video","codec_name":"hevc","width":1280,"height":720,"tags":{"DURATION":"00:01:01.500000000"}}],
+             "format":{"duration":"62.000000"}}
+            """;
+
+        var mp4 = OptimizeProbe.Parse(Mp4)!;
+        var matroska = OptimizeProbe.Parse(Matroska)!;
+
+        Assert.Equal((61.5, 1476L), (mp4.VideoSeconds, mp4.VideoFrames));
+        Assert.Equal((61.5, null), (matroska.VideoSeconds, matroska.VideoFrames));
+    }
+
+    [Fact]
+    public void Progress_CountsTheFramesOfEachWholeBlock()
+    {
+        var progress = new OptimizeProgress();
+
+        Assert.Null(progress.Frames);
+        foreach (var line in new[] { "frame=120", "out_time_us=5000000", "progress=continue", "frame=250" })
+        {
+            progress.Read(line);
+        }
+
+        Assert.Equal(120, progress.Frames);
+        progress.Read("progress=end");
+        Assert.Equal(250, progress.Frames);
+    }
+
+    [Theory]
+    [InlineData("/", "/movies/Heat.mkv", true)]
+    [InlineData("/", "/", false)]
+    [InlineData("/media", "/media/Heat.mkv", true)]
+    [InlineData("/media", "/mediaserver/Heat.mkv", false)]
+    [InlineData("/media", "/media", false)]
+    public void AFile_IsUnderAFolder_EvenWhenThatFolderIsTheDrivesRoot(string folder, string path, bool under)
+    {
+        Assert.Equal(under, OptimizePaths.Under(path, folder));
+    }
+
+    [Fact]
+    public void Probe_HonoursOptimisarrsMark_AndNoMarkIsNoMark()
+    {
+        Assert.True(OptimizeProbe.Parse("""{"streams":[],"format":{"tags":{"optimisarr":"1"}}}""")!.Marked);
+        Assert.False(OptimizeProbe.Parse("""{"streams":[],"format":{"tags":{"title":"x"}}}""")!.Marked);
+        Assert.False(OptimizeProbe.Parse("""{"streams":[]}""")!.Marked);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    [InlineData("{\"streams\":5}")]
+    public void Probe_OfSomethingElse_IsNothing(string json)
+    {
+        Assert.Null(OptimizeProbe.Parse(json));
+    }
+
+    [Theory]
+    [InlineData("yuv420p", null, 8)]
+    [InlineData("yuv420p10le", null, 10)]
+    [InlineData("yuv422p12be", null, 12)]
+    [InlineData("p010le", null, 10)]
+    [InlineData("yuv420p", 10, 10)]
+    [InlineData(null, null, null)]
+    public void BitDepth_ComesFromFfprobesCount_OrThePixelFormatsName(string? pixelFormat, int? raw, int? expected)
+    {
+        Assert.Equal(expected, OptimizeProbe.Depth(pixelFormat, raw));
+    }
+
+    // The paths.
+    [Fact]
+    public void InTheLibrary_EverythingOfLumensStaysInOneHiddenFolderOfThatLibrary()
+    {
+        var plan = OptimizePaths.Plan("/media/movies/Heat (1995)/Heat.mkv", ["/media/shows", "/media/movies/"], InLibrary, "abc")!;
+
+        Assert.Equal(
+            new OptimizePlan(
+                "/media/movies/Heat (1995)/Heat.mkv",
+                "/media/movies/.lumen/work/abc.mkv",
+                "/media/movies/Heat (1995)/Heat.mkv",
+                "/media/movies/.lumen/originals/Heat (1995)/Heat.mkv",
+                "/media/movies/.lumen"),
+            plan);
+    }
+
+    [Fact]
+    public void InAnotherFolder_EachLibraryFolderGetsItsOwn_AndThereIsNoOriginalToMove()
+    {
+        var plan = OptimizePaths.Plan("/media/movies/Heat (1995)/Heat.avi", ["/media/movies"], InFolder, "abc")!;
+
+        Assert.Equal(
+            new OptimizePlan(
+                "/media/movies/Heat (1995)/Heat.avi",
+                "/srv/optimized/.lumen/work/abc.mkv",
+                "/srv/optimized/movies/Heat (1995)/Heat.mkv",
+                null,
+                "/srv/optimized/.lumen"),
+            plan);
+    }
+
+    [Theory]
+    [InlineData("/elsewhere/Heat.mkv")]
+    [InlineData("/media/movies")]
+    [InlineData("/media/movies2/Heat.mkv")]
+    [InlineData("/media/movies/.lumen/originals/Heat.mkv")]
+    [InlineData("/media/movies/.lumen/work/abc.mkv")]
+    [InlineData("Heat.mkv")]
+    public void AFileOutsideTheLibraries_OrOneOfLumensOwn_HasNoPlan(string source)
+    {
+        Assert.Null(OptimizePaths.Plan(source, ["/media/movies"], InLibrary, "abc"));
+    }
+
+    [Fact]
+    public void AFolderThatWouldPutTheNewFileOnTheOriginal_HasNoPlan()
+    {
+        var onto = InFolder with { Folder = "/media" };
+
+        Assert.Null(OptimizePaths.Plan("/media/movies/Heat.mkv", ["/media/movies"], onto, "abc"));
+        Assert.Null(OptimizePaths.Plan("/media/movies/Heat.mkv", ["/media/movies"], InFolder with { Folder = "relative" }, "abc"));
+    }
+
+    [Fact]
+    public void NestedLibraryFolders_UseTheDeepest()
+    {
+        Assert.Equal("/media/movies/4k", OptimizePaths.Root("/media/movies/4k/Heat.mkv", ["/media/movies", "/media/movies/4k"]));
+    }
+}

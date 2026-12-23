@@ -176,7 +176,7 @@ public sealed class StorageReportServiceTests : IDisposable
 
         public void Hold() => _gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public StorageReportDto Scan(CancellationToken cancellationToken)
+        public StorageScan Scan(CancellationToken cancellationToken)
         {
             Token = cancellationToken;
             Scans++;
@@ -186,7 +186,7 @@ public sealed class StorageReportServiceTests : IDisposable
                 throw new InvalidOperationException("database is locked");
             }
 
-            return new StorageAggregator().Build(time.GetUtcNow(), 0);
+            return new StorageScan(new StorageAggregator().Build(time.GetUtcNow(), 0), []);
         }
     }
 }

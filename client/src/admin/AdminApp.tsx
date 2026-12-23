@@ -11,12 +11,14 @@ import { HealthTab } from './health/HealthTab';
 import { useHealth } from './health/useHealth';
 import { HeroSettings } from './HeroSettings';
 import { HomeSectionsSettings } from './HomeSectionsSettings';
+import { optimizeDirty, OptimizeSettings } from './OptimizeSettings';
 import { PlaybackTab } from './playback/PlaybackTab';
 import { RequestsSettings } from './RequestsSettings';
 import { StorageSettings } from './StorageSettings';
 import { Top10Settings } from './Top10Settings';
 import { UpdatesSettings } from './UpdatesSettings';
 import { wantsCheck } from './updatesLink';
+import { sameConfig } from './configModel';
 import { isBusy, RELOAD_AFTER_SAVE_FAILED, RESET_FAILED, useAdminConfig } from './useAdminConfig';
 
 interface AdminAppProps {
@@ -213,6 +215,25 @@ export function AdminApp({
   if (status === 'failed') return <p role="alert">{admin.failure}</p>;
   if (!config) return <p>Loading Lumen settings…</p>;
 
+  // Which tabs the unsaved changes are on: the optimizer's settings are on Storage, everything else on Settings.
+  const optimizerUnsaved = dirty && optimizeDirty(config, admin.saved);
+  const restUnsaved =
+    dirty &&
+    !!admin.saved &&
+    !sameConfig(config, {
+      ...admin.saved,
+      OptimizeEnabled: config.OptimizeEnabled,
+      OptimizeCodec: config.OptimizeCodec,
+      OptimizeEncoder: config.OptimizeEncoder,
+      OptimizeOriginalsDays: config.OptimizeOriginalsDays,
+      OptimizeLocation: config.OptimizeLocation,
+      OptimizeFolder: config.OptimizeFolder,
+    });
+  const unsavedOn: AdminTab[] = [
+    ...(restUnsaved || !optimizerUnsaved ? (['settings'] as const) : []),
+    ...(optimizerUnsaved ? (['storage'] as const) : []),
+  ];
+
   // What the save bar says. A failed save (or reset) keeps its message until the next one works.
   const failed = errors.length > 0 && !busy;
   const statusText =
@@ -227,10 +248,10 @@ export function AdminApp({
           : status === 'saved'
             ? 'Settings saved.'
             : dirty
-              ? // Not lost on the Storage tab: kept, and the bar says where they are.
-                tab === 'settings'
+              ? // Not lost on another tab: kept, and the bar says where they are.
+                unsavedOn.includes(tab)
                 ? 'Unsaved changes'
-                : 'Unsaved changes on the Settings tab'
+                : `Unsaved changes on the ${TAB_LABELS[unsavedOn[0] ?? 'settings']} tab`
               : '';
   // A failed reset leaves the status as it was, which may still be 'saved': the failure comes first.
   const tone = failed ? 'error' : status === 'saved' ? 'ok' : dirty && !busy ? 'dirty' : '';
@@ -390,7 +411,19 @@ export function AdminApp({
           tabRefs.current.storage?.focus();
         }}
       >
-        {storageOpened && <StorageSettings api={api} />}
+        {storageOpened && (
+          <>
+            <StorageSettings api={api} />
+            <OptimizeSettings
+              api={api}
+              config={config}
+              saved={admin.saved}
+              update={update}
+              busy={busy}
+              confirm={confirm}
+            />
+          </>
+        )}
       </div>
 
       <div

@@ -34,6 +34,14 @@ public class AuthorizationAttributeTests
     }
 
     [Fact]
+    public void OptimizeController_RequiresElevation()
+    {
+        var attribute = Assert.Single(typeof(OptimizeController).GetCustomAttributes<AuthorizeAttribute>());
+
+        Assert.Equal(Policies.RequiresElevation, attribute.Policy);
+    }
+
+    [Fact]
     public void HealthController_RequiresElevation()
     {
         var attribute = Assert.Single(typeof(HealthController).GetCustomAttributes<AuthorizeAttribute>());

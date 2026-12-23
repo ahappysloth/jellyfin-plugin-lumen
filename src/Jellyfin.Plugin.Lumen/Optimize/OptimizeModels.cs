@@ -1,0 +1,133 @@
+namespace Jellyfin.Plugin.Lumen.Optimize;
+
+/// <summary>The preview, or where the scan behind it has got to (as <c>StorageStatusDto</c>).</summary>
+/// <param name="State">Ready, Computing (Preview is from the previous scan, if any) or Failed.</param>
+/// <param name="Preview">What optimizing would do; null until the first scan finishes.</param>
+/// <param name="Error">Why the last scan failed (Failed only).</param>
+public sealed record OptimizePreviewStatusDto(string State, OptimizePreviewDto? Preview, string? Error);
+
+/// <summary>What optimizing the libraries to a codec would do. An estimate from Jellyfin's database: no file is read.</summary>
+/// <param name="Codec">The target the preview is for: <c>hevc</c> or <c>h264</c>.</param>
+/// <param name="ComputedAt">When the scan behind it finished.</param>
+/// <param name="Candidates">The files that would be re-encoded, counted once each.</param>
+/// <param name="Skipped">The files that wouldn't, by reason; only reasons with files.</param>
+/// <param name="Libraries">Each library with candidates, in the server's order.</param>
+/// <param name="Biggest">The candidates with the most to save, largest saving first.</param>
+public sealed record OptimizePreviewDto(
+    string Codec,
+    DateTimeOffset ComputedAt,
+    OptimizeTotalDto Candidates,
+    IReadOnlyList<OptimizeSkipDto> Skipped,
+    IReadOnlyList<OptimizeLibraryDto> Libraries,
+    IReadOnlyList<OptimizeCandidateDto> Biggest);
+
+/// <summary>Files that would be re-encoded, added up.</summary>
+/// <param name="Files">How many files.</param>
+/// <param name="Size">Their bytes now.</param>
+/// <param name="EstimatedSize">About their bytes once optimized.</param>
+public sealed record OptimizeTotalDto(int Files, long Size, long EstimatedSize);
+
+/// <summary>The files left alone for one reason.</summary>
+/// <param name="Reason">An <see cref="OptimizeSkip"/> name.</param>
+/// <param name="Files">How many files are left alone for it.</param>
+/// <param name="Size">Their bytes, over those with a known size.</param>
+public sealed record OptimizeSkipDto(string Reason, int Files, long Size);
+
+public sealed record OptimizeLibraryDto(Guid Id, string Name, OptimizeTotalDto Candidates);
+
+/// <summary>One file that would be re-encoded.</summary>
+/// <param name="Id">The title's item id (its details page).</param>
+/// <param name="Name">"Heat (1995)", "The Wire S01E02".</param>
+/// <param name="Size">Bytes now.</param>
+/// <param name="EstimatedSize">About its bytes once optimized.</param>
+/// <param name="Codec">The codec bucket (H264, HEVC, AV1, Other).</param>
+/// <param name="CodecName">The codec as ffprobe names it, so "Other" can say which.</param>
+/// <param name="Resolution">The resolution bucket (SD, 720p, 1080p, 4K).</param>
+/// <param name="Bitrate">Bits per second.</param>
+public sealed record OptimizeCandidateDto(
+    Guid Id,
+    string Name,
+    long Size,
+    long EstimatedSize,
+    string Codec,
+    string? CodecName,
+    string Resolution,
+    long? Bitrate);
+
+/// <summary>What the optimizer is doing and has done.</summary>
+/// <param name="Running">Whether a run is under way.</param>
+/// <param name="Paused">Whether it's waiting for playback to end before the next file.</param>
+/// <param name="Current">The file being optimized.</param>
+/// <param name="Percent">How far through that file, 0–100.</param>
+/// <param name="Done">Files finished this run.</param>
+/// <param name="Total">Files this run set out to do.</param>
+/// <param name="Message">How the last run ended, or what's stopping the optimizer.</param>
+/// <param name="Totals">Everything optimized so far.</param>
+/// <param name="Recent">The latest results, newest first.</param>
+public sealed record OptimizeStatusDto(
+    bool Running,
+    bool Paused,
+    string? Current,
+    double? Percent,
+    int Done,
+    int Total,
+    string? Message,
+    OptimizeDoneDto Totals,
+    IReadOnlyList<OptimizeResultDto> Recent);
+
+/// <summary>Everything optimized so far.</summary>
+/// <param name="Files">Files with an optimized version in their place in the library.</param>
+/// <param name="Saved">The bytes that freed, or will once the originals are deleted.</param>
+/// <param name="OriginalsKept">How many originals are still kept.</param>
+/// <param name="OriginalsSize">Their bytes.</param>
+/// <param name="Copies">Optimized copies made in another folder, the library's files left as they were.</param>
+/// <param name="CopiesSize">Their bytes: space used, not freed, until the library's own files are removed.</param>
+/// <param name="Undoable">How many results can still be undone, listed or not.</param>
+/// <param name="Interrupted">Files whose swap was interrupted and is put right at the next run.</param>
+/// <param name="Retryable">How many results an admin can ask to have tried again, listed or not.</param>
+/// <param name="OriginalsSet">Stands for exactly the originals kept now. Deleting them all takes it back, so what's
+/// deleted is what the admin was shown and agreed to, not what's there by the time the request arrives.</param>
+public sealed record OptimizeDoneDto(
+    int Files,
+    long Saved,
+    int OriginalsKept,
+    long OriginalsSize,
+    int Copies,
+    long CopiesSize,
+    int Undoable,
+    int Interrupted,
+    int Retryable = 0,
+    string OriginalsSet = "");
+
+/// <summary>What became of one file.</summary>
+/// <param name="Id">The result's id, for Undo and deleting its original.</param>
+/// <param name="ItemId">The title's item id.</param>
+/// <param name="Name">"Heat (1995)".</param>
+/// <param name="State">An <see cref="OptimizeState"/> name.</param>
+/// <param name="SourceSize">The original's bytes.</param>
+/// <param name="OptimizedSize">The new file's bytes; 0 when there never was one.</param>
+/// <param name="Reason">Why it wasn't optimized, when it wasn't.</param>
+/// <param name="At">When.</param>
+/// <param name="CanUndo">Whether the original can be put back.</param>
+/// <param name="OriginalKept">Whether its original is still kept (and can be deleted).</param>
+/// <param name="Retry">Whether the file is going to be tried again.</param>
+/// <param name="CanRetry">Whether an admin can ask for it to be tried again.</param>
+public sealed record OptimizeResultDto(
+    string Id,
+    Guid ItemId,
+    string Name,
+    string State,
+    long SourceSize,
+    long OptimizedSize,
+    string? Reason,
+    DateTimeOffset At,
+    bool CanUndo,
+    bool OriginalKept,
+    bool Retry,
+    bool CanRetry);
+
+/// <summary>What deleting originals did.</summary>
+/// <param name="Deleted">How many were deleted.</param>
+/// <param name="Freed">The bytes that freed.</param>
+/// <param name="Problems">Why any were kept.</param>
+public sealed record OptimizeDeletedDto(int Deleted, long Freed, IReadOnlyList<string> Problems);

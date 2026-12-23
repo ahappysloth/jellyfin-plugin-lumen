@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AdminApi, LumenConfig, SectionTypeDef, UpdateStatus } from './adminApi';
+import type { AdminApi, LumenConfig, OptimizeStatus, SectionTypeDef, UpdateStatus } from './adminApi';
 import { AdminApp } from './AdminApp';
 import type { HealthReport } from './health/healthModel';
 
@@ -96,6 +96,29 @@ function move(name: string, direction: 'up' | 'down'): void {
   fireEvent.click(screen.getByRole('button', { name: `Move ${name} ${direction}` }));
 }
 
+const optimizeIdle: OptimizeStatus = {
+  Running: false,
+  Paused: false,
+  Current: null,
+  Percent: null,
+  Done: 0,
+  Total: 0,
+  Message: null,
+  Totals: {
+    Files: 0,
+    Saved: 0,
+    OriginalsKept: 0,
+    OriginalsSize: 0,
+    Copies: 0,
+    CopiesSize: 0,
+    Undoable: 0,
+    Interrupted: 0,
+    Retryable: 0,
+    OriginalsSet: '',
+  },
+  Recent: [],
+};
+
 function fakeApi(overrides: Partial<AdminApi> = {}): AdminApi {
   return {
     languages: vi.fn(async () => [
@@ -137,6 +160,13 @@ function fakeApi(overrides: Partial<AdminApi> = {}): AdminApi {
     serverState: vi.fn(async () => ({ up: true as const, restartPending: false })),
     getStorage: vi.fn(async () => ({ State: 'Computing' as const, Report: null, Error: null })),
     refreshStorage: vi.fn(async () => ({ State: 'Computing' as const, Report: null, Error: null })),
+    getOptimizePreview: vi.fn(async () => ({ State: 'Computing' as const, Preview: null, Error: null })),
+    getOptimizeStatus: vi.fn(async () => optimizeIdle),
+    startOptimize: vi.fn(async () => ({ ok: true as const, status: optimizeIdle })),
+    stopOptimize: vi.fn(async () => ({ ok: true as const, status: optimizeIdle })),
+    undoOptimize: vi.fn(async () => ({ ok: true as const, status: optimizeIdle })),
+    retryOptimize: vi.fn(async () => ({ ok: true as const, status: optimizeIdle })),
+    deleteOptimizeOriginals: vi.fn(async () => ({ Deleted: 0, Freed: 0, Problems: [] })),
     ...overrides,
   };
 }
@@ -1275,6 +1305,29 @@ describe('AdminApp tabs', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveConfig).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].Sections[0]!.Id).toBe('s2');
+  });
+
+  it("saves the optimizer's settings from the Storage tab, and says where unsaved ones are", async () => {
+    const api = fakeApi();
+    render(<AdminApp api={api} />);
+    await screen.findByText('Genre rows');
+
+    fireEvent.click(tab('Storage'));
+    expect(await screen.findByRole('group', { name: 'Optimize' })).toBeInTheDocument();
+    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc'));
+    fireEvent.click(screen.getByRole('switch', { name: /Optimize my library/ }));
+
+    // The changes are on this tab: the bar doesn't send the admin to another.
+    expect(screen.getByRole('status')).toHaveTextContent(/^Unsaved changes$/);
+    fireEvent.click(tab('Settings'));
+    expect(screen.getByRole('status')).toHaveTextContent('Unsaved changes on the Storage tab');
+
+    fireEvent.click(tab('Storage'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.saveConfig).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.saveConfig).mock.calls[0]![0].OptimizeEnabled).toBe(true);
+    // Nothing is started by saving: a run is the nightly task's, or Start's.
+    expect(api.startOptimize).not.toHaveBeenCalled();
   });
 });
 

@@ -35,6 +35,17 @@ export interface LumenConfig {
   DefaultAudio?: string | null;
   DefaultSubtitles?: string | null;
   RememberAudio?: boolean;
+  /** The library optimizer (absent from servers before it existed: off, HEVC, automatic, originals kept, in the library). */
+  OptimizeEnabled?: boolean;
+  /** "hevc" or "h264". */
+  OptimizeCodec?: string;
+  /** "auto", "hardware" (graphics card) or "software" (processor). */
+  OptimizeEncoder?: string;
+  /** Days an original is kept after its file is optimized; 0 keeps it until an admin deletes it. */
+  OptimizeOriginalsDays?: number;
+  /** "library" (in place of the originals) or "folder". */
+  OptimizeLocation?: string;
+  OptimizeFolder?: string | null;
   SchemaVersion: number;
   ConfigVersion: number;
   /**
@@ -194,6 +205,103 @@ export interface StorageStatus {
   Error: string | null;
 }
 
+/** Files that would be re-encoded, added up (OptimizeTotalDto). */
+export interface OptimizeTotal {
+  Files: number;
+  Size: number;
+  EstimatedSize: number;
+}
+
+/** One file that would be re-encoded (OptimizeCandidateDto). */
+export interface OptimizeCandidate {
+  Id: string;
+  Name: string;
+  Size: number;
+  EstimatedSize: number;
+  Codec: string;
+  CodecName: string | null;
+  Resolution: string;
+  Bitrate: number | null;
+}
+
+/** What optimizing would do: an estimate from Jellyfin's database (OptimizePreviewDto). */
+export interface OptimizePreview {
+  Codec: string;
+  ComputedAt: string;
+  Candidates: OptimizeTotal;
+  /** The files left alone, by reason (an OptimizeSkip name). */
+  Skipped: { Reason: string; Files: number; Size: number }[];
+  Libraries: { Id: string; Name: string; Candidates: OptimizeTotal }[];
+  Biggest: OptimizeCandidate[];
+}
+
+/** The preview, or where the scan behind it has got to (OptimizePreviewStatusDto). */
+export interface OptimizePreviewStatus {
+  State: 'Ready' | 'Computing' | 'Failed';
+  Preview: OptimizePreview | null;
+  Error: string | null;
+}
+
+/** What became of one file (OptimizeResultDto). */
+export interface OptimizeResult {
+  Id: string;
+  ItemId: string;
+  Name: string;
+  /** 'Swapping' is a swap that was interrupted and hasn't been put right yet. */
+  State: 'Done' | 'NoSaving' | 'Failed' | 'Undone' | 'Swapping';
+  SourceSize: number;
+  OptimizedSize: number;
+  Reason: string | null;
+  At: string;
+  CanUndo: boolean;
+  OriginalKept: boolean;
+  /** The file is going to be tried again. */
+  Retry: boolean;
+  /** An admin can ask for it to be tried again. */
+  CanRetry: boolean;
+}
+
+/** What the optimizer is doing and has done (OptimizeStatusDto). */
+export interface OptimizeStatus {
+  Running: boolean;
+  /** Waiting for playback to end before the next file. */
+  Paused: boolean;
+  Current: string | null;
+  Percent: number | null;
+  Done: number;
+  Total: number;
+  Message: string | null;
+  Totals: {
+    /** Files optimized in their place in the library, and the bytes that frees once their originals are deleted. */
+    Files: number;
+    Saved: number;
+    OriginalsKept: number;
+    OriginalsSize: number;
+    /** Optimized copies made in another folder, and the space they take. */
+    Copies: number;
+    CopiesSize: number;
+    /** Results that can still be undone, listed or not. */
+    Undoable: number;
+    /** Swaps that were interrupted and are put right at the next run. */
+    Interrupted: number;
+    /** Results that can be marked to be tried again, listed or not. */
+    Retryable: number;
+    /** Stands for exactly the originals kept now: sent back with a request to delete them all. */
+    OriginalsSet: string;
+  };
+  Recent: OptimizeResult[];
+}
+
+/** An optimizer action: the status after it, or why the server refused it. */
+export type OptimizeAction = { ok: true; status: OptimizeStatus } | { ok: false; errors: string[] };
+
+/** What deleting originals did (OptimizeDeletedDto). */
+export interface OptimizeDeleted {
+  Deleted: number;
+  Freed: number;
+  Problems: string[];
+}
+
 /** How one notification went (PushSendReport): on how many devices each way, and the push service's last complaint. */
 export interface PushSendReport {
   At: string;
@@ -257,6 +365,22 @@ export interface AdminApi {
   getStorage(): Promise<StorageStatus>;
   /** Scans again now (unless a scan is running). */
   refreshStorage(): Promise<StorageStatus>;
+  /** What optimizing to a codec (the saved one when absent) would save. Read-only; starts a storage scan if needed. */
+  getOptimizePreview(codec?: string): Promise<OptimizePreviewStatus>;
+  /** The status; with `all`, every result that can still be undone is listed, not only the latest. */
+  getOptimizeStatus(all?: boolean): Promise<OptimizeStatus>;
+  /** Starts a run now (refused until the optimizer is turned on and saved). */
+  startOptimize(): Promise<OptimizeAction>;
+  stopOptimize(): Promise<OptimizeAction>;
+  /** Puts a finished file's original back. */
+  undoOptimize(id: string): Promise<OptimizeAction>;
+  /** Marks a file that failed, saved nothing or was put back to be tried again at the next run. */
+  retryOptimize(id: string): Promise<OptimizeAction>;
+  /**
+   * Deletes every kept original, given the status's `OriginalsSet` for the ones the admin was shown and agreed to.
+   * Null when those are no longer the ones kept: nothing was deleted, and the admin is to be asked again.
+   */
+  deleteOptimizeOriginals(set: string): Promise<OptimizeDeleted | null>;
   /**
    * Where a restart has got to: 'down' while Jellyfin doesn't answer; 'up' when it answers, with whether it still has
    * a restart pending (it does until it has actually restarted).
@@ -279,6 +403,27 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
       sortBy: 'SortName',
     });
     return result.Items.map((i) => ({ id: i.Id, name: i.Name }));
+  };
+
+  /** An optimizer action: a 4xx with the server's reasons is an answer, anything else a failure. */
+  const optimizeAction = async (path: string): Promise<OptimizeAction> => {
+    try {
+      const status = (await client.ajax({
+        type: 'POST',
+        url: client.getUrl(path),
+        dataType: 'json',
+      })) as OptimizeStatus;
+      return { ok: true, status };
+    } catch (error) {
+      if (isResponse(error) && (error.status === 400 || error.status === 409)) {
+        const body = (await error.json()) as { Errors?: string[] };
+        return { ok: false, errors: body.Errors ?? ["Jellyfin wouldn't do that."] };
+      }
+      if (isResponse(error) && error.status === 404) {
+        return { ok: false, errors: ["That result isn't in Lumen's history any more."] };
+      }
+      throw error;
+    }
   };
 
   return {
@@ -376,6 +521,24 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
         url: client.getUrl('Lumen/Admin/Storage/Refresh'),
         dataType: 'json',
       })) as StorageStatus,
+    getOptimizePreview: (codec) => getJson('Lumen/Admin/Optimize/Preview', codec ? { codec } : undefined),
+    getOptimizeStatus: (all) => getJson('Lumen/Admin/Optimize/Status', all ? { all: true } : undefined),
+    startOptimize: () => optimizeAction('Lumen/Admin/Optimize/Start'),
+    stopOptimize: () => optimizeAction('Lumen/Admin/Optimize/Stop'),
+    undoOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Undo`),
+    retryOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Retry`),
+    deleteOptimizeOriginals: async (set) => {
+      try {
+        return (await client.ajax({
+          type: 'POST',
+          url: client.getUrl('Lumen/Admin/Optimize/Originals/Delete', { set }),
+          dataType: 'json',
+        })) as OptimizeDeleted;
+      } catch (error) {
+        if (isResponse(error) && error.status === 409) return null;
+        throw error;
+      }
+    },
     serverState: () => serverState(client),
   };
 }

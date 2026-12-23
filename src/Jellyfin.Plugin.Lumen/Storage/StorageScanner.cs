@@ -8,10 +8,10 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Lumen.Storage;
 
-/// <summary>Reads every video file in the libraries into a <see cref="StorageReportDto"/>.</summary>
+/// <summary>Reads every video file in the libraries into a <see cref="StorageScan"/>.</summary>
 public interface IStorageScanner
 {
-    StorageReportDto Scan(CancellationToken cancellationToken);
+    StorageScan Scan(CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -39,7 +39,7 @@ public sealed class StorageScanner : IStorageScanner
         _logger = logger;
     }
 
-    public StorageReportDto Scan(CancellationToken cancellationToken)
+    public StorageScan Scan(CancellationToken cancellationToken)
     {
         var started = Stopwatch.GetTimestamp();
         var aggregator = new StorageAggregator();
@@ -108,7 +108,7 @@ public sealed class StorageScanner : IStorageScanner
             _logger.LogInformation("Lumen storage report: {Count} videos read in {Seconds:0.0} s", ids.Count, seconds);
         }
 
-        return aggregator.Build(_time.GetUtcNow(), Math.Round(seconds, 1));
+        return new StorageScan(aggregator.Build(_time.GetUtcNow(), Math.Round(seconds, 1)), aggregator.CountedFiles);
     }
 
     /// <summary>The top parent ids a library's items carry: the folders of its paths (and its own, for anything

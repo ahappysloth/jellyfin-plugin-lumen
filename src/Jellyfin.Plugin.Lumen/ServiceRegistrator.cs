@@ -8,6 +8,7 @@ using Jellyfin.Plugin.Lumen.Health.Checks;
 using Jellyfin.Plugin.Lumen.Home;
 using Jellyfin.Plugin.Lumen.Home.Providers;
 using Jellyfin.Plugin.Lumen.Injection;
+using Jellyfin.Plugin.Lumen.Optimize;
 using Jellyfin.Plugin.Lumen.Push;
 using Jellyfin.Plugin.Lumen.Requests;
 using Jellyfin.Plugin.Lumen.Storage;
@@ -50,6 +51,14 @@ public sealed class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<UpdateChecker>();
         serviceCollection.AddSingleton<IStorageScanner, StorageScanner>();
         serviceCollection.AddSingleton<StorageReportService>();
+
+        // The optimizer. Its scheduled task isn't here: Jellyfin finds that by its interface.
+        serviceCollection.AddSingleton<IOptimizeJournal, OptimizeJournal>();
+        serviceCollection.AddSingleton<IOptimizeHost, JellyfinOptimizeHost>();
+        serviceCollection.AddSingleton<IOptimizeTools, OptimizeTools>();
+        serviceCollection.AddSingleton<OptimizeActivity>();
+        serviceCollection.AddSingleton<OptimizeRunner>();
+        serviceCollection.AddSingleton<OptimizeService>();
 
         serviceCollection.AddSingleton<HomeCache>();
         serviceCollection.AddSingleton<IWatchHistoryService, WatchHistoryService>();

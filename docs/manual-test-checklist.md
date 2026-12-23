@@ -345,6 +345,35 @@ real phone shows what the installer and the launch do.
       reloading it. The second save is refused with "settings were changed somewhere else", its changes stay in the
       form, and the first tab's values are still the saved ones. Reload it: saving works again. Resetting Web Push's
       keys in one tab doesn't stop the other from saving.
+- [ ] Storage tab → Optimize, switch off: "What you'd save" shows an estimate for HEVC, by library, with the biggest
+      savings and the files left alone; picking H.264 changes it before saving. No file's modified time changes, and no
+      `.lumen` folder appears in any library folder. **Start now** is disabled.
+- [ ] Optimize on a **test library of copies** (never the real one first): turn it on, Save, **Start now**. Jellyfin's
+      Scheduled Tasks shows "Optimize library" running; the card shows the file and its progress; **Stop** leaves the
+      file being encoded as it was. A finished file plays, is smaller, and its original is in
+      `<library folder>/.lumen/originals/…`; Jellyfin doesn't list anything from `.lumen` as a title.
+- [ ] Optimize: a file that comes out no smaller is listed as "Kept as it was" and is byte-for-byte unchanged. **Undo**
+      puts an original back (the title still plays, and isn't optimized again); **Delete kept originals…** asks first,
+      then frees the space. Start playing something: no new file starts until playback ends.
+- [ ] Optimize with "In another folder": the new file appears under that folder, and the library file is untouched.
+      Activity counts it as a copy ("copied to the other folder"), not as space saved; its Undo deletes only the copy.
+- [ ] Optimize: **Stop** mid-file, then **Start now**: the stopped file is listed "To be tried again, original untouched"
+      and is taken after the files not yet tried. A "Kept as it was" or failed file has **Try again**; pressed, it says
+      "will be tried again" and the next run encodes it.
+- [ ] Optimize: turn the switch off and Save while a file is being encoded: within a few seconds the run ends (a
+      file whose encode had finished and is being checked ends when its check does), the file is listed "To be tried
+      again, original untouched" and is unchanged, and nothing is left in `<library folder>/.lumen/work/`. With it off, **Undo** and **Delete kept originals…** still work, and **Start
+      now** is disabled.
+- [ ] Optimize: **Start now** shows the run (and **Stop**) within a few seconds, without reloading the page. Stop
+      Jellyfin while a run shows: the card says the status may be out of date; start it again and the card catches up.
+- [ ] Optimize: restart Jellyfin while a file is at 99 % or just finishing (test copies only). Afterwards the title
+      still plays; if the card says a file was interrupted, **Start now** puts it right, and no file is left in
+      `<library folder>/.lumen/work/` after the next run.
+- [ ] Optimize, with more than 25 results: **Show all … that can be undone** (or **Show older results that can be
+      undone or tried again**) lists the older ones with their Undo and Try again.
+- [ ] Optimize, on a test library: replace `<library folder>/.lumen` with a symlink to another folder and run: no
+      file of that library is optimized, and nothing in the linked folder is touched. With kept originals there,
+      Undo and Delete kept originals… are refused, naming the link.
 - [ ] Health tab (next to Settings and Storage): every group shows, each row with its status in words; the tab is kept
       across a reload in the same browser tab, and shows a red count while a row is a Problem.
 - [ ] Health: set Dashboard → Branding → Custom CSS, then Run checks again: "Branding custom CSS" is a Warning with
