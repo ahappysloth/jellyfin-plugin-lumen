@@ -121,7 +121,8 @@
   gap: 12px;
   margin-top: 32px;
 }
-.layout-tv .lmn-profile__link:focus {
+.layout-tv .lmn-profile__link:focus,
+.layout-tv .lmn-profile__switch input:focus {
   outline: 3px solid var(--lmn-focus);
   outline-offset: 3px;
 }
@@ -139,8 +140,47 @@
 .lmn-profile__pickers .lmn-dropdown {
   min-width: 0;
 }
-.lmn-profile__tracks input {
-  accent-color: var(--lmn-accent);
+/* The same switch as in Lumen's admin settings (admin.css, which isn't loaded here). */
+.lmn-profile__switch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+}
+.lmn-profile__switch input {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--lmn-line-strong);
+  cursor: inherit;
+  transition: background-color 0.2s;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.lmn-profile__switch input::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 0.2s;
+}
+.lmn-profile__switch input:checked {
+  background: var(--lmn-accent);
+}
+.lmn-profile__switch input:checked::after {
+  transform: translateX(16px);
+}
+.lmn-profile__switch input:focus-visible {
+  outline: 2px solid var(--lmn-focus);
+  outline-offset: 2px;
 }
 .lmn-profile__tracks .lmn-profile__actions {
   align-items: center;

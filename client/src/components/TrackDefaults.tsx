@@ -140,13 +140,14 @@ export function PersonalTracks({ client, userId }: { client: JellyfinApiClient; 
         <div class="lmn-profile__pickers">
           <TrackFields tracks={tracks} options={options} update={update} disabled={busy} />
         </div>
-        <label>
+        <label class="lmn-profile__switch">
           <input
             type="checkbox"
+            role="switch"
             checked={tracks.RememberAudio}
             disabled={busy}
             onChange={() => update({ ...tracks, RememberAudio: !tracks.RememberAudio })}
-          />{' '}
+          />
           Remember audio choices
         </label>
         <p class="lmn-profile__hint">

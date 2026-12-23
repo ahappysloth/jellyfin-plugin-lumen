@@ -17,7 +17,7 @@ it('saves changed audio only, preserving an advanced Jellyfin subtitle mode', as
   render(<PersonalTracks client={client} userId="user1" />);
   fireEvent.click(await screen.findByRole('button', { name: 'Audio File default' }));
   fireEvent.click(screen.getByRole('option', { name: 'English' }));
-  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('switch', { name: 'Remember audio choices' }));
   fireEvent.click(screen.getByText('Save defaults'));
   await screen.findByText('Defaults saved for this profile.');
   expect(client.requests[2]).toMatchObject({
