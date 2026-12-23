@@ -583,6 +583,7 @@ test('TV layout: the D-pad reaches Lumen’s settings tabs and moves between the
   const root = page.locator('[id="lmn-admin-root"]:visible');
   const settings = root.getByRole('tab', { name: 'Settings' });
   const storage = root.getByRole('tab', { name: 'Storage' });
+  const playback = root.getByRole('tab', { name: 'Playback' });
   const health = root.getByRole('tab', { name: /^Health/ });
   await expect(settings).toBeVisible();
 
@@ -598,11 +599,22 @@ test('TV layout: the D-pad reaches Lumen’s settings tabs and moves between the
   await expect(storage).toBeFocused();
   await expect(storage).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('ArrowRight');
+  await expect(playback).toBeFocused();
+  // Down into Playback, and Up back to its tab.
+  const refreshProblems = root.getByRole('button', { name: 'Refresh' });
+  await expect(refreshProblems).toBeEnabled();
+  await page.keyboard.press('ArrowDown');
+  await expect(refreshProblems).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(playback).toBeFocused();
+  await page.keyboard.press('ArrowRight');
   await expect(health).toBeFocused();
   await expect(health).toHaveAttribute('aria-selected', 'true');
   // Not round from the end: Right again stays on Health.
   await page.keyboard.press('ArrowRight');
   await expect(health).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(playback).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(storage).toBeFocused();
   // Down into the tab, and Up back to it.

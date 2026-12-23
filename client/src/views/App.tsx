@@ -17,6 +17,7 @@ import { DetailsView } from './details/DetailsView';
 import { HomeView } from './home/HomeView';
 import { LazyPlayer, loadPlayer } from './player/lazyPlayer';
 import { LoadingScreen } from './player/LoadingScreen';
+import { watchPlayback } from '../playback/diagnostics/lazyDiagnostics';
 import { clearStarting, useStarting } from '../playback/starting';
 import { LazyProfileView, LazySettingsFrame } from './profile/lazyProfile';
 import { LazySecondary, prefetchSecondary } from './secondary/lazySecondary';
@@ -171,7 +172,9 @@ function StartingScreen({ ctx }: { ctx: ViewContext }) {
   const starting = useStarting();
   // Playback is starting: fetch the player's code while jellyfin-web prepares the stream.
   useEffect(() => {
-    if (starting) loadPlayer().catch(() => undefined);
+    if (!starting) return;
+    loadPlayer().catch(() => undefined);
+    watchPlayback(ctx);
   }, [starting !== null]);
   return starting ? (
     <div class="lmn-starting">

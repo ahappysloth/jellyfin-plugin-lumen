@@ -54,6 +54,7 @@ public class ServiceRegistratorTests
         Assert.NotNull(provider.GetRequiredService<ChartService>());
         Assert.NotNull(provider.GetRequiredService<WebStaticFiles>());
         Assert.NotNull(provider.GetRequiredService<StorageReportService>());
+        Assert.NotNull(provider.GetRequiredService<Jellyfin.Plugin.Lumen.Diagnostics.PlaybackProblemLimiter>());
         Assert.Contains(provider.GetServices<IStartupFilter>(), f => f is LumenStartupFilter);
 
         // Push notifications: the job Jellyfin's host starts, and the request list's way to wake it (the same object).

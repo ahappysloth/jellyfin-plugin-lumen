@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { watchPlayback } from '../../playback/diagnostics/lazyDiagnostics';
 import { useStarting } from '../../playback/starting';
 import type { ViewContext } from '../context';
 import { LoadingScreen } from './LoadingScreen';
@@ -31,6 +32,8 @@ export function loadPlayer(): Promise<PlayerModule> {
 export function LazyPlayer({ ctx }: { ctx: ViewContext }) {
   const [module, setModule] = useState<PlayerModule | null>(loaded);
   const starting = useStarting();
+  // Playback that didn't start from a Play button of Lumen's.
+  useEffect(() => watchPlayback(ctx), []);
   useEffect(() => {
     if (module) return;
     let cancelled = false;

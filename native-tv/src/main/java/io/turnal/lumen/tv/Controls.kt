@@ -73,7 +73,7 @@ private fun Player.playing(): Playing {
 @Composable
 internal fun Controls(player: Player, title: Title, stream: Stream?, options: Options,
                       initiallyPaused: Boolean, prefs: PlayerPreferences, client: Jellyfin?, metadata: JSONObject?,
-                      queue: EpisodeQueue, nextEpisode: (() -> Unit)?, onVisible: (Boolean) -> Unit, close: () -> Unit, change: (Options) -> Unit) {
+                      queue: EpisodeQueue, log: PlaybackLog, nextEpisode: (() -> Unit)?, onVisible: (Boolean) -> Unit, close: () -> Unit, change: (Options) -> Unit) {
     val focus = remember { FocusRequester() }
     var row by remember { mutableStateOf(PlayerRow.TRANSPORT) }
     var column by remember { mutableIntStateOf(0) }
@@ -176,7 +176,7 @@ internal fun Controls(player: Player, title: Title, stream: Stream?, options: Op
     }
     fun open(next: Panel) {
         if (next == Panel.INFO) {
-            facts = playbackInfo(metadata.takeIf { stream != null }, stream?.sourceId, stream?.transcode, stream?.audioIndex, player.playing())
+            facts = playbackInfo(metadata.takeIf { stream != null }, stream?.sourceId, stream?.transcode, stream?.audioIndex, player.playing()) + log.rows()
         }
         panel = next
         selection = rowsOf(next).indexOfFirst { it.checked }.coerceAtLeast(0)
@@ -264,7 +264,7 @@ internal fun Controls(player: Player, title: Title, stream: Stream?, options: Op
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                 val dy = if (key.keyCode == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
                 if (open != null) {
-                    if (open != Panel.INFO) selection = (selection + dy).coerceIn(rowsOf(open).indices)
+                    selection = (selection + dy).coerceIn(rowsOf(open).indices)
                 } else {
                     target = null
                     row = row.move(down = dy > 0, hasLanguages = chips.isNotEmpty())
@@ -299,7 +299,7 @@ internal fun Controls(player: Player, title: Title, stream: Stream?, options: Op
         panel?.let { open ->
             val rows = rowsOf(open)
             val list = rememberLazyListState()
-            LaunchedEffect(open, selection) { list.scrollToItem((selection - 2).coerceAtLeast(0)) }
+            LaunchedEffect(open, selection) { list.scrollToItem((if (open == Panel.INFO) selection else selection - 2).coerceAtLeast(0)) }
             Column(Modifier.align(Alignment.CenterEnd).padding(end = Gutter).width(if (open == Panel.INFO) 500.dp else 410.dp)
                 .background(Ink, RoundedCornerShape(14.dp)).padding(22.dp)) {
                 Heading(open.title)

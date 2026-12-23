@@ -24,7 +24,8 @@ const tvNavChunk = oneChunk('tvNavigation');
 // Loaded when they're needed: views/player/lazyPlayer.tsx, views/home/lazyTrailer.tsx, takeover/restartWatch.ts,
 // views/catalog/lazyTitle.tsx, views/profile/lazyProfile.tsx, views/itemMenu/lazyItemMenu.ts,
 // views/secondary/lazySecondary.tsx, views/charts/lazyCharts.tsx, views/quickconnect/lazyQuickConnect.tsx,
-// views/push/lazyPush.tsx, views/player/lazySegments.tsx, views/trailerInfo/lazyTrailerInfo.ts.
+// views/push/lazyPush.tsx, views/player/lazySegments.tsx, views/trailerInfo/lazyTrailerInfo.ts,
+// playback/diagnostics/lazyDiagnostics.ts.
 const playerChunk = oneChunk('PlayerView');
 const segmentsChunk = oneChunk('SegmentPrompts');
 const trailerChunk = oneChunk('TrailerPreview');
@@ -38,6 +39,7 @@ const chartsChunk = oneChunk('ChartsView');
 const quickConnectChunk = oneChunk('QuickConnect');
 const pushChunk = oneChunk('PushSettings');
 const trailerInfoChunk = oneChunk('TrailerInfo');
+const diagnosticsChunk = oneChunk('PlaybackDiagnostics');
 // Startup is lumen.js and the core it imports, which the server preloads with it. Another chunk would be a download
 // the core waits for (vite.config.ts keeps it to one).
 const others = chunks.filter(
@@ -58,6 +60,7 @@ const others = chunks.filter(
       quickConnectChunk,
       pushChunk,
       trailerInfoChunk,
+      diagnosticsChunk,
     ].includes(f),
 );
 if (others.length) {
@@ -86,7 +89,8 @@ console.log(`lumen bundle: ${kb(total)} gzipped (budget ${BUDGET / 1024} KB): ${
 // never leaves the app; the move freed 2.2 KB there. The player's code grew 1.2 KB in 0.6.8: its URL that survives a
 // reload (and the restore behind it), the position saved as the page goes, subtitles lifted over the controls, and
 // Audio & Subtitles fitting its longest track. 18 KB leaves it about 30 bytes.
-const PLAYER_BUDGET = 18 * 1024;
+// 18.1 KB with Playback info's rows for the last problem (about 60 bytes: the rows themselves are the diagnostics').
+const PLAYER_BUDGET = 18.1 * 1024;
 const player = gz(`dist/${playerChunk}`) + gz('dist/lumen-player.css');
 console.log(`lumen player + styles: ${kb(player)} gzipped (budget ${PLAYER_BUDGET / 1024} KB)`);
 // The player's Skip Intro button, "Skipped intro" notice and next-episode card, with their stylesheet
@@ -99,6 +103,13 @@ console.log(`lumen player + styles: ${kb(player)} gzipped (budget ${PLAYER_BUDGE
 const SEGMENTS_BUDGET = 4.3 * 1024;
 const segments = gz(`dist/${segmentsChunk}`) + gz('dist/lumen-segments.css');
 console.log(`lumen player segments + styles: ${kb(segments)} gzipped (budget ${SEGMENTS_BUDGET / 1024} KB)`);
+// Watches playback for failures and explains them (playback/diagnostics/lazyDiagnostics.ts): fetched as playback starts,
+// beside the player, which doesn't wait for it.
+const DIAGNOSTICS_BUDGET = 6.5 * 1024;
+const diagnostics = gz(`dist/${diagnosticsChunk}`);
+console.log(
+  `lumen playback diagnostics: ${kb(diagnostics)} gzipped (budget ${DIAGNOSTICS_BUDGET / 1024} KB)`,
+);
 // Loads as a title with a trailer preview shows (views/home/lazyTrailer.tsx).
 const TRAILER_BUDGET = 8 * 1024;
 const trailer = gz(`dist/${trailerChunk}`);
@@ -167,7 +178,8 @@ console.log(`lumen top charts + styles: ${kb(charts)} gzipped (budget ${CHARTS_B
 // no secret in the console, the code field's retyping, the polling back-off, the accessibility fixes). 6.2 KB in 0.6.0:
 // the core chunk's new exports (the online trailers) renamed the minified imports Quick Connect uses, 7 bytes past 6.1
 // with no change to its own code.
-const QUICK_CONNECT_BUDGET = 6.2 * 1024;
+// 6.25 KB: the names it imports from the core are the minifier's, and one more export there can lengthen them.
+const QUICK_CONNECT_BUDGET = 6.25 * 1024;
 const quickConnect = gz(`dist/${quickConnectChunk}`) + gz('dist/lumen-quickconnect.css');
 console.log(
   `lumen quick connect + styles: ${kb(quickConnect)} gzipped (budget ${QUICK_CONNECT_BUDGET / 1024} KB)`,
@@ -219,6 +231,7 @@ if (
   tvNav > 2 * 1024 ||
   player > PLAYER_BUDGET ||
   segments > SEGMENTS_BUDGET ||
+  diagnostics > DIAGNOSTICS_BUDGET ||
   trailer > TRAILER_BUDGET ||
   restart > RESTART_BUDGET ||
   title > TITLE_BUDGET ||

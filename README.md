@@ -122,6 +122,8 @@ Lumen starts playback in Jellyfin's own player, so codecs and transcoding behave
 - enable hardware transcoding (Dashboard → Playback → Transcoding)
 - prefer clients that direct-play your files
 
+When a title won't play in the web player, Lumen says what failed and offers **Copy details**: the playback method, codecs, the browser's error and whether another stream was tried. The copied report leaves out titles, addresses, paths and sign-in details. Administrators see the problems devices report, with user and title, under **Dashboard → Plugins → Lumen → Playback** and in Jellyfin's log as `Playback problem`. [Playback diagnostics](docs/playback-diagnostics.md) explains what Lumen can and can't see on each client.
+
 ## Skip Intro and credits
 
 Lumen's player draws its own **Skip** button and **next-episode card** from Jellyfin's *media segments*: the parts of a file the server knows as an intro, a recap, credits (outro), a preview or a commercial.

@@ -292,6 +292,16 @@ real phone shows what the installer and the launch do.
       and the status bar is Lumen's near-black.
 - [ ] With Lumen switched off, a fresh install proposes Jellyfin's name and icon.
 
+## Playback problems
+
+- [ ] On a device whose decoder fails on a file it claims to support (HEVC on an affected Windows PC), press Play. A
+      **Playback problem** window names the decoder error. Copy details holds no title, address, path or token. Close
+      returns to the title.
+- [ ] A slow start on a working device shows no problem window. A stream stuck for 45 seconds is called a stall.
+- [ ] Native TV: a file no stream can play lists what was tried on "Playback unavailable", with Back and Retry in view.
+- [ ] Lumen’s settings → Playback lists each of these with the user, title, device, reason and what to try. Jellyfin’s
+      log has a matching `Playback problem` line with no address, path or token.
+
 ## Official iOS app
 
 - [ ] Home and details render; buttons are easy to tap; layout stacks on narrow screens.

@@ -3,6 +3,7 @@ import { defineIcons, Icon } from '../../components/icons';
 import { formatDateTime } from '../../util/locale';
 import type { LumenConfig } from '../adminApi';
 import { Card } from '../controls';
+import { copyText } from '../copyText';
 import type { DeviceRow } from './devices';
 import { resolveFix } from './fixes';
 import { type HealthCheck, type HealthStatus, STATUS_TEXT } from './healthModel';
@@ -94,33 +95,6 @@ function DeviceItem({ device }: { device: DeviceRow }) {
       </details>
     </li>
   );
-}
-
-/** Copies text: the Clipboard API where the page is secure, else a selected textarea and the copy command. */
-async function copyText(text: string, doc: Document = document): Promise<boolean> {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Refused (no permission): try the old way.
-  }
-  const area = doc.createElement('textarea');
-  area.value = text;
-  area.setAttribute('readonly', '');
-  area.style.position = 'fixed';
-  area.style.opacity = '0';
-  doc.body.appendChild(area);
-  area.select();
-  let done: boolean;
-  try {
-    done = doc.execCommand('copy');
-  } catch {
-    done = false;
-  }
-  area.remove();
-  return done;
 }
 
 /**

@@ -110,6 +110,13 @@
   color: inherit;
   font-weight: 600;
 }
+/* Four tabs and Health's badge on one line of a phone. */
+@media (max-width: 480px) {
+  .lmn-admin .lmna-tab {
+    padding: 0 9px;
+    white-space: nowrap;
+  }
+}
 /* Keyboard and D-pad focus: a ring inside the tab, as on the Dashboard's tabs. */
 .lmn-admin .lmna-tab:focus-visible {
   outline: 2px solid var(--a-accent);
