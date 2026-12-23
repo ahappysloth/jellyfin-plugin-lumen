@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/ahappysloth/jellyfin-plugin-lumen/main/assets/lumen-plugin.png",
     "versions": [
       {
+        "version": "0.6.12.0",
+        "changelog": "\n### Added\n- A **Playback** tab in Lumen's settings lists videos that failed or stalled in Lumen: who was watching, the title, the device, what failed, how it ended and what to try. Each is also a \"Playback problem\" line in Jellyfin's log. Reports leave out tokens, stream addresses and file paths.\n- When a video can't play, Lumen says why and offers details to copy. Playback info shows the last problem when another stream took over.",
+        "targetAbi": "12.1.0.0",
+        "sourceUrl": "https://github.com/ahappysloth/jellyfin-plugin-lumen/releases/download/v0.6.12/lumen_0.6.12.0.zip",
+        "checksum": "bbcf11e9b18d75ef42d8f64a6f331f1a",
+        "timestamp": "2026-12-23T23:08:27Z"
+      },
+      {
         "version": "0.6.11.0",
         "changelog": "\n### Added\n- Choose audio and subtitle defaults per profile, including subtitles Off. Administrators can set starting preferences for new accounts and apply them once to existing accounts.\n\n### Changed\n- Each scroll wheel step changes desktop player volume by five percentage points. The slider still adjusts by one point.\n\n### Fixed\n- Quick Connect accepts a pasted Jellyfin web home address and keeps keyboard input aligned with the code cells.",
         "targetAbi": "12.1.0.0",
