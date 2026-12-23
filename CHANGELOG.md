@@ -2,6 +2,12 @@
 
 All notable changes to Lumen are documented here. Versions follow SemVer; Jellyfin sees them as `MAJOR.MINOR.PATCH.0`.
 
+## [0.6.12] - 2026-12-23
+
+### Added
+- A **Playback** tab in Lumen's settings lists videos that failed or stalled in Lumen: who was watching, the title, the device, what failed, how it ended and what to try. Each is also a "Playback problem" line in Jellyfin's log. Reports leave out tokens, stream addresses and file paths.
+- When a video can't play, Lumen says why and offers details to copy. Playback info shows the last problem when another stream took over.
+
 ## [0.6.11] - 2026-12-20
 
 ### Added
