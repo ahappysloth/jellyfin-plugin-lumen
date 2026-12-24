@@ -186,6 +186,21 @@
   outline: 2px solid var(--lmn-focus);
   outline-offset: 2px;
 }
+/* Windows High Contrast drops the colors that draw the switch: outline the track and use the system's colors. */
+@media (forced-colors: active) {
+  .lmn-profile__switch input:not(:focus-visible) {
+    outline: 1px solid ButtonText;
+  }
+  .lmn-profile__switch input::after {
+    background: ButtonText;
+  }
+  .lmn-profile__switch input:checked {
+    background: Highlight;
+  }
+  .lmn-profile__switch input:checked::after {
+    background: HighlightText;
+  }
+}
 .lmn-profile__tracks .lmn-profile__actions {
   align-items: center;
   margin-top: 16px;

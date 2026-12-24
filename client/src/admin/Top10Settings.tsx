@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import type { AdminApi, LumenConfig, TraktTestResult } from './adminApi';
 import { Card, Field, inputValue } from './controls';
-import { NO_PASSWORD_MANAGER } from './RequestsSettings';
+import { NO_PASSWORD_MANAGER, SAVED_KEY_DOTS } from './RequestsSettings';
 
 /**
  * The Trakt key behind the Top 10 rows, Top charts and the other Trakt rows (Trakt design note, 2026-11-12). Like
@@ -39,15 +39,16 @@ export function Top10Settings({
     >
       <Field
         label="Trakt API key"
-        hint="A free key: create an app at trakt.tv/oauth/applications and paste its Client ID. Lumen only uses it to read Trakt's public charts and lists, from the server: it never reaches anyone's browser."
+        hint={`${saved && !typed ? 'Saved. Type a new key to replace it. ' : ''}A free key: create an app at trakt.tv/oauth/applications and paste its Client ID. Lumen only uses it to read Trakt's public charts and lists, from the server: it never reaches anyone's browser.`}
       >
         <input
+          class={saved ? 'lmna-key-saved' : undefined}
           type="password"
           name="lumen-trakt-client-id"
           autoComplete="new-password"
           spellcheck={false}
           {...NO_PASSWORD_MANAGER}
-          placeholder={saved ? 'Saved (leave blank to keep it)' : 'Paste the Client ID'}
+          placeholder={saved ? SAVED_KEY_DOTS : 'Paste the Client ID'}
           value={typed}
           onInput={(e) => {
             setTest(null);

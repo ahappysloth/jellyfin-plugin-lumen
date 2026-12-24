@@ -3,6 +3,18 @@ import { api, KID, loadState } from '../support/api';
 import { login } from '../support/login';
 import { openSettingsMenu } from '../support/nav';
 
+test('TV layout: OK on the remote toggles Remember audio choices', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  await login(page, KID);
+  await page.goto('/web/#/mypreferencesmenu');
+  const remember = page.getByRole('switch', { name: 'Remember audio choices' });
+  await expect(remember).toBeChecked();
+  await remember.focus();
+  await page.keyboard.press('Enter');
+  await expect(remember).not.toBeChecked();
+  await expect(remember).toBeFocused();
+});
+
 test('a profile can pick audio and turn subtitles off across reloads', async ({ page }) => {
   const { kid, admin } = loadState();
   const { Configuration } = await api<{ Configuration: unknown }>('Users/Me', { token: kid.token });

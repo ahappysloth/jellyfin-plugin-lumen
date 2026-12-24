@@ -27,6 +27,17 @@ it('saves changed audio only, preserving an advanced Jellyfin subtitle mode', as
   expect(screen.getByText('Save defaults')).toBeDisabled();
 });
 
+it('toggles the switch with Enter, a remote’s OK', async () => {
+  render(<PersonalTracks client={createFakeClient(respond)} userId="user1" />);
+  const remember = await screen.findByRole('switch', { name: 'Remember audio choices' });
+  expect(remember).toBeChecked();
+  expect(fireEvent.keyDown(remember, { key: 'Enter' })).toBe(false);
+  expect(remember).not.toBeChecked();
+  // Held down, it isn't a second press.
+  fireEvent.keyDown(remember, { key: 'Enter', repeat: true });
+  expect(remember).not.toBeChecked();
+});
+
 it('allows Off, keeps a failed edit, and does not save to a different profile', async () => {
   const client = createFakeClient((r) => {
     if (r.type === 'POST') throw new Error('offline');

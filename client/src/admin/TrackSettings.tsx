@@ -80,7 +80,7 @@ export function TrackSettings({
           ) : !options.length ? (
             <p role="alert">Couldn’t load languages. Reload settings to try again.</p>
           ) : (
-            <div class="lmna-grid">
+            <div class="lmna-grid" style={{ marginBottom: '14px' }}>
               <TrackFields
                 options={options}
                 tracks={tracks}

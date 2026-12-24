@@ -215,8 +215,10 @@ describe('AdminApp', () => {
 
     const key = await screen.findByLabelText('Seerr API key');
     expect(key).toHaveValue('');
-    expect(key).toHaveAttribute('placeholder', 'Saved (leave blank to keep it)');
-    await waitFor(() => expect(key).toHaveAccessibleDescription('Seerr → Settings → General'));
+    expect(key).toHaveAttribute('placeholder', '••••••••••••••••');
+    await waitFor(() =>
+      expect(key).toHaveAccessibleDescription('Saved. To replace it: Seerr → Settings → General'),
+    );
     // Some other change: the key field left blank keeps the saved key.
     move('Continue Watching', 'down');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -224,9 +226,21 @@ describe('AdminApp', () => {
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].SeerrApiKey ?? '').toBe('');
 
     fireEvent.input(screen.getByLabelText('Seerr API key'), { target: { value: 'new-key' } });
+    // The hint describes the saved key, not the one being typed.
+    await waitFor(() => expect(key).toHaveAccessibleDescription('Seerr → Settings → General'));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveConfig).toHaveBeenCalledTimes(2));
     expect(vi.mocked(api.saveConfig).mock.calls[1]![0].SeerrApiKey).toBe('new-key');
+  });
+
+  it('toggles a switch with Enter, a remote’s OK, instead of saving the form', async () => {
+    const api = fakeApi();
+    render(<AdminApp api={api} />);
+    const toggle = await screen.findByRole('switch', { name: 'Replace the home screen' });
+    const was = (toggle as HTMLInputElement).checked;
+    expect(fireEvent.keyDown(toggle, { key: 'Enter' })).toBe(false); // not left to submit the form
+    expect((toggle as HTMLInputElement).checked).toBe(!was);
+    expect(api.saveConfig).not.toHaveBeenCalled();
   });
 
   it('saves letting hero trailers finish, offered only while trailer previews are on', async () => {
@@ -347,8 +361,9 @@ describe('AdminApp', () => {
 
     const field = await screen.findByLabelText('Trakt API key');
     expect(field).toHaveAttribute('type', 'password');
-    expect(field).toHaveAttribute('placeholder', 'Saved (leave blank to keep it)');
+    expect(field).toHaveAttribute('placeholder', '••••••••••••••••');
     fireEvent.click(screen.getByRole('button', { name: 'Remove key' }));
+    expect(field).toHaveAttribute('placeholder', 'Paste the Client ID');
     expect(screen.getByText('The key will be removed when you save.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveConfig).toHaveBeenCalledTimes(1));
@@ -723,7 +738,7 @@ describe('AdminApp', () => {
 
       // The key is the server's now: the field is blank, and says one is saved.
       expect(key).toHaveValue('');
-      expect(key).toHaveAttribute('placeholder', 'Saved (leave blank to keep it)');
+      expect(key).toHaveAttribute('placeholder', '••••••••••••••••');
       const toggle = screen.getByRole('switch', { name: 'Replace the home screen' });
       fireEvent.click(toggle);
       expect(container.querySelector('.lmna-savebar')).toHaveClass('is-shown');

@@ -88,6 +88,51 @@ test('a partly available show requests only the chosen missing seasons', async (
   expect(filed.map((r) => r.body)).toEqual([expect.objectContaining({ mediaType: 'tv', mediaId: 1399, seasons: [3] })]);
 });
 
+test('TV layout: the remote stays in the request dialog, and OK picks seasons', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  await login(page, ADMIN);
+  await page.goto('/web/#/home?title=tv-1399');
+  await page.getByRole('button', { name: 'Request more seasons' }).press('Enter');
+  const dialog = page.getByRole('dialog');
+  const season = dialog.getByRole('checkbox', { name: /Season 3/ });
+  const request = dialog.getByRole('button', { name: 'Request', exact: true });
+  await expect(request).toBeFocused();
+
+  await page.keyboard.press('ArrowUp');
+  await expect(season).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(season).not.toBeChecked();
+  await expect(request).toBeDisabled();
+  await page.keyboard.press('Enter');
+  await expect(season).toBeChecked();
+
+  await page.keyboard.press('ArrowDown');
+  await expect(request).toBeFocused();
+
+  // Every way out stops at the dialog's edge.
+  for (const key of ['ArrowUp', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowDown', 'ArrowDown']) {
+    await page.keyboard.press(key);
+    await expect(dialog.locator(':focus')).toHaveCount(1);
+  }
+
+  // While it's sending, with every button disabled, arrows and Back stay with the dialog too.
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route(/\/Lumen\/Requests$/, async (route) => {
+    if (route.request().method() === 'POST') await held;
+    await route.continue();
+  });
+  await request.press('Enter');
+  await expect(dialog).toBeFocused();
+  for (const key of ['ArrowDown', 'ArrowRight', 'Escape']) {
+    await page.keyboard.press(key);
+    expect(await dialog.evaluate((d) => d.contains(document.activeElement))).toBe(true);
+  }
+  answer();
+  await expect(dialog.getByRole('button', { name: 'Done' })).toBeFocused();
+});
+
 test('a user without a Seerr account gets library-only search and no title pages', async ({ page }) => {
   await login(page, KID);
   await navLink(page, 'Search').click();

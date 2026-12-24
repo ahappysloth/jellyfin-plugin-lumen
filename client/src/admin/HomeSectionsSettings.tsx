@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Dropdown } from '../components/Dropdown';
 import { Icon, defineIcons } from '../components/icons';
 import { getLayout } from '../compat/jellyfin';
+import { toggleOnEnter } from '../components/toggleOnEnter';
 import type { LumenConfig, SectionDef, SectionParamDef, SectionTypeDef } from './adminApi';
 import { canAdd, getParam, moveSectionTo, newSection, removeSection, setParam } from './configModel';
 import { Card, Field, InfoTip, OptionSelect, inputValue } from './controls';
@@ -603,6 +604,7 @@ function SectionRow(props: {
         <label class="lmna-switch" title={section.Enabled ? 'Shown' : 'Hidden'}>
           <input
             type="checkbox"
+            onKeyDown={toggleOnEnter}
             role="switch"
             aria-label={`Show ${label}`}
             checked={section.Enabled}

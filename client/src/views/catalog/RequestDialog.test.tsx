@@ -74,6 +74,32 @@ describe('RequestDialog', () => {
     expect(all).toBeChecked();
   });
 
+  it('works with a remote: OK picks seasons, and the D-pad has a wall around the dialog', () => {
+    const { dialog } = setup(show, () => ({}));
+    const all = within(dialog).getByRole('checkbox', { name: /All seasons/ });
+    const s2 = within(dialog).getByRole('checkbox', { name: /Season 2/ });
+    fireEvent.keyDown(s2, { key: 'Enter' });
+    expect(s2).not.toBeChecked();
+    fireEvent.keyDown(all, { key: 'Enter' });
+    expect(s2).toBeChecked();
+    const send = within(dialog).getByRole('button', { name: 'Request' });
+    send.focus();
+    fireEvent.keyDown(send, { key: 'ArrowUp' });
+    expect(within(dialog).getByRole('checkbox', { name: /Season 3/ })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(send).toHaveFocus();
+    // From the dialog itself (its blank space clicked): the main button, or with no season picked the first control.
+    dialog.focus();
+    fireEvent.keyDown(dialog, { key: 'ArrowDown' });
+    expect(send).toHaveFocus();
+    fireEvent.click(all);
+    dialog.focus();
+    fireEvent.keyDown(dialog, { key: 'ArrowDown' });
+    expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveFocus();
+    // jellyfin-web's focus manager keeps the arrows inside this class.
+    expect(dialog).toHaveClass('focuscontainer');
+  });
+
   it('sends the chosen seasons in order and reports approval pending', async () => {
     const { dialog, onRequested, posts } = setup(show, () => ({ State: 'Requested', NeedsApproval: true }));
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /Season 2/ }));
@@ -140,6 +166,17 @@ describe('RequestDialog', () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('keeps focus while sending, with every button disabled, and moves it to Done', async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const { dialog } = setup(movie, () => new Promise((r) => (answer = r)));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Request' }));
+    await waitFor(() => expect(dialog).toHaveFocus());
+    expect(fireEvent.keyDown(dialog, { key: 'Tab' })).toBe(false); // nowhere else to go yet
+    expect(dialog).toHaveFocus();
+    answer({ State: 'Requested', NeedsApproval: false });
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Done' })).toHaveFocus());
+  });
 
   it('traps Tab inside the dialog and gives focus back to its opener', async () => {
     const { dialog, opener, view } = setup(movie, () => ({}));

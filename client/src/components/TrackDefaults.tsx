@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { JellyfinApiClient } from '../compat/jellyfin';
 import { Dropdown, type DropdownOption } from './Dropdown';
+import { toggleOnEnter } from './toggleOnEnter';
 
 export interface Tracks {
   Audio?: string | null;
@@ -143,6 +144,7 @@ export function PersonalTracks({ client, userId }: { client: JellyfinApiClient; 
         <label class="lmn-profile__switch">
           <input
             type="checkbox"
+            onKeyDown={toggleOnEnter}
             role="switch"
             checked={tracks.RememberAudio}
             disabled={busy}

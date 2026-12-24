@@ -4,6 +4,12 @@ import { Card, Field, NumberField, Switch, inputValue } from './controls';
 import { PushSettings } from './PushSettings';
 
 /**
+ * Stands in for a saved key, which the server never sends back. A placeholder, not a value: the field stays blank, so
+ * saving keeps the stored key. The field's hint says in words that one is saved.
+ */
+export const SAVED_KEY_DOTS = '•'.repeat(16);
+
+/**
  * Keeps browsers and password managers (1Password, LastPass, Bitwarden, Dashlane) from filling a Jellyfin login into
  * the Seerr fields. "new-password" is the one autocomplete value Chrome and Safari reliably respect on password inputs.
  */
@@ -66,6 +72,7 @@ export function RequestsSettings({
   const sameServer = tested?.Ok ? tested.SameJellyfinServer : users?.SameJellyfinServer;
   const seerrServerName =
     (tested?.Ok ? tested.JellyfinServerName : users?.JellyfinServerName) ?? 'another server';
+  const keySaved = !!config.SeerrApiKeySet && sameSeerrAddress(config.SeerrUrl, savedUrl);
 
   return (
     <Card
@@ -91,19 +98,27 @@ export function RequestsSettings({
             onInput={(e) => update({ SeerrUrl: inputValue(e) })}
           />
         </Field>
-        <Field label="Seerr API key" hint="Seerr → Settings → General">
+        <Field
+          label="Seerr API key"
+          hint={
+            keySaved && !config.SeerrApiKey
+              ? 'Saved. To replace it: Seerr → Settings → General'
+              : 'Seerr → Settings → General'
+          }
+        >
           <input
+            class={keySaved ? 'lmna-key-saved' : undefined}
             type="password"
             name="lumen-seerr-api-key"
             autoComplete="new-password"
             spellcheck={false}
             {...NO_PASSWORD_MANAGER}
             placeholder={
-              !config.SeerrApiKeySet
-                ? 'Paste the API key'
-                : sameSeerrAddress(config.SeerrUrl, savedUrl)
-                  ? 'Saved (leave blank to keep it)'
-                  : 'Enter the key for this address'
+              keySaved
+                ? SAVED_KEY_DOTS
+                : config.SeerrApiKeySet
+                  ? 'Enter the key for this address'
+                  : 'Paste the API key'
             }
             value={config.SeerrApiKey ?? ''}
             onInput={(e) => update({ SeerrApiKey: inputValue(e) })}
