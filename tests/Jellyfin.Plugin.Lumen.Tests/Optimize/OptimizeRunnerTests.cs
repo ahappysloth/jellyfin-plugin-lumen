@@ -47,7 +47,7 @@ public sealed class OptimizeRunnerTests : IDisposable
         var outcome = await Run(film);
 
         // Stopped as soon as it had outgrown the original: it's never probed or decoded.
-        AssertNoSaving(outcome, film, "no smaller");
+        AssertNoSaving(outcome, film, "larger");
         Assert.DoesNotContain(_h.Tools.Calls, c => c.Contains("-max_interleave_delta"));
     }
 
@@ -62,7 +62,7 @@ public sealed class OptimizeRunnerTests : IDisposable
 
         var outcome = await Run(film);
 
-        AssertNoSaving(outcome, film, "bigger");
+        AssertNoSaving(outcome, film, "larger");
         Assert.Equal(1400, outcome.Record!.OptimizedSize);
     }
 

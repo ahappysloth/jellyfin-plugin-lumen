@@ -361,13 +361,13 @@ real phone shows what the installer and the launch do.
       Scheduled Tasks shows "Optimize library" running; the card shows the file and its progress; **Stop** leaves the
       file being encoded as it was. A finished file plays, is smaller, and its original is in
       `<library folder>/.lumen/originals/…`; Jellyfin doesn't list anything from `.lumen` as a title.
-- [ ] Optimize: a file that comes out no smaller is listed as "Kept as it was" and is byte-for-byte unchanged. **Undo**
+- [ ] Optimize: a file that comes out no smaller is listed as "Kept original" and is byte-for-byte unchanged. **Undo**
       puts an original back (the title still plays, and isn't optimized again); **Delete kept originals…** asks first,
       then frees the space. Start playing something: no new file starts until playback ends.
 - [ ] Optimize with "In another folder": the new file appears under that folder, and the library file is untouched.
       Activity counts it as a copy ("copied to the other folder"), not as space saved; its Undo deletes only the copy.
 - [ ] Optimize: **Stop** mid-file, then **Start now**: the stopped file is listed "To be tried again, original untouched"
-      and is taken after the files not yet tried. A "Kept as it was" or failed file has **Try again**; pressed, it says
+      and is taken after the files not yet tried. A "Kept original" or failed file has **Try again**; pressed, it says
       "will be tried again" and the next run encodes it.
 - [ ] Optimize: turn the switch off and Save while a file is being encoded: within a few seconds the run ends (a
       file whose encode had finished and is being checked ends when its check does), the file is listed "To be tried

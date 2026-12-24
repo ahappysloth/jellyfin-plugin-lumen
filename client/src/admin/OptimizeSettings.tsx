@@ -121,7 +121,7 @@ export function skipLabel(reason: string, codec: string): string {
 
 const RESULT_LABELS: Record<OptimizeResult['State'], string> = {
   Done: 'Optimized',
-  NoSaving: 'Kept as it was',
+  NoSaving: 'Kept original',
   Failed: 'Failed, original untouched',
   Undone: 'Original put back',
   Swapping: 'Interrupted, put right at the next run',
