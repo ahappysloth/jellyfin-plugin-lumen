@@ -228,6 +228,19 @@ public class LumenConfigStoreTests
     }
 
     [Fact]
+    public void Save_StoresTheOptimizersLibrariesOneWay_EachOnce_WithoutWhatIsNoId()
+    {
+        // The admin page shows a library on by the id as stored, so no way of writing one is stored but the page's.
+        var store = CreateStore();
+        var movies = Guid.Parse("11111111-2222-3333-4444-555555555555");
+        var shows = Guid.Parse("0a0a0a0a-2222-3333-4444-555555555555");
+
+        Assert.True(store.Save(new PluginConfiguration { OptimizeLibraries = [$" {movies:D} ", movies.ToString("B").ToUpperInvariant(), "junk", string.Empty, shows.ToString("N")] }).Success);
+
+        Assert.Equal([shows.ToString("N"), movies.ToString("N")], _persistence.Stored.OptimizeLibraries);
+    }
+
+    [Fact]
     public void Save_NormalizesTheQuickConnectAddress_AndStoresBlankAsNotSet()
     {
         var store = CreateStore();

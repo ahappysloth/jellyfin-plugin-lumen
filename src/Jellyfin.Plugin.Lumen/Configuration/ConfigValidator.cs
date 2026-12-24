@@ -263,6 +263,12 @@ public sealed partial class ConfigValidator
         {
             errors.Add(problem);
         }
+
+        // Only to turn it on: with it off the choice can be saved empty, and is made before the switch is thrown.
+        if (config.OptimizeEnabled && OptimizeSettings.LibrariesOf(config.OptimizeLibraries).Length == 0)
+        {
+            errors.Add(OptimizeSettings.NoLibraries);
+        }
     }
 
     private static void CheckRange(List<string> errors, string name, int value, int min, int max)

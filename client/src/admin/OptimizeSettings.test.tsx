@@ -8,8 +8,15 @@ import type {
   OptimizePreviewStatus,
   OptimizeResult,
   OptimizeStatus,
+  Option,
 } from './adminApi';
 import { optimizeDirty, optimizeSettings, OptimizeSettings, skipLabel } from './OptimizeSettings';
+
+/** Library ids as Jellyfin writes them: the page takes nothing else for one. */
+const MOVIES = 'aaaaaaaa000000000000000000000001';
+const SHOWS = 'bbbbbbbb000000000000000000000002';
+const MUSIC = 'cccccccc000000000000000000000003';
+const DASHED_MOVIES = 'AAAAAAAA-0000-0000-0000-000000000001';
 
 const GB = 1_000_000_000;
 
@@ -53,8 +60,8 @@ function preview(overrides: Partial<OptimizePreview> = {}): OptimizePreview {
       { Reason: 'TooSmall', Files: 40, Size: 3 * GB },
     ],
     Libraries: [
-      { Id: 'movies', Name: 'Movies', Candidates: { Files: 80, Size: 700 * GB, EstimatedSize: 420 * GB } },
-      { Id: 'shows', Name: 'Shows', Candidates: { Files: 40, Size: 200 * GB, EstimatedSize: 120 * GB } },
+      { Id: MOVIES, Name: 'Movies', Candidates: { Files: 80, Size: 700 * GB, EstimatedSize: 420 * GB } },
+      { Id: SHOWS, Name: 'Shows', Candidates: { Files: 40, Size: 200 * GB, EstimatedSize: 120 * GB } },
     ],
     Biggest: [
       {
@@ -172,6 +179,8 @@ function Page({
   api,
   initial = config(),
   saved,
+  libraries,
+  librariesFailed,
   confirm = () => true,
   onUpdate,
   startWatchMs,
@@ -179,6 +188,8 @@ function Page({
   api: AdminApi;
   initial?: LumenConfig;
   saved?: LumenConfig | null;
+  libraries?: Option[];
+  librariesFailed?: boolean;
   confirm?: (message: string) => boolean;
   onUpdate?: (patch: Partial<LumenConfig>) => void;
   startWatchMs?: number;
@@ -189,6 +200,8 @@ function Page({
       api={api}
       config={current}
       saved={saved === undefined ? initial : saved}
+      libraries={libraries}
+      librariesFailed={librariesFailed}
       update={(patch) => {
         onUpdate?.(patch);
         setCurrent((c) => ({ ...c, ...patch }));
@@ -216,7 +229,7 @@ describe('OptimizeSettings preview', () => {
     expect(await within(section).findByText('About 360 GB')).toBeInTheDocument();
     expect(section).toHaveTextContent('from 120 files: 900 GB now, about 540 GB optimized');
     expect(section).toHaveTextContent('no file is read or changed');
-    expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc');
+    expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc', []);
 
     const libraries = within(section).getByRole('list', { name: 'Savings by library' });
     expect(within(libraries).getByText('Movies').closest('li')).toHaveTextContent('about 280 GB · 80 files');
@@ -253,7 +266,7 @@ describe('OptimizeSettings preview', () => {
 
     expect(onUpdate).toHaveBeenCalledWith({ OptimizeCodec: 'h264' });
     expect(await screen.findByText('About 4 GB')).toBeInTheDocument();
-    expect(api.getOptimizePreview).toHaveBeenLastCalledWith('h264');
+    expect(api.getOptimizePreview).toHaveBeenLastCalledWith('h264', []);
     expect(screen.getByText(/Only older formats/)).toBeInTheDocument();
   });
 
@@ -300,6 +313,251 @@ describe('OptimizeSettings preview', () => {
     const offline = fakeApi({ getOptimizePreview: vi.fn(() => Promise.reject(new Error('offline'))) });
     render(<Page api={offline} />);
     expect(await screen.findByText(/Couldn’t work out the savings/)).toBeInTheDocument();
+  });
+});
+
+describe('OptimizeSettings libraries', () => {
+  const LIBRARIES: Option[] = [
+    { id: MOVIES, name: 'Movies' },
+    { id: SHOWS, name: 'Shows' },
+    { id: MUSIC, name: 'Music videos' },
+  ];
+  const library = (name: string): HTMLElement => screen.getByRole('switch', { name: new RegExp(`^${name}`) });
+
+  it('lists every library, off until it is turned on, with what each would save', async () => {
+    const api = fakeApi();
+    render(<Page api={api} libraries={LIBRARIES} />);
+    await screen.findByText('About 360 GB');
+
+    const group = screen.getByRole('group', { name: 'Libraries to optimize' });
+    expect(within(group).getAllByRole('switch')).toHaveLength(3);
+    expect(library('Movies')).not.toBeChecked();
+    expect(library('Movies').closest('label')).toHaveTextContent('About 280 GB to save · 80 files');
+    expect(library('Shows').closest('label')).toHaveTextContent('About 80 GB to save · 40 files');
+    expect(library('Music videos').closest('label')).toHaveTextContent('Nothing to optimize right now');
+    expect(group).toHaveTextContent('A library you add to Jellyfin later stays off');
+    // With none turned on the preview is of every library.
+    expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', []);
+  });
+
+  it('writes the libraries turned on to the configuration, and asks what those would save', async () => {
+    const onUpdate = vi.fn();
+    const api = fakeApi();
+    render(<Page api={api} libraries={LIBRARIES} onUpdate={onUpdate} />);
+    await screen.findByText('About 360 GB');
+
+    fireEvent.click(library('Shows'));
+    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [SHOWS]));
+    fireEvent.click(library('Movies'));
+    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [MOVIES, SHOWS]));
+    fireEvent.click(library('Shows'));
+    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [MOVIES]));
+
+    // Written the one way the server stores them, in one order: put back as it was, a choice is the saved one again.
+    expect(onUpdate.mock.calls.map((c) => c[0])).toEqual([
+      { OptimizeLibraries: [SHOWS] },
+      { OptimizeLibraries: [MOVIES, SHOWS] },
+      { OptimizeLibraries: [MOVIES] },
+    ]);
+    expect(library('Movies')).toBeChecked();
+    expect(library('Shows')).not.toBeChecked();
+  });
+
+  it.each([
+    ['A1B2C3D4-E5F6-0718-293A-4B5C6D7E8F90'],
+    ['  a1b2c3d4e5f60718293a4b5c6d7e8f90 '],
+    ['a1b2c3d4-e5f6-0718-293a-4b5c6d7e8f90', 'A1B2C3D4E5F60718293A4B5C6D7E8F90'],
+  ])('shows a library on however its id was written (%s), and turns all of it off', async (...stored) => {
+    // The server gives the chosen ids one way; one it works in must never show as off, or stay chosen once off.
+    const onUpdate = vi.fn();
+    render(
+      <Page
+        api={fakeApi()}
+        libraries={[{ id: 'a1b2c3d4-e5f6-0718-293a-4b5c6d7e8f90', name: 'Movies' }]}
+        initial={config({ OptimizeLibraries: stored })}
+        onUpdate={onUpdate}
+      />,
+    );
+    await screen.findByText('About 360 GB');
+
+    expect(library('Movies')).toBeChecked();
+    expect(screen.getAllByRole('switch', { name: /^(Movies|A library no longer)/ })).toHaveLength(1);
+    fireEvent.click(library('Movies'));
+
+    expect(onUpdate).toHaveBeenCalledWith({ OptimizeLibraries: [] });
+  });
+
+  it('shows a chosen library that Jellyfin no longer has, so it can be turned off', async () => {
+    const onUpdate = vi.fn();
+    const gone = 'dddddddd000000000000000000000004';
+    render(
+      <Page
+        api={fakeApi()}
+        libraries={LIBRARIES}
+        initial={config({ OptimizeEnabled: true, OptimizeLibraries: [gone] })}
+        onUpdate={onUpdate}
+      />,
+    );
+    await screen.findByText('About 360 GB');
+    const left = (): HTMLElement | null =>
+      screen.queryByRole('switch', { name: /^A library no longer in Jellyfin \(dddddddd\)/ });
+    const nothing = /No library that’s turned on is in Jellyfin any more/;
+
+    expect(left()).toBeChecked();
+    expect(screen.getByText(nothing)).toBeInTheDocument();
+    fireEvent.click(library('Movies'));
+    expect(screen.queryByText(nothing)).toBeNull();
+    fireEvent.click(left()!);
+
+    expect(onUpdate).toHaveBeenLastCalledWith({ OptimizeLibraries: [MOVIES] });
+    expect(left()).toBeNull();
+  });
+
+  it('lists under the total only the libraries the total is of', async () => {
+    // Three libraries have files to optimize, so with two turned on there is one to leave out.
+    const each = [
+      { Id: MOVIES, Name: 'Movies', Candidates: { Files: 80, Size: 700 * GB, EstimatedSize: 420 * GB } },
+      { Id: SHOWS, Name: 'Shows', Candidates: { Files: 40, Size: 200 * GB, EstimatedSize: 120 * GB } },
+      { Id: MUSIC, Name: 'Music videos', Candidates: { Files: 5, Size: 20 * GB, EstimatedSize: 10 * GB } },
+    ];
+    // As the server answers: the total is of the libraries asked for (all of them when none is), each library's own
+    // figures are there either way.
+    const api = fakeApi({
+      getOptimizePreview: vi.fn(async (_codec?: string, asked: string[] = []) => {
+        const counted = each.filter((l) => asked.length === 0 || asked.includes(l.Id));
+        const sum = (of: (c: (typeof each)[number]['Candidates']) => number): number =>
+          counted.reduce((n, l) => n + of(l.Candidates), 0);
+        return ready(
+          preview({
+            Libraries: each,
+            Candidates: {
+              Files: sum((c) => c.Files),
+              Size: sum((c) => c.Size),
+              EstimatedSize: sum((c) => c.EstimatedSize),
+            },
+          }),
+        );
+      }),
+    });
+    render(<Page api={api} libraries={LIBRARIES} />);
+    const section = await screen.findByRole('region', { name: 'What you’d save' });
+    // The libraries listed under the total, once the total shown is the one for the libraries on now.
+    const listed = async (total: string): Promise<string[]> => {
+      await within(section).findByText(total);
+      return within(section)
+        .queryAllByRole('listitem')
+        .map((li) => li.firstElementChild?.textContent ?? '')
+        .filter((name) => LIBRARIES.some((l) => l.name === name));
+    };
+
+    // None on: the total is of every library.
+    expect(await listed('About 370 GB')).toEqual(['Movies', 'Shows', 'Music videos']);
+    fireEvent.click(library('Movies'));
+    // One on: the total is that library's, and its row below says the same.
+    expect(await listed('About 280 GB')).toEqual([]);
+    fireEvent.click(library('Shows'));
+    expect(await listed('About 360 GB')).toEqual(['Movies', 'Shows']);
+    fireEvent.click(library('Music videos'));
+    expect(await listed('About 370 GB')).toEqual(['Movies', 'Shows', 'Music videos']);
+    fireEvent.click(library('Movies'));
+    expect(await listed('About 90 GB')).toEqual(['Shows', 'Music videos']);
+  });
+
+  it('says the libraries could not be loaded, rather than that there are none or that a chosen one is gone', async () => {
+    render(
+      <Page
+        api={fakeApi()}
+        libraries={[]}
+        librariesFailed
+        initial={config({ OptimizeEnabled: true, OptimizeLibraries: [MOVIES] })}
+      />,
+    );
+    await screen.findByText('About 360 GB');
+    const group = screen.getByRole('group', { name: 'Libraries to optimize' });
+
+    expect(group).toHaveTextContent('Couldn’t load the libraries to choose from. The saved choice is kept');
+    expect(group).not.toHaveTextContent('Jellyfin has no libraries');
+    expect(within(group).queryAllByRole('switch')).toHaveLength(0);
+    expect(group).not.toHaveTextContent('Turn on at least one library');
+  });
+
+  it('says there are no libraries when Jellyfin has none, or none it gave an id', async () => {
+    const { unmount } = render(
+      <Page api={fakeApi()} libraries={[{ id: undefined as unknown as string, name: 'Odd' }]} />,
+    );
+    await screen.findByText('About 360 GB');
+    expect(screen.queryByRole('switch', { name: /^Odd/ })).toBeNull();
+    expect(screen.getByRole('group', { name: 'Libraries to optimize' })).toHaveTextContent(
+      'Jellyfin has no libraries to choose from.',
+    );
+    unmount();
+
+    render(<Page api={fakeApi()} libraries={[]} />);
+    await screen.findByText('About 360 GB');
+
+    expect(screen.getByRole('group', { name: 'Libraries to optimize' })).toHaveTextContent(
+      'Jellyfin has no libraries to choose from.',
+    );
+  });
+
+  it('says nothing is to optimize in the libraries turned on, when other libraries have files that are', async () => {
+    const api = fakeApi({
+      getOptimizePreview: vi.fn(async () =>
+        ready(
+          preview({
+            Candidates: { Files: 0, Size: 0, EstimatedSize: 0 },
+            Biggest: [],
+            Skipped: [{ Reason: 'OtherLibrary', Files: 80, Size: 700 * GB }],
+          }),
+        ),
+      ),
+    });
+    render(<Page api={api} libraries={LIBRARIES} initial={config({ OptimizeLibraries: [MUSIC] })} />);
+
+    expect(await screen.findByText('Nothing to optimize in the libraries turned on.')).toBeInTheDocument();
+    expect(screen.queryByText(/every video is already small/)).toBeNull();
+  });
+
+  it('says to turn a library on when the optimizer is on with none', async () => {
+    render(<Page api={fakeApi()} libraries={LIBRARIES} initial={config({ OptimizeEnabled: true })} />);
+    await screen.findByText('About 360 GB');
+    const note = /Turn on at least one library/;
+
+    expect(screen.getByText(note)).toBeInTheDocument();
+    fireEvent.click(library('Movies'));
+    expect(screen.queryByText(note)).toBeNull();
+    fireEvent.click(library('Movies'));
+    fireEvent.click(screen.getByRole('switch', { name: /Optimize my library/ }));
+    expect(screen.queryByText(note)).toBeNull();
+  });
+
+  it('does not show the numbers for other libraries as those for the ones turned on now', async () => {
+    let answer: (value: OptimizePreviewStatus) => void = () => undefined;
+    const later = new Promise<OptimizePreviewStatus>((resolve) => (answer = resolve));
+    const api = fakeApi({
+      getOptimizePreview: vi.fn(async (_codec?: string, libraries?: string[]) =>
+        libraries?.length ? later : ready(),
+      ),
+    });
+    render(<Page api={api} libraries={LIBRARIES} />);
+    await screen.findByText('About 360 GB');
+
+    fireEvent.click(library('Shows'));
+
+    const section = screen.getByRole('region', { name: 'What you’d save' });
+    await waitFor(() => expect(section).not.toHaveTextContent('About 360 GB'));
+    expect(section).toHaveAttribute('aria-busy', 'true');
+
+    answer({
+      State: 'Ready',
+      Error: null,
+      Preview: preview({
+        Candidates: { Files: 40, Size: 200 * GB, EstimatedSize: 120 * GB },
+        Skipped: [{ Reason: 'OtherLibrary', Files: 80, Size: 700 * GB }],
+      }),
+    });
+    expect(await within(section).findByText('About 80 GB')).toBeInTheDocument();
+    expect(section).toHaveTextContent('In a library that isn’t turned on below');
   });
 });
 
@@ -1073,6 +1331,7 @@ describe('optimizer settings model', () => {
       days: 0,
       location: 'library',
       folder: '',
+      libraries: [],
     };
 
     expect(optimizeSettings(bare)).toEqual(defaults);
@@ -1095,6 +1354,15 @@ describe('optimizer settings model', () => {
     expect(optimizeDirty(config({ HeroCount: 9, OptimizeFolder: '' }), saved)).toBe(false);
     expect(optimizeDirty(config({ OptimizeEnabled: true }), saved)).toBe(true);
     expect(optimizeDirty(config({ OptimizeOriginalsDays: 7 }), saved)).toBe(true);
+    expect(optimizeDirty(config({ OptimizeLibraries: [MOVIES] }), saved)).toBe(true);
+    // The same libraries, listed another way, are the same choice; what is no id is no choice.
+    expect(
+      optimizeDirty(
+        config({ OptimizeLibraries: [SHOWS.toUpperCase(), DASHED_MOVIES, MOVIES, 'junk'] }),
+        config({ OptimizeLibraries: [MOVIES, SHOWS] }),
+      ),
+    ).toBe(false);
+    expect(optimizeDirty(config({ OptimizeLibraries: ['junk', ''] }), saved)).toBe(false);
     expect(optimizeDirty(config(), null)).toBe(true);
   });
 
@@ -1103,6 +1371,7 @@ describe('optimizer settings model', () => {
     expect(skipLabel('AlreadyEfficient', 'h264')).toBe('Already H.264 or better');
     expect(skipLabel('TriedBefore', 'hevc')).toMatch(/Tried before/);
     expect(skipLabel('ProgramStream', 'hevc')).toMatch(/DVD-style files/);
+    expect(skipLabel('OtherLibrary', 'hevc')).toMatch(/isn’t turned on/);
     expect(skipLabel('SomethingNew', 'hevc')).toBe('SomethingNew');
   });
 });

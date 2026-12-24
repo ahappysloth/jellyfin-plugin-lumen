@@ -9,6 +9,10 @@ internal static class OptimizeTestData
     public static readonly Guid Movies = Guid.NewGuid();
     public static readonly Guid Shows = Guid.NewGuid();
 
+    /// <summary>What a test's configuration gives the optimizer to work in: the library <see cref="File"/> puts a
+    /// film in unless told otherwise.</summary>
+    public static List<string> Chosen => [Movies.ToString("N")];
+
     /// <summary>A two-hour 1080p H.264 film unless told otherwise.</summary>
     public static StorageFile File(
         string name = "Heat (1995)",

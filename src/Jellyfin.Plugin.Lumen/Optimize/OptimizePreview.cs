@@ -14,12 +14,16 @@ public static class OptimizePreview
     /// <param name="codec">The target codec.</param>
     /// <param name="computedAt">When the scan finished.</param>
     /// <param name="history">What Lumen already did with a file, if anything: a skip that comes before the rules'.</param>
+    /// <param name="chosen">The libraries the optimizer is to work in. A candidate in none of them is counted as left
+    /// alone (<see cref="OptimizeSkip.OtherLibrary"/>). Null or empty, every library counts: before any is chosen,
+    /// the preview shows what choosing them all would save.</param>
     public static OptimizePreviewDto Build(
         IReadOnlyList<StorageFile> files,
         IReadOnlyList<StorageLibraryDto> libraries,
         string codec,
         DateTimeOffset computedAt,
-        Func<StorageFile, OptimizeSkip>? history = null)
+        Func<StorageFile, OptimizeSkip>? history = null,
+        IReadOnlySet<Guid>? chosen = null)
     {
         var all = new Total();
         var byLibrary = libraries.ToDictionary(l => l.Id, _ => new Total());
@@ -35,12 +39,20 @@ public static class OptimizePreview
                 continue;
             }
 
-            all.Add(file.Size!.Value, decision.EstimatedSize);
+            // What each library would save is added up for every library, chosen or not: the choice is made by it.
             foreach (var id in file.LibraryIds)
             {
-                byLibrary.GetValueOrDefault(id)?.Add(file.Size.Value, decision.EstimatedSize);
+                byLibrary.GetValueOrDefault(id)?.Add(file.Size!.Value, decision.EstimatedSize);
             }
 
+            if (chosen is { Count: > 0 } && !file.LibraryIds.Any(chosen.Contains))
+            {
+                var (count, bytes) = skipped.GetValueOrDefault(OptimizeSkip.OtherLibrary);
+                skipped[OptimizeSkip.OtherLibrary] = (count + 1, bytes + file.Size!.Value);
+                continue;
+            }
+
+            all.Add(file.Size!.Value, decision.EstimatedSize);
             candidates.Add((file, decision.EstimatedSize));
         }
 

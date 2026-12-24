@@ -39,6 +39,8 @@ public sealed class OptimizeRunner
     /// <summary>Room left on the disk beyond the new file itself.</summary>
     internal const long SpaceMargin = 512L * 1024 * 1024;
 
+    private const string NotChosen = "It isn't in the folders of a library the optimizer works in.";
+
     private static readonly TimeSpan ProbeLimit = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan EncodeQuietLimit = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan GrowthCheck = TimeSpan.FromSeconds(1);
@@ -99,8 +101,17 @@ public sealed class OptimizeRunner
             throw new OptimizeStopException(choice.Problem ?? "Jellyfin has no FFmpeg to optimize with.");
         }
 
+        // The scan said which libraries the file is in, and Jellyfin's folders can have changed since: one whose folder
+        // has left the libraries the optimizer works in is left alone, though another library still has it.
+        if (file.Path is null || !InChosenLibrary())
+        {
+            return new FileOutcome(null, NotChosen);
+        }
+
+        bool InChosenLibrary() => OptimizePaths.Root(file.Path!, _host.LibraryFolders(settings.LibraryIds())) is not null;
+
         var id = Guid.NewGuid().ToString("N");
-        if (file.Path is null || OptimizePaths.Plan(file.Path, _host.LibraryFolders(), settings, id) is not { } plan)
+        if (OptimizePaths.Plan(file.Path, _host.LibraryFolders(), settings, id) is not { } plan)
         {
             return new FileOutcome(null, "It isn't in one of the libraries' folders.");
         }
@@ -397,6 +408,12 @@ public sealed class OptimizeRunner
                 if (!stillOn())
                 {
                     return TurnedOff();
+                }
+
+                // An encode is long enough for the folder to have left the chosen libraries meanwhile.
+                if (!InChosenLibrary())
+                {
+                    return new FileOutcome(null, NotChosen);
                 }
 
                 // On record before a file moves: if Jellyfin stops mid-swap, this is how the next start finds the

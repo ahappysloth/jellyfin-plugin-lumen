@@ -12,7 +12,10 @@ namespace Jellyfin.Plugin.Lumen.Optimize;
 /// <param name="Location"><see cref="InLibrary"/> (the optimized file takes the original's place) or
 /// <see cref="InFolder"/> (it's written under <paramref name="Folder"/> and the library is left alone).</param>
 /// <param name="Folder">Where optimized files go for <see cref="InFolder"/>.</param>
-public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder, int OriginalsDays, string Location, string? Folder)
+/// <param name="Libraries">The libraries files are optimized in, as <see cref="LibrariesOf"/> writes them: one string,
+/// so that two settings with the same libraries are equal. Empty, no file is optimized. It narrows only which files
+/// a run takes up: Undo, deleting originals and putting an interrupted job right go by what was done, wherever.</param>
+public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder, int OriginalsDays, string Location, string? Folder, string Libraries = "")
 {
     public const string Hevc = "hevc";
     public const string H264 = "h264";
@@ -23,6 +26,9 @@ public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder
 
     public const string InLibrary = "library";
     public const string InFolder = "folder";
+
+    /// <summary>What an admin is told when the optimizer is on with no library to work in.</summary>
+    public const string NoLibraries = "Choose at least one library for the optimizer to work in.";
 
     /// <summary>The longest a replaced original can be set to stay before it's deleted.</summary>
     public const int MaxOriginalsDays = 365;
@@ -39,7 +45,31 @@ public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder
         IsEncoder(config.OptimizeEncoder) ? config.OptimizeEncoder : EncoderAuto,
         Math.Clamp(config.OptimizeOriginalsDays, 0, MaxOriginalsDays),
         IsLocation(config.OptimizeLocation) ? config.OptimizeLocation : InLibrary,
-        string.IsNullOrWhiteSpace(config.OptimizeFolder) ? null : config.OptimizeFolder.Trim());
+        string.IsNullOrWhiteSpace(config.OptimizeFolder) ? null : config.OptimizeFolder.Trim(),
+        LibrariesOf(config.OptimizeLibraries));
+
+    /// <summary>The library ids among <paramref name="ids"/>, each once, in one order, as one string. What isn't an
+    /// id is left out: it names no library.</summary>
+    public static string LibrariesOf(IEnumerable<string?>? ids) => string.Join(
+        ',',
+        (ids ?? [])
+            .Select(id => Guid.TryParse(id?.Trim(), out var library) ? library : Guid.Empty)
+            .Where(library => library != Guid.Empty)
+            .Select(library => library.ToString("N"))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal));
+
+    /// <summary>The library ids among <paramref name="ids"/> as they're stored: each once, in one order, written one
+    /// way. The admin page goes by the stored ids, so they're written the way it reads them.</summary>
+    public static List<string> StoredLibraries(IEnumerable<string?>? ids) =>
+        [.. LibrariesOf(ids).Split(',', StringSplitOptions.RemoveEmptyEntries)];
+
+    /// <summary>The ids in what <see cref="LibrariesOf"/> wrote.</summary>
+    public static IReadOnlySet<Guid> IdsOf(string libraries) =>
+        libraries.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(Guid.Parse).ToHashSet();
+
+    /// <summary>The chosen libraries' ids.</summary>
+    public IReadOnlySet<Guid> LibraryIds() => IdsOf(Libraries);
 
     /// <summary>
     /// Why <paramref name="folder"/> can't hold optimized files, or null when it can: it must be a full path with no

@@ -348,7 +348,14 @@ real phone shows what the installer and the launch do.
 - [ ] Storage tab → Optimize, switch off: "What you'd save" shows an estimate for HEVC, by library, with the biggest
       savings and the files left alone; picking H.264 changes it before saving. No file's modified time changes, and no
       `.lumen` folder appears in any library folder. **Start now** is disabled.
-- [ ] Optimize on a **test library of copies** (never the real one first): turn it on, Save, **Start now**. Jellyfin's
+- [ ] Optimize, **Libraries to optimize**: every library is listed, off, with what it would save. Turning the
+      optimizer on with none turned on can't be saved ("Choose at least one library"). Turn on only the test
+      library: "What you'd save" drops to that library's files and lists the rest as "In a library that isn't turned
+      on below". After a run, no file outside that library has changed and no `.lumen` folder is in any other
+      library folder. Turn that library off and another on (with the optimizer on, at least one must be) and Save:
+      **Undo** and **Delete kept originals…** still work for what was optimized in the first. A chosen library
+      deleted from Jellyfin shows as "A library no longer in Jellyfin" until its switch is turned off.
+- [ ] Optimize on a **test library of copies** (never the real one first): turn only that library on, turn the optimizer on, Save, **Start now**. Jellyfin's
       Scheduled Tasks shows "Optimize library" running; the card shows the file and its progress; **Stop** leaves the
       file being encoded as it was. A finished file plays, is smaller, and its original is in
       `<library folder>/.lumen/originals/…`; Jellyfin doesn't list anything from `.lumen` as a title.

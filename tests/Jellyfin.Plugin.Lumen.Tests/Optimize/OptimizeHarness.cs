@@ -22,6 +22,9 @@ internal sealed class FakeHost : IOptimizeHost
 
     public List<string> Folders { get; } = [];
 
+    /// <summary>Gets the libraries a folder is in, for the ones not in Movies alone.</summary>
+    public Dictionary<string, Guid[]> LibrariesOf { get; } = [];
+
     public HashSet<string> MissingEncoders { get; } = [];
 
     public bool Playing { get; set; }
@@ -31,6 +34,9 @@ internal sealed class FakeHost : IOptimizeHost
     public bool HasEncoder(string name) => !MissingEncoders.Contains(name);
 
     public IReadOnlyList<string> LibraryFolders() => Folders;
+
+    public IReadOnlyList<string> LibraryFolders(IReadOnlySet<Guid> libraries) =>
+        Folders.Where(f => LibrariesOf.GetValueOrDefault(f, [OptimizeTestData.Movies]).Any(libraries.Contains)).ToList();
 
     public bool AnyonePlaying() => Playing;
 
@@ -295,7 +301,7 @@ internal sealed class OptimizeHarness : IDisposable
 
     public OptimizeActivity Activity { get; } = new();
 
-    public PluginConfiguration Config { get; set; } = new() { OptimizeEnabled = true };
+    public PluginConfiguration Config { get; set; } = new() { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen };
 
     public ILumenConfigStore ConfigStore { get; }
 

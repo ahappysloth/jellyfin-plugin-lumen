@@ -112,6 +112,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets the folder optimized files go in when <see cref="OptimizeLocation"/> is <c>folder</c>.</summary>
     public string? OptimizeFolder { get; set; }
 
+    /// <summary>
+    /// Gets or sets the libraries the optimizer may optimize files in, by id. None (the default) is none: a library
+    /// is only ever worked in once an admin chose it, so one added later isn't taken up by itself.
+    /// </summary>
+    public List<string> OptimizeLibraries { get; set; } = [];
+
     public HeroSource HeroSource { get; set; } = HeroSource.RecentlyAdded;
 
     public Guid? HeroCollectionId { get; set; }

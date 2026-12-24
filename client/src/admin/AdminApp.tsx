@@ -228,6 +228,7 @@ export function AdminApp({
       OptimizeOriginalsDays: config.OptimizeOriginalsDays,
       OptimizeLocation: config.OptimizeLocation,
       OptimizeFolder: config.OptimizeFolder,
+      OptimizeLibraries: config.OptimizeLibraries,
     });
   const unsavedOn: AdminTab[] = [
     ...(restUnsaved || !optimizerUnsaved ? (['settings'] as const) : []),
@@ -418,6 +419,8 @@ export function AdminApp({
               api={api}
               config={config}
               saved={admin.saved}
+              libraries={admin.lookups.Library}
+              librariesFailed={admin.missing.includes('Library')}
               update={update}
               busy={busy}
               confirm={confirm}

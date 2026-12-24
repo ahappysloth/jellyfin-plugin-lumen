@@ -31,6 +31,9 @@ public interface IOptimizeHost
     /// <summary>Every library's folders.</summary>
     IReadOnlyList<string> LibraryFolders();
 
+    /// <summary>The folders of the libraries with these ids, as Jellyfin has them now.</summary>
+    IReadOnlyList<string> LibraryFolders(IReadOnlySet<Guid> libraries);
+
     /// <summary>Whether anyone is watching or listening to something right now.</summary>
     bool AnyonePlaying();
 
@@ -77,6 +80,13 @@ public sealed class JellyfinOptimizeHost : IOptimizeHost
 
     public IReadOnlyList<string> LibraryFolders() =>
         _libraries.GetVirtualFolders().SelectMany(f => f.Locations ?? []).Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
+
+    public IReadOnlyList<string> LibraryFolders(IReadOnlySet<Guid> libraries) =>
+        _libraries.GetVirtualFolders()
+            .Where(f => Guid.TryParse(f.ItemId, out var id) && libraries.Contains(id))
+            .SelectMany(f => f.Locations ?? [])
+            .Where(l => !string.IsNullOrWhiteSpace(l))
+            .ToList();
 
     public bool AnyonePlaying() => _sessions.Sessions.Any(s => s.NowPlayingItem is not null);
 

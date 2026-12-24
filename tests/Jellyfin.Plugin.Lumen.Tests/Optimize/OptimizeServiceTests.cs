@@ -1,6 +1,7 @@
 using Jellyfin.Plugin.Lumen.Api;
 using Jellyfin.Plugin.Lumen.Configuration;
 using Jellyfin.Plugin.Lumen.Optimize;
+using Jellyfin.Plugin.Lumen.Storage;
 using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using NSubstitute;
@@ -27,6 +28,88 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.Empty(_h.Journal.All());
         Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
         Assert.False(Directory.Exists(Path.Combine(_h.Library.Root, ".lumen")));
+    }
+
+    [Fact]
+    public async Task ARun_TakesOnlyTheFilesInTheLibrariesItWasGiven()
+    {
+        _h.Host.LibrariesOf[_h.Library.Root] = [OptimizeTestData.Movies, OptimizeTestData.Shows];
+        var film = _h.Film("Heat (1995)");
+        var episode = InLibraries(_h.Film("The Wire S01E01"), OptimizeTestData.Shows);
+        var shared = InLibraries(_h.Film("Shared"), OptimizeTestData.Shows, OptimizeTestData.Movies);
+        var stray = InLibraries(_h.Film("Stray"));
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        // In either of its libraries is enough; in none of the chosen ones, or in no library at all, the file isn't read.
+        Assert.Equal((byte)'N', TempLibrary.First(film.Path!));
+        Assert.Equal((byte)'N', TempLibrary.First(shared.Path!));
+        Assert.Equal((byte)'O', TempLibrary.First(episode.Path!));
+        Assert.Equal((byte)'O', TempLibrary.First(stray.Path!));
+        Assert.Equal(2, _h.Tools.Encodes.Count);
+        Assert.DoesNotContain(_h.Tools.Calls, call => call.Contains(episode.Path!) || call.Contains(stray.Path!));
+        Assert.Equal([film.Path!, shared.Path!], _h.Journal.All().Select(r => r.Source).Order(StringComparer.Ordinal));
+
+        // Chosen later, it's taken at the next run.
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = [OptimizeTestData.Shows.ToString("D")] };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'N', TempLibrary.First(episode.Path!));
+        Assert.Equal((byte)'O', TempLibrary.First(stray.Path!));
+    }
+
+    [Fact]
+    public async Task AFileWhoseFolderHasLeftTheChosenLibrariesSinceTheScan_IsLeftAlone_ThoughAnotherLibraryHasIt()
+    {
+        // The scan still says Movies; in Jellyfin the folder is now only in Shows, which isn't chosen.
+        var film = _h.Film();
+        _h.Host.LibrariesOf[_h.Library.Root] = [OptimizeTestData.Shows];
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Empty(_h.Tools.Calls);
+        Assert.Empty(_h.Journal.All());
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.False(Directory.Exists(Path.Combine(_h.Library.Root, ".lumen")));
+        Assert.Equal("0 files optimized, 1 left for next time.", _h.Service.Status().Message);
+
+        // Back in a chosen library, it's taken.
+        _h.Host.LibrariesOf[_h.Library.Root] = [OptimizeTestData.Shows, OptimizeTestData.Movies];
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'N', TempLibrary.First(film.Path!));
+    }
+
+    [Fact]
+    public async Task TurnedOnWithNoLibrary_ARunOptimizesNothing_AndSaysWhy()
+    {
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true };
+        var film = _h.Film();
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Empty(_h.Tools.Calls);
+        Assert.Empty(_h.Journal.All());
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.Contains(OptimizeSettings.NoLibraries, _h.Service.Status().Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AFileOptimizedInALibraryNoLongerChosen_CanStillBeUndone_AndItsOriginalDeleted()
+    {
+        var film = _h.Film("Heat (1995)");
+        var other = _h.Film("Ronin (1998)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = [OptimizeTestData.Shows.ToString("N")] };
+        var records = _h.Journal.All().ToDictionary(r => r.Source);
+
+        // The choice narrows what a run takes up, not what can be done with what it did.
+        Assert.Equal((true, null), _h.Service.Undo(records[film.Path!].Id));
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        _h.Service.DeleteOriginals(null);
+
+        Assert.False(File.Exists(records[other.Path!].Original));
+        Assert.Equal((byte)'N', TempLibrary.First(other.Path!));
     }
 
     [Fact]
@@ -84,11 +167,11 @@ public sealed class OptimizeServiceTests : IDisposable
         // Kept by default, however long ago.
         Assert.True(File.Exists(original));
 
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 200 };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 200 };
         await _h.Service.RunAsync(_progress, CancellationToken.None);
         Assert.True(File.Exists(original));
 
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
         Assert.False(File.Exists(original));
@@ -109,7 +192,7 @@ public sealed class OptimizeServiceTests : IDisposable
         // The page offers no days to choose here, and says nothing is deleted.
         _h.Config = new PluginConfiguration
         {
-            OptimizeEnabled = true,
+            OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen,
             OptimizeOriginalsDays = 30,
             OptimizeLocation = OptimizeSettings.InFolder,
             OptimizeFolder = Path.Combine(_h.Library.Base, "Optimized"),
@@ -119,7 +202,7 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.Equal((byte)'O', TempLibrary.First(original));
         Assert.True(_h.Journal.All().Single().OriginalKept);
 
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
         Assert.False(File.Exists(original));
@@ -135,7 +218,7 @@ public sealed class OptimizeServiceTests : IDisposable
         _h.Scanner.Files.Clear();
 
         _h.Time.Advance(TimeSpan.FromDays(60));
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
         Assert.Equal((byte)'O', TempLibrary.First(original));
@@ -241,7 +324,7 @@ public sealed class OptimizeServiceTests : IDisposable
     public async Task GraphicsCard_WithoutAWorkingOne_StopsTheRunWithAReason()
     {
         var film = _h.Film();
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeEncoder = OptimizeSettings.EncoderHardware };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeEncoder = OptimizeSettings.EncoderHardware };
 
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
@@ -333,7 +416,7 @@ public sealed class OptimizeServiceTests : IDisposable
 
         // Not by age, however old: a run never asks, and Lumen hasn't checked the file that's there now.
         _h.Time.Advance(TimeSpan.FromDays(60));
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
         _h.Scanner.Files.Clear();
         await _h.Service.RunAsync(_progress, CancellationToken.None);
         Assert.False(File.Exists(other.Original));
@@ -1186,7 +1269,7 @@ public sealed class OptimizeServiceTests : IDisposable
         var (ronin, record, _) = await HeldAsync();
         var old = _h.Journal.Find(record.Id)!;
         _h.Journal.Save(old with { At = old.At.AddDays(-60) });
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
         _h.Scanner.Files.Clear();
         var away = record.Original + ".offline";
         File.Move(record.Original!, away);
@@ -1276,7 +1359,7 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.Equal(record.OptimizedPrint, OptimizeFiles.Print(ronin.Path!));
         var old = _h.Journal.Find(record.Id)!;
         _h.Journal.Save(old with { At = old.At.AddDays(-60) });
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
         _h.Scanner.Files.Clear();
 
         foreach (var hours in new[] { 1, 1, 21 })
@@ -1617,6 +1700,27 @@ public sealed class OptimizeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ThePreview_GoesByTheLibrariesAsked_OrTheSavedOnes_AndByAllWhenNoneIsChosen()
+    {
+        _h.Scanner.Files.Add(OptimizeTestData.File("Heat (1995)", path: _h.Library.Film(1000)));
+        _h.Scanner.Files.Add(OptimizeTestData.File("Ronin (1998)", path: _h.Library.Film(1000, "Ronin (1998)")));
+        _h.Scanner.Files.Add(OptimizeTestData.File("The Wire S01E01", path: _h.Library.Film(1000, "The Wire S01E01"), library: OptimizeTestData.Shows));
+        var controller = Controller(Substitute.For<ITaskManager>());
+        static (int Files, int Elsewhere) Of(OptimizePreviewStatusDto status) =>
+            (status.Preview!.Candidates.Files, status.Preview.Skipped.SingleOrDefault(s => s.Reason == "OtherLibrary")?.Files ?? 0);
+
+        // The saved choice (the harness's: Movies, with two of the three files) when the page names none of its own.
+        Assert.Equal((2, 1), Of((await controller.Preview(null, null, CancellationToken.None)).Value!));
+
+        // What the page shows before it's saved; what isn't an id names no library.
+        Assert.Equal((1, 2), Of((await controller.Preview(null, OptimizeTestData.Shows.ToString("N"), CancellationToken.None)).Value!));
+        Assert.Equal((3, 0), Of((await controller.Preview(null, $"{OptimizeTestData.Shows:D}, {OptimizeTestData.Movies:N},junk", CancellationToken.None)).Value!));
+
+        // No library turned on is said in a word: an empty value reaches here as an absent one, which means the saved ones.
+        Assert.Equal((3, 0), Of((await controller.Preview(null, "none", CancellationToken.None)).Value!));
+    }
+
+    [Fact]
     public async Task ThePreview_LeavesOutWhatTheOptimizerAlreadyDealtWith()
     {
         // Big enough for the rules, which read Jellyfin's database rather than these small files.
@@ -1624,9 +1728,9 @@ public sealed class OptimizeServiceTests : IDisposable
         _h.Scanner.Files.Add(film);
         var controller = Controller(Substitute.For<ITaskManager>());
 
-        var before = (await controller.Preview(null, CancellationToken.None)).Value!;
+        var before = (await controller.Preview(null, null, CancellationToken.None)).Value!;
         _h.Journal.Save(new OptimizeRecord("j", film.ItemId, film.Name, film.Path!, film.Path!, null, "w", film.Size!.Value, 0, "h264", "hevc", "libx265", OptimizeState.NoSaving, "bigger", TestData.Now));
-        var after = (await controller.Preview(null, CancellationToken.None)).Value!;
+        var after = (await controller.Preview(null, null, CancellationToken.None)).Value!;
 
         Assert.Equal(1, before.Preview!.Candidates.Files);
         Assert.Equal(0, after.Preview!.Candidates.Files);
@@ -1685,6 +1789,14 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.Equal(2, _h.Service.HoldReplaced(asked).Held);
         var held = _h.Journal.All().Where(r => r.Held).OrderBy(r => r.Name, StringComparer.Ordinal).ToList();
         return (held[0], held[1]);
+    }
+
+    /// <summary>Puts a film the harness made in other libraries than Movies (or in none), in the scan.</summary>
+    private StorageFile InLibraries(StorageFile file, params Guid[] libraries)
+    {
+        var moved = file with { LibraryIds = libraries };
+        _h.Scanner.Files[_h.Scanner.Files.IndexOf(file)] = moved;
+        return moved;
     }
 
     private sealed class Progress : IProgress<double>

@@ -576,6 +576,56 @@ public sealed class OptimizeGuardsTests : IDisposable
         Assert.Contains("turned off", noted.Reason, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task GivenOtherLibrariesMidEncode_TheFileInHandIsLeftAsItWas_AndTheRunEnds()
+    {
+        var first = _h.Film("Heat (1995)", 2000);
+        var second = _h.Film("Ronin (1998)");
+        _h.Tools.DuringEncode = () => _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = [OptimizeTestData.Shows.ToString("N")] };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        // The run chose its files by the libraries it began with; the page no longer names the one they're in.
+        Assert.Single(_h.Tools.Encodes);
+        AssertOriginalInPlace(first, 2000);
+        Assert.Equal((byte)'O', TempLibrary.First(second.Path!));
+        Assert.Contains("settings were changed", _h.Service.Status().Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AFolderThatLeavesTheChosenLibrariesMidEncode_HasItsFileLeftAsItWas_AndTheRunGoesOn()
+    {
+        // Nothing is saved, so the run doesn't end: Jellyfin's folders changed, not the optimizer's settings.
+        var first = _h.Film("Heat (1995)", 2000);
+        var second = _h.Film("Ronin (1998)");
+        _h.Tools.DuringEncode = () => _h.Host.LibrariesOf[_h.Library.Root] = [OptimizeTestData.Shows];
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        // The first was encoded and not swapped in; the second, in the same folder, was reached and never started.
+        Assert.Single(_h.Tools.Encodes);
+        AssertOriginalInPlace(first, 2000);
+        Assert.Equal((byte)'O', TempLibrary.First(second.Path!));
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(_h.Library.Root, ".lumen", "work")));
+        Assert.Empty(_h.Journal.All());
+        Assert.Equal("0 files optimized, 2 left for next time.", _h.Service.Status().Message);
+    }
+
+    [Fact]
+    public async Task TheSameLibrariesSavedAgainMidEncode_WrittenAnotherWay_DoNotEndTheRun()
+    {
+        var first = _h.Film("Heat (1995)", 2000);
+        var second = _h.Film("Ronin (1998)");
+        var movies = OptimizeTestData.Movies;
+        _h.Tools.DuringEncode = () => _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = [movies.ToString("D").ToUpperInvariant(), movies.ToString("N"), "junk"] };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal(2, _h.Tools.Encodes.Count);
+        Assert.Equal((byte)'N', TempLibrary.First(first.Path!));
+        Assert.Equal((byte)'N', TempLibrary.First(second.Path!));
+    }
+
     // Set another way, mid-run.
     [Fact]
     public async Task SentToAnotherFolderMidEncode_TheFileInHandIsNotPutInTheLibrary_AndTheRunEnds()
@@ -583,7 +633,7 @@ public sealed class OptimizeGuardsTests : IDisposable
         var first = _h.Film("Heat (1995)", 2000);
         var second = _h.Film("Ronin (1998)");
         var folder = Path.Combine(_h.Library.Base, "Optimized");
-        _h.Tools.DuringEncode = () => _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLocation = OptimizeSettings.InFolder, OptimizeFolder = folder };
+        _h.Tools.DuringEncode = () => _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeLocation = OptimizeSettings.InFolder, OptimizeFolder = folder };
 
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
@@ -615,13 +665,13 @@ public sealed class OptimizeGuardsTests : IDisposable
     {
         _h.Film("Heat (1995)", 2000);
         var second = _h.Film("Ronin (1998)");
-        var began = new PluginConfiguration { OptimizeEnabled = true, OptimizeLocation = OptimizeSettings.InFolder, OptimizeFolder = Path.Combine(_h.Library.Base, "One") };
+        var began = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeLocation = OptimizeSettings.InFolder, OptimizeFolder = Path.Combine(_h.Library.Base, "One") };
         _h.Config = began;
 
         // Saved once the first file's checks are done: too late to stop that one's encode, in time for its swap.
         _h.Tools.DuringDecode = () => _h.Config = new PluginConfiguration
         {
-            OptimizeEnabled = true,
+            OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen,
             OptimizeCodec = changed == "codec" ? OptimizeSettings.H264 : began.OptimizeCodec,
             OptimizeEncoder = changed == "encoder" ? OptimizeSettings.EncoderSoftware : began.OptimizeEncoder,
             OptimizeLocation = OptimizeSettings.InFolder,
@@ -642,7 +692,7 @@ public sealed class OptimizeGuardsTests : IDisposable
     {
         var first = _h.Film("Heat (1995)", 2000);
         var second = _h.Film("Ronin (1998)");
-        _h.Tools.DuringEncode = () => _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        _h.Tools.DuringEncode = () => _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
 
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
@@ -665,10 +715,11 @@ public sealed class OptimizeGuardsTests : IDisposable
         _h.Time.Advance(TimeSpan.FromDays(40));
 
         // Saved while the first of the two is being deleted.
-        var began = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        var began = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
         var saved = new PluginConfiguration
         {
             OptimizeEnabled = on,
+            OptimizeLibraries = OptimizeTestData.Chosen,
             OptimizeOriginalsDays = days,
             OptimizeLocation = location ?? OptimizeSettings.InLibrary,
             OptimizeFolder = location is null ? null : Path.Combine(_h.Library.Base, "Optimized"),
@@ -959,7 +1010,7 @@ public sealed class OptimizeGuardsTests : IDisposable
         var folder = Path.Combine(_h.Library.Base, "Optimized");
         Directory.CreateDirectory(folder);
         var set = throughALink ? Directory.CreateSymbolicLink(Path.Combine(_h.Library.Base, "Linked"), folder).FullName : folder;
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLocation = OptimizeSettings.InFolder, OptimizeFolder = set };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeLocation = OptimizeSettings.InFolder, OptimizeFolder = set };
         var heat = _h.Film("Heat (1995)");
         var plan = _h.Library.Plan(heat.Path!, 400, _h.Library.InFolder);
         File.Delete(heat.Path!);
@@ -1018,7 +1069,7 @@ public sealed class OptimizeGuardsTests : IDisposable
         _h.Film("Heat (1995)", 2000);
         var second = _h.Film("Ronin (1998)");
         var began = _h.Config;
-        _h.Tools.DuringEncode = () => _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeCodec = OptimizeSettings.H264 };
+        _h.Tools.DuringEncode = () => _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeCodec = OptimizeSettings.H264 };
 
         // Put back as the file in hand is noted as left: before the run looks again, between two files.
         _h.Journal.Fails = _ =>
@@ -1044,7 +1095,7 @@ public sealed class OptimizeGuardsTests : IDisposable
         var folder = Path.Combine(_h.Library.Base, "Optimized");
         PluginConfiguration Saved(string? spelled) => new()
         {
-            OptimizeEnabled = true,
+            OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen,
             OptimizeLocation = toAFolder ? OptimizeSettings.InFolder : OptimizeSettings.InLibrary,
             OptimizeFolder = spelled,
         };
@@ -1103,7 +1154,7 @@ public sealed class OptimizeGuardsTests : IDisposable
         await _h.Service.RunAsync(_progress, CancellationToken.None);
         Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
         _h.Tools.DuringEncode = null;
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen };
 
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
@@ -1459,7 +1510,7 @@ public sealed class OptimizeGuardsTests : IDisposable
         await _h.Service.RunAsync(_progress, CancellationToken.None);
         var original = _h.Journal.All().Single().Original!;
         _h.Time.Advance(TimeSpan.FromDays(60));
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
         using var cancel = new CancellationTokenSource();
         await cancel.CancelAsync();
 
@@ -1473,7 +1524,7 @@ public sealed class OptimizeGuardsTests : IDisposable
     public async Task CopiesInAnotherFolder_AreNotCountedAsSpaceSaved()
     {
         var film = _h.Film();
-        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLocation = OptimizeSettings.InFolder, OptimizeFolder = Path.Combine(_h.Library.Base, "Optimized") };
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeLocation = OptimizeSettings.InFolder, OptimizeFolder = Path.Combine(_h.Library.Base, "Optimized") };
 
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 

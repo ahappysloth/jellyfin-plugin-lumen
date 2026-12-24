@@ -12,14 +12,14 @@ internal sealed class TempLibrary : IDisposable
         Directory.CreateDirectory(Root);
     }
 
-    public static OptimizeSettings InLibrary { get; } = new(true, OptimizeSettings.Hevc, OptimizeSettings.EncoderAuto, 0, OptimizeSettings.InLibrary, null);
+    public static OptimizeSettings InLibrary { get; } = new(true, OptimizeSettings.Hevc, OptimizeSettings.EncoderAuto, 0, OptimizeSettings.InLibrary, null, OptimizeSettings.LibrariesOf(OptimizeTestData.Chosen));
 
     public string Base { get; }
 
     /// <summary>The library's folder.</summary>
     public string Root { get; }
 
-    public OptimizeSettings InFolder => new(true, OptimizeSettings.Hevc, OptimizeSettings.EncoderAuto, 0, OptimizeSettings.InFolder, Path.Combine(Base, "Optimized"));
+    public OptimizeSettings InFolder => new(true, OptimizeSettings.Hevc, OptimizeSettings.EncoderAuto, 0, OptimizeSettings.InFolder, Path.Combine(Base, "Optimized"), OptimizeSettings.LibrariesOf(OptimizeTestData.Chosen));
 
     /// <summary>Writes a file of a size, filled with one byte so two files can be told apart by content.</summary>
     public static void Write(string path, int size, byte fill = (byte)'o')

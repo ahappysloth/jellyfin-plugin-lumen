@@ -2,6 +2,7 @@ using Jellyfin.Plugin.Lumen.Api;
 using Jellyfin.Plugin.Lumen.Configuration;
 using Jellyfin.Plugin.Lumen.Diagnostics;
 using Jellyfin.Plugin.Lumen.Home;
+using Jellyfin.Plugin.Lumen.Optimize;
 using Jellyfin.Plugin.Lumen.Requests;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Library;
@@ -64,6 +65,29 @@ public class AdminControllerTests
         Assert.Null(config.SeerrApiKey);
         Assert.True(config.SeerrApiKeySet);
         Assert.Equal("secret", _store.Current.SeerrApiKey);
+    }
+
+    [Fact]
+    public void GetConfig_GivesTheOptimizersLibrariesAsTheOptimizerReadsThem_HoweverTheyWereWrittenByHand()
+    {
+        var movies = Guid.Parse("11111111-2222-3333-4444-555555555555");
+        var shows = Guid.Parse("0a0a0a0a-2222-3333-4444-555555555555");
+        var music = Guid.Parse("99999999-2222-3333-4444-555555555555");
+        List<string> written = [movies.ToString("X"), $" {shows:B} ", $"{{{music:N}}}", "junk"];
+        var stored = new PluginConfiguration { OptimizeLibraries = written };
+        _store.Current.Returns(stored);
+
+        var config = Create().GetConfig().Value!;
+
+        // Every way .NET reads an id comes out the one way the page knows; what it doesn't read (brackets without
+        // dashes) names no library to the optimizer, so the page isn't given it either.
+        Assert.Equal([shows.ToString("N"), movies.ToString("N")], config.OptimizeLibraries);
+        Assert.Equal(OptimizeSettings.From(stored).LibraryIds(), OptimizeSettings.From(config).LibraryIds());
+
+        // What's stored is left as it was written.
+        Assert.Same(written, stored.OptimizeLibraries);
+        Assert.Equal([movies.ToString("X"), $" {shows:B} ", $"{{{music:N}}}", "junk"], written);
+        Assert.Empty(OptimizeSettings.StoredLibraries([$"{{{movies:N}}}", $"({movies:N})"]));
     }
 
     [Fact]

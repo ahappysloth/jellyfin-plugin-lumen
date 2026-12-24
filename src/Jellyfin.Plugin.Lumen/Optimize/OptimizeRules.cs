@@ -43,6 +43,9 @@ public enum OptimizeSkip
     /// <summary>A DVD-style file (an MPEG program stream) or a disc image: FFmpeg can miss a track that starts late in
     /// one, and nothing would show that the new file lacks it.</summary>
     ProgramStream,
+
+    /// <summary>Worth optimizing, but in none of the libraries the optimizer was given to work in.</summary>
+    OtherLibrary,
 }
 
 /// <summary>What the rules make of one file.</summary>
