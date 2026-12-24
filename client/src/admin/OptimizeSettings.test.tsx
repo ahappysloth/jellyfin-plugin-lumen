@@ -316,6 +316,26 @@ describe('OptimizeSettings preview', () => {
   });
 });
 
+describe('OptimizeSettings on what re-encoding changes', () => {
+  it('says plainly that it is lossy, what is left alone, and what its checks do and don’t cover', async () => {
+    // Before any answer from the server, and with the optimizer off: it's there to be read before turning it on.
+    const api = fakeApi({ getOptimizePreview: vi.fn(() => new Promise<OptimizePreviewStatus>(() => {})) });
+    render(<Page api={api} />);
+
+    expect(screen.getByRole('group', { name: 'Optimize' })).toHaveTextContent(
+      'Re-encoding loses some picture quality.',
+    );
+    const section = screen.getByRole('region', { name: 'What re-encoding changes' });
+    expect(section).toHaveTextContent('It is lossy, not lossless.');
+    expect(section).toHaveTextContent('can’t be known before it’s encoded');
+    expect(section).toHaveTextContent('every audio track, the subtitles and the chapters are copied');
+    expect(section).toHaveTextContent('Not checked: how the picture looks.');
+    expect(section).toHaveTextContent('Until then Undo puts the original back');
+    // Never a promise the optimizer can't keep.
+    expect(section).not.toHaveTextContent(/visually|transparent|no visible|identical/i);
+  });
+});
+
 describe('OptimizeSettings libraries', () => {
   const LIBRARIES: Option[] = [
     { id: MOVIES, name: 'Movies' },

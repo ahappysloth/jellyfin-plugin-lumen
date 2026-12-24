@@ -328,6 +328,8 @@ test('TV layout: the D-pad reaches the Health tab and every control on it', asyn
   await page.keyboard.press('ArrowRight');
   await expect(root.getByRole('tab', { name: 'Storage' })).toBeFocused();
   await page.keyboard.press('ArrowRight');
+  await expect(root.getByRole('tab', { name: 'Optimize' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
   await expect(root.getByRole('tab', { name: 'Playback' })).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(health).toBeFocused();

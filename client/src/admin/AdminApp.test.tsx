@@ -743,12 +743,12 @@ describe('AdminApp', () => {
       expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     });
 
-    it('says on the Storage tab that the libraries could not be loaded, not that there are none', async () => {
+    it('says on the Optimize tab that the libraries could not be loaded, not that there are none', async () => {
       const api = fakeApi({ getLibraries: vi.fn(() => Promise.reject(new Error('x'))) });
       render(<AdminApp api={api} />);
       await screen.findByText('Genre rows');
 
-      fireEvent.click(screen.getByRole('tab', { name: 'Storage' }));
+      fireEvent.click(screen.getByRole('tab', { name: 'Optimize' }));
       const group = await screen.findByRole('group', { name: 'Libraries to optimize' });
 
       expect(group).toHaveTextContent('Couldn’t load the libraries to choose from');
@@ -1260,6 +1260,9 @@ describe('AdminApp tabs', () => {
     expect(tab('Storage')).toHaveAttribute('aria-selected', 'true');
     expect(tab('Storage')).toHaveFocus();
     fireEvent.keyDown(tab('Storage'), { key: 'ArrowRight' });
+    expect(tab('Optimize')).toHaveFocus();
+    expect(tab('Optimize')).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(tab('Optimize'), { key: 'ArrowRight' });
     expect(tab('Playback')).toHaveFocus();
     fireEvent.keyDown(tab('Playback'), { key: 'ArrowRight' });
     expect(tab('Health')).toHaveFocus();
@@ -1285,6 +1288,7 @@ describe('AdminApp tabs', () => {
       expect(fireEvent.keyDown(tab('Storage'), { key: 'ArrowDown' })).toBe(false);
       expect(tab('Storage')).toHaveFocus();
       expect(fireEvent.keyDown(tab('Storage'), { key: 'ArrowRight' })).toBe(false);
+      expect(fireEvent.keyDown(tab('Optimize'), { key: 'ArrowRight' })).toBe(false);
       expect(fireEvent.keyDown(tab('Playback'), { key: 'ArrowRight' })).toBe(false);
       expect(tab('Health')).toHaveFocus();
       // Past the end it's jellyfin-web's: the event is left alone.
@@ -1321,13 +1325,14 @@ describe('AdminApp tabs', () => {
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].Sections[0]!.Id).toBe('s2');
   });
 
-  it("saves the optimizer's settings from the Storage tab, and says where unsaved ones are", async () => {
+  it("saves the optimizer's settings from the Optimize tab, and says where unsaved ones are", async () => {
     const movies = 'aaaaaaaa-0000-0000-0000-000000000001';
     const api = fakeApi({ getLibraries: vi.fn(async () => [{ id: movies, name: 'Movies' }]) });
     render(<AdminApp api={api} />);
     await screen.findByText('Genre rows');
 
-    fireEvent.click(tab('Storage'));
+    fireEvent.click(tab('Optimize'));
+    expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Optimize');
     expect(await screen.findByRole('group', { name: 'Optimize' })).toBeInTheDocument();
     await waitFor(() => expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc', []));
     fireEvent.click(screen.getByRole('switch', { name: /Optimize my library/ }));
@@ -1341,15 +1346,106 @@ describe('AdminApp tabs', () => {
     // The changes are on this tab: the bar doesn't send the admin to another.
     expect(screen.getByRole('status')).toHaveTextContent(/^Unsaved changes$/);
     fireEvent.click(tab('Settings'));
-    expect(screen.getByRole('status')).toHaveTextContent('Unsaved changes on the Storage tab');
-
+    expect(screen.getByRole('status')).toHaveTextContent('Unsaved changes on the Optimize tab');
     fireEvent.click(tab('Storage'));
+    expect(screen.getByRole('status')).toHaveTextContent('Unsaved changes on the Optimize tab');
+
+    fireEvent.click(tab('Optimize'));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveConfig).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].OptimizeEnabled).toBe(true);
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].OptimizeLibraries).toEqual([movies.replace(/-/g, '')]);
     // Nothing is started by saving: a run is the nightly task's, or Start's.
     expect(api.startOptimize).not.toHaveBeenCalled();
+  });
+
+  it('keeps the optimizer on its own tab: Storage only sums it up, with a way over', async () => {
+    const api = fakeApi({
+      getOptimizePreview: vi.fn(async () => ({
+        State: 'Ready' as const,
+        Error: null,
+        Preview: {
+          Codec: 'hevc',
+          ComputedAt: '2026-01-01T00:00:00Z',
+          Candidates: { Files: 12, Size: 3_000_000_000, EstimatedSize: 1_800_000_000 },
+          Skipped: [],
+          Libraries: [],
+          Biggest: [],
+        },
+      })),
+    });
+    const onTab = vi.fn();
+    render(<AdminApp api={api} onTab={onTab} />);
+    await screen.findByText('Genre rows');
+    // Nothing is asked of the optimizer until one of its two tabs is opened.
+    expect(api.getOptimizePreview).not.toHaveBeenCalled();
+
+    fireEvent.click(tab('Storage'));
+    const summary = await screen.findByRole('group', { name: 'Optimize' });
+    await waitFor(() => expect(summary).toHaveTextContent(/About 1[.,]2\sGB\s+to save from 12 files/));
+    expect(summary).toHaveTextContent('The optimizer is off.');
+    // The summary only reads: no switch, no Start, and the results aren't asked for.
+    expect(within(summary).queryByRole('switch')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Start now' })).toBeNull();
+    expect(api.getOptimizeStatus).not.toHaveBeenCalled();
+
+    fireEvent.click(within(summary).getByRole('button', { name: 'Open Optimize' }));
+    expect(onTab).toHaveBeenLastCalledWith('optimize');
+    expect(tab('Optimize')).toHaveAttribute('aria-selected', 'true');
+    expect(tab('Optimize')).toHaveFocus();
+    expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Optimize');
+    expect(screen.getByRole('switch', { name: /Optimize my library/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Start now' })).toBeInTheDocument();
+    // Storage isn't in the Optimize tab.
+    expect(screen.queryByRole('group', { name: 'Storage' })).toBeNull();
+  });
+
+  it('asks for the Storage summary’s estimate again on coming back from Optimize', async () => {
+    const api = fakeApi({
+      getOptimizePreview: vi.fn(async () => ({ State: 'Ready' as const, Error: null, Preview: null })),
+    });
+    render(<AdminApp api={api} onTab={vi.fn()} />);
+    await screen.findByText('Genre rows');
+
+    fireEvent.click(tab('Storage'));
+    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenCalledTimes(1));
+    fireEvent.click(tab('Optimize'));
+    // The tab's own estimate.
+    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenCalledTimes(2));
+    fireEvent.click(tab('Storage'));
+    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenCalledTimes(3));
+  });
+
+  it('TV layout: Down from the Optimize tab goes to its first control, and Up from there back to the tab', async () => {
+    document.documentElement.classList.add('layout-tv');
+    try {
+      render(<AdminApp api={fakeApi()} onTab={vi.fn()} />);
+      await screen.findByText('Genre rows');
+      fireEvent.click(tab('Optimize'));
+      tab('Optimize').focus();
+      // While the estimate loads there's nothing to open above the main switch.
+      const first = await screen.findByRole('switch', { name: /Optimize my library/ });
+
+      expect(fireEvent.keyDown(tab('Optimize'), { key: 'ArrowDown' })).toBe(false);
+      expect(first).toHaveFocus();
+      expect(fireEvent.keyDown(first, { key: 'ArrowUp' })).toBe(false);
+      expect(tab('Optimize')).toHaveFocus();
+      // Only from the first control: further down, Up is jellyfin-web's.
+      const format = screen.getByRole('button', { name: /^Format/ });
+      format.focus();
+      expect(fireEvent.keyDown(format, { key: 'ArrowUp' })).toBe(true);
+      expect(format).toHaveFocus();
+    } finally {
+      document.documentElement.classList.remove('layout-tv');
+    }
+  });
+
+  it('opens the Optimize tab from a link, without measuring storage', async () => {
+    const api = fakeApi();
+    render(<AdminApp api={api} hash="#/configurationpage?name=Lumen&tab=optimize" onTab={vi.fn()} />);
+    expect(await screen.findByRole('switch', { name: /Optimize my library/ })).toBeInTheDocument();
+    expect(tab('Optimize')).toHaveAttribute('aria-selected', 'true');
+    expect(api.getStorage).not.toHaveBeenCalled();
   });
 });
 

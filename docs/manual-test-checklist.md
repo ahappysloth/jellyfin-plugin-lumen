@@ -345,7 +345,9 @@ real phone shows what the installer and the launch do.
       reloading it. The second save is refused with "settings were changed somewhere else", its changes stay in the
       form, and the first tab's values are still the saved ones. Reload it: saving works again. Resetting Web Push's
       keys in one tab doesn't stop the other from saving.
-- [ ] Storage tab → Optimize, switch off: "What you'd save" shows an estimate for HEVC, by library, with the biggest
+- [ ] Storage tab: under the storage report, an Optimize summary says whether the optimizer is on and about what it
+      would save; **Open Optimize** opens the Optimize tab. The tabs read Settings, Storage, Optimize, Playback, Health.
+- [ ] Optimize tab, switch off: "What you'd save" shows an estimate for HEVC, by library, with the biggest
       savings and the files left alone; picking H.264 changes it before saving. No file's modified time changes, and no
       `.lumen` folder appears in any library folder. **Start now** is disabled.
 - [ ] Optimize, **Libraries to optimize**: every library is listed, off, with what it would save. Turning the

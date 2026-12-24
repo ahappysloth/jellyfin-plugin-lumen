@@ -143,6 +143,16 @@ test.describe('Top charts, My requests and Lumen’s settings', () => {
     const order = await new AxeBuilder({ page }).withRules(['heading-order']).include('#lmn-admin-root').analyze();
     expect(order.violations.map((v) => v.nodes.map((n) => n.target.join(' ')).join(', '))).toEqual([]);
 
+    // The optimizer's tab: its estimate, the plain words on what re-encoding loses, and the settings.
+    await root.getByRole('tab', { name: 'Optimize' }).click();
+    await expect(root.getByRole('heading', { name: 'What re-encoding changes', level: 2 })).toBeVisible();
+    await expectNoViolations(page, 'Lumen settings, Optimize', [contrast], '#lmn-admin-root');
+    const optimizeOrder = await new AxeBuilder({ page })
+      .withRules(['heading-order'])
+      .include('#lmn-admin-root')
+      .analyze();
+    expect(optimizeOrder.violations.map((v) => v.nodes.map((n) => n.target.join(' ')).join(', '))).toEqual([]);
+
     // The Health tab, with Seerr set up, so every group has rows, and a device report opened. Its rows' titles are h2
     // too: the cards' names are legends, not headings.
     await root.getByRole('tab', { name: /^Health/ }).click();
