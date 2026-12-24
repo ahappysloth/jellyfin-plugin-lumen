@@ -245,6 +245,12 @@ public sealed class OptimizeService
             var unheld = record with { ReplacedSeen = null };
             var began = false;
             var outcome = OptimizeFiles.Undo(record, () => began = Save(unheld with { Undoing = true }, "Nothing was changed") is null);
+            if (began)
+            {
+                // The history says the agreement is taken back, so a note saying so has nothing left to do.
+                OptimizeFiles.ForgetKept(record);
+            }
+
             if (outcome.Problem is { } problem)
             {
                 if (began)
@@ -355,7 +361,7 @@ public sealed class OptimizeService
                     continue;
                 }
 
-                if (record.Held && !_keptUnsaved.Contains(record.Id))
+                if (record.Held && !KeptUnsaved(record))
                 {
                     problems.Add($"{record.Name}: Its original is already held to be deleted.");
                     continue;
@@ -373,20 +379,47 @@ public sealed class OptimizeService
                 held.Add(record with { OriginalDueAt = due, ReplacedSeen = one.Seen });
             }
 
+            // What kept any of these after all until now (a note, or memory) is left as it is until the agreement is
+            // on record: were the write to fail, or Jellyfin to stop here, they're kept still.
             if (held.Count > 0 && Record(held) is { } unsaved)
             {
                 problems.Add($"Lumen couldn't update its history, so no original is held to be deleted: {unsaved}");
                 held.Clear();
             }
 
-            _keptUnsaved.ExceptWith(held.Select(r => r.Id));
+            // Agreed to afresh and on record, so an earlier note that it's kept after all no longer stands. One that
+            // can't be taken away still does, and a run would keep that original: so the admin is told it stays kept,
+            // not "held", and the agreement is taken back on record, for that to hold whatever becomes of the note.
+            foreach (var record in held.ToList())
+            {
+                if (OptimizeFiles.ForgetKept(record))
+                {
+                    _keptUnsaved.Remove(record.Id);
+                    continue;
+                }
+
+                held.Remove(record);
+                _keptUnsaved.Add(record.Id);
+                if (Record([record with { ReplacedSeen = null }]) is null)
+                {
+                    _keptUnsaved.Remove(record.Id);
+                    problems.Add($"{record.Name}: Lumen's note that this original is kept couldn't be removed, so it stays kept: {OptimizeFiles.KeepNote(record)}");
+                }
+                else
+                {
+                    problems.Add($"{record.Name}: Lumen's note that this original is kept couldn't be removed, and then its history couldn't be updated. It stays kept while that note is there, and otherwise only until Jellyfin restarts. Press Keep after all once this is fixed: {OptimizeFiles.KeepNote(record)}");
+                }
+            }
+
             return new OptimizeDeletedDto(0, 0, problems, Held: held.Count, HeldSize: held.Sum(r => r.SourceSize));
         }
     }
 
     /// <summary>
     /// Takes back the agreement to delete the originals of replaced files: every original held to be deleted is kept
-    /// after all, as if it had never been agreed to. No file is touched, so it works while the optimizer is running.
+    /// after all, as if it had never been agreed to. No media file is touched, so it works while the optimizer is
+    /// running. When the history can't take it down, a note is left for each original in the library's Lumen folder
+    /// instead (<see cref="OptimizeFiles.NoteKept"/>), which the run that would delete it reads first.
     /// </summary>
     /// <returns>Null when they're kept (or none was held), else what to tell the admin.</returns>
     public string? KeepHeld()
@@ -403,15 +436,29 @@ public sealed class OptimizeService
             // Every agreement on record, not only the ones in force: one whose original is out of reach just now (and
             // so isn't counted as kept, or held) must not come back into force when the original does. The day stays
             // on the record: "delete after" leaves the original alone until it's over, as the admin was told.
-            var held = _journal.All().Where(r => r.ReplacedSeen is not null).Select(r => r with { ReplacedSeen = null }).ToList();
-            var ids = held.Select(r => r.Id).ToList();
-            if (held.Count > 0 && Record(held) is { } unsaved)
+            var agreed = _journal.All().Where(r => r.ReplacedSeen is not null).ToList();
+            var ids = agreed.Select(r => r.Id).ToList();
+            if (agreed.Count > 0 && Record(agreed.Select(r => r with { ReplacedSeen = null }).ToList()) is { } unsaved)
             {
                 _keptUnsaved.UnionWith(ids);
-                return $"Lumen couldn't update its history, so those originals are kept only until Jellyfin restarts. Try again once this is fixed: {unsaved}";
+
+                // Every one is tried, whatever came of the one before it.
+                // By the file in the library, as in the question: two versions of a title share its name. The page
+                // goes by the history, so it lists them all as held still, and the button is there to press again.
+                var unnoted = agreed.Where(r => !OptimizeFiles.NoteKept(r)).Select(r => r.Final).ToList();
+                return unnoted.Count == 0
+                    ? $"Lumen couldn't update its history, so it left a note for each of those originals in the library's .lumen folder instead: they're kept, though this page lists them as held until the history can be written. Press this again once this is fixed: {unsaved}"
+                    : unnoted.Count == agreed.Count
+                        ? $"Lumen couldn't update its history, so those originals are kept only until Jellyfin restarts. Try again once this is fixed: {unsaved}"
+                        : $"Lumen couldn't update its history, so it left a note in the library's .lumen folder for the originals it could: those are kept. It couldn't leave one for {string.Join(", ", unnoted)}, kept only until Jellyfin restarts. Press this again once this is fixed: {unsaved}";
             }
 
             _keptUnsaved.ExceptWith(ids);
+            foreach (var record in agreed)
+            {
+                OptimizeFiles.ForgetKept(record);
+            }
+
             return null;
         }
     }
@@ -688,16 +735,21 @@ public sealed class OptimizeService
                         break;
                     }
 
-                    if (_keptUnsaved.Contains(record.Id))
+                    if (KeptUnsaved(record))
                     {
                         // Kept after all already, by a write that failed: written now, and not acted on.
+                        _logger.LogWarning("Lumen optimizer kept the original of {Name}: it was kept after all, which only a note or memory had taken down (a note that can't be looked for counts)", record.Name);
                         settled.Add(record with { ReplacedSeen = null });
                         kept.Add(record.Id);
                         continue;
                     }
 
-                    var due = now >= record.OriginalDueAt;
-                    var problem = due
+                    // A history that can't be written may not have taken down that this one is kept after all either,
+                    // and a restart since then forgot it. So none is deleted unless the history has just taken a
+                    // write: this record, as it is, before each one. One that isn't deleted is still looked at, so
+                    // that a file gone from the library ends the agreement whether or not the history can say so.
+                    var delete = now >= record.OriginalDueAt && Record([record]) is null;
+                    var problem = delete
                         ? OptimizeFiles.DeleteOriginal(record, record.ReplacedSeen)
                         : OptimizeFiles.ReplacedProblem(record, record.ReplacedSeen!);
                     if (problem is not null)
@@ -706,7 +758,7 @@ public sealed class OptimizeService
                         settled.Add(record with { ReplacedSeen = null });
                         kept.Add(record.Id);
                     }
-                    else if (due)
+                    else if (delete)
                     {
                         settled.Add(record with { OriginalDeletedAt = now, OriginalDueAt = null, ReplacedSeen = null, Reason = null });
                     }
@@ -716,12 +768,34 @@ public sealed class OptimizeService
             {
                 // One write for the lot. Should it fail, the next run sees an original gone and corrects its record.
                 // One it kept is still held on record, and the file that failed its check may be back by then: so
-                // it's remembered here as kept, and written at a later run.
+                // it's remembered here as kept, noted beside the original for after a restart, and written at a later
+                // run.
                 if (settled.Count > 0)
                 {
                     // Remembered first, and forgotten only once written: however the write fails.
                     _keptUnsaved.UnionWith(kept);
-                    if (SaveAll(settled) is null)
+                    var written = false;
+                    try
+                    {
+                        written = SaveAll(settled) is null;
+                    }
+                    finally
+                    {
+                        foreach (var record in settled.Where(r => kept.Contains(r.Id)))
+                        {
+                            // The history says it now, so a note has done its work; or it doesn't, and a note must.
+                            if (written)
+                            {
+                                OptimizeFiles.ForgetKept(record);
+                            }
+                            else if (!OptimizeFiles.NoteKept(record))
+                            {
+                                _logger.LogWarning("Lumen optimizer could neither write to its history nor leave a note that the original of {Name} is kept after all: it is kept only until Jellyfin restarts", record.Name);
+                            }
+                        }
+                    }
+
+                    if (written)
                     {
                         _keptUnsaved.ExceptWith(kept);
                     }
@@ -744,9 +818,13 @@ public sealed class OptimizeService
                 .Where(pair => pair.Is != pair.Was)
                 .Select(pair => pair.Is)
                 .ToList();
-            if (stale.Count > 0)
+            if (stale.Count > 0 && SaveAll(stale) is null)
             {
-                SaveAll(stale);
+                // No agreement is left on these records, so neither is a note that one was taken back.
+                foreach (var record in stale.Where(r => r.ReplacedSeen is null))
+                {
+                    OptimizeFiles.ForgetKept(record);
+                }
             }
         }
     }
@@ -846,6 +924,10 @@ public sealed class OptimizeService
         return (deleted.Count, bytes);
     }
 
+    // Kept after all by a write to the history that failed: remembered while Jellyfin runs, and noted beside the
+    // original for after a restart.
+    private bool KeptUnsaved(OptimizeRecord record) => _keptUnsaved.Contains(record.Id) || OptimizeFiles.KeptByNote(record);
+
     /// <summary>Writes records that say what is to be done, no file having changed; null when written, else why not.</summary>
     private string? Record(IReadOnlyList<OptimizeRecord> records)
     {
@@ -868,7 +950,7 @@ public sealed class OptimizeService
             _journal.SaveAll(records);
             return null;
         }
-        catch (IOException e)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             _logger.LogError("Lumen couldn't write its optimizer history: {Message}", e.Message);
             return $"The files were changed, but Lumen couldn't update its history: {e.Message}";
@@ -883,7 +965,7 @@ public sealed class OptimizeService
             _journal.Save(record);
             return null;
         }
-        catch (IOException e)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             _logger.LogError("Lumen couldn't write its optimizer history for {Name}: {Message}", record.Name, e.Message);
             return $"{done}, but Lumen couldn't update its history: {e.Message}";
