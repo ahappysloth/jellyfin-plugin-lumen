@@ -1,5 +1,6 @@
 using System.Buffers.Text;
 using System.Security.Cryptography;
+using Jellyfin.Plugin.Lumen.Optimize;
 using Jellyfin.Plugin.Lumen.Push;
 
 namespace Jellyfin.Plugin.Lumen.Configuration;
@@ -116,6 +117,10 @@ public sealed class LumenConfigStore : ILumenConfigStore
             : string.IsNullOrWhiteSpace(configuration.TraktClientId) ? stored.TraktClientId : configuration.TraktClientId.Trim();
         configuration.ClearTraktClientId = false;
         configuration.QuickConnectAddress = ConfigValidator.NormalizeQuickConnectAddress(configuration.QuickConnectAddress);
+
+        // Stored the one way the admin page reads them, so a library the optimizer works in is always one whose switch
+        // shows on.
+        configuration.OptimizeLibraries = OptimizeSettings.StoredLibraries(configuration.OptimizeLibraries);
 
         // Web Push's keys are Lumen's own to make: whatever a save carries, the stored ones stay.
         KeepPushSecrets(configuration, stored);

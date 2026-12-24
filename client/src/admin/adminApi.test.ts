@@ -47,3 +47,20 @@ describe('saveConfig', () => {
     await expect(createAdminApi(jellyfin).saveConfig(settings)).rejects.toBeInstanceOf(Response);
   });
 });
+
+describe('getOptimizePreview', () => {
+  const asked = async (...args: [string?, string[]?]): Promise<unknown> => {
+    const jellyfin = client(async () => ({ State: 'Ready' }));
+    const getUrl = vi.spyOn(jellyfin, 'getUrl');
+    await createAdminApi(jellyfin).getOptimizePreview(...args);
+    return getUrl.mock.calls[0]![1];
+  };
+
+  it('asks for the libraries turned on, and says so in a word when none is', async () => {
+    expect(await asked('hevc', ['a', 'b'])).toEqual({ codec: 'hevc', libraries: 'a,b' });
+    // An empty value would reach the server as an absent one, which it answers for the saved libraries.
+    expect(await asked('hevc', [])).toEqual({ codec: 'hevc', libraries: 'none' });
+    expect(await asked('h264')).toEqual({ codec: 'h264' });
+    expect(await asked()).toBeUndefined();
+  });
+});

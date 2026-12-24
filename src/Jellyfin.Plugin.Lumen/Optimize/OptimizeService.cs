@@ -600,13 +600,22 @@ public sealed class OptimizeService
             cancellationToken.ThrowIfCancellationRequested();
         }
 
+        // After the putting right and the clearing up above, which go by what was done and not by this choice. The
+        // page won't save the optimizer turned on with no library; a configuration from elsewhere can say so.
+        var chosen = settings.LibraryIds();
+        if (chosen.Count == 0)
+        {
+            throw new OptimizeStopException($"{OptimizeSettings.NoLibraries} Nothing was optimized.");
+        }
+
         var choice = await ChooseEncoderAsync(settings, cancellationToken).ConfigureAwait(false);
         if (choice.Encoder is null)
         {
             throw new OptimizeStopException(choice.Problem ?? "Jellyfin's FFmpeg has no encoder to optimize with.");
         }
 
-        var files = await ScanAsync(cancellationToken).ConfigureAwait(false);
+        // Only the files in a library the optimizer was given: one in two libraries counts if either was.
+        var files = (await ScanAsync(cancellationToken).ConfigureAwait(false)).Where(f => f.LibraryIds.Any(chosen.Contains)).ToList();
 
         // The most to save first; but a file an earlier run was cut short on goes after the ones not yet tried, and
         // among those the one left longest goes first, so one that outlasts the night can't hold up the rest every
@@ -685,7 +694,7 @@ public sealed class OptimizeService
 
     /// <summary>
     /// Why a run under way goes no further, or null while it may: the optimizer was turned off, or what it's to do
-    /// (the format, how it's encoded, where optimized files go) was changed, and that was saved. The run chose its
+    /// (the format, how it's encoded, where optimized files go, which libraries it works in) was changed, and that was saved. The run chose its
     /// files, its encoder and its folders by the settings it began with, so it doesn't carry on by them once they're
     /// no longer what the page shows. The days originals are kept don't come into it: they shape no file's optimizing.
     /// </summary>

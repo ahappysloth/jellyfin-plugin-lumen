@@ -29,6 +29,38 @@ public class OptimizeSettingsTests
         Assert.Equal(new OptimizeSettings(false, "hevc", "auto", OptimizeSettings.MaxOriginalsDays, "library", null), settings);
     }
 
+    [Fact]
+    public void TheLibraries_AreKeptAsOneString_TheSameForTheSameLibraries_HoweverTheyWereWritten()
+    {
+        var movies = Guid.Parse("7e64e319-657a-4c56-b9a1-1f2a3b4c5d6e");
+        var shows = Guid.Parse("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d");
+
+        var one = OptimizeSettings.From(new PluginConfiguration { OptimizeLibraries = [movies.ToString("N"), shows.ToString("D")] });
+        var other = OptimizeSettings.From(new PluginConfiguration { OptimizeLibraries = [$" {shows.ToString("N").ToUpperInvariant()} ", movies.ToString("D"), movies.ToString("N"), "nonsense", string.Empty, Guid.Empty.ToString()] });
+
+        // Equal as settings: a run that compares the saved settings with its own isn't ended by a list written another way.
+        Assert.Equal(one, other);
+        Assert.Equal($"{shows:N},{movies:N}", one.Libraries);
+        Assert.True(one.LibraryIds().SetEquals([movies, shows]));
+        Assert.NotEqual(one, OptimizeSettings.From(new PluginConfiguration { OptimizeLibraries = [movies.ToString("N")] }));
+        Assert.Empty(OptimizeSettings.From(new PluginConfiguration()).LibraryIds());
+    }
+
+    [Fact]
+    public void TheValidator_WontTurnTheOptimizerOn_WithNoLibraryToWorkIn()
+    {
+        var validator = new ConfigValidator([]);
+        var library = Guid.NewGuid().ToString("N");
+
+        Assert.Contains(OptimizeSettings.NoLibraries, validator.Validate(new PluginConfiguration { OptimizeEnabled = true }));
+        Assert.Contains(OptimizeSettings.NoLibraries, validator.Validate(new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = ["not an id"] }));
+        Assert.DoesNotContain(OptimizeSettings.NoLibraries, validator.Validate(new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = [library] }));
+
+        // Off, the choice can be saved empty, or made first and the switch thrown after.
+        Assert.DoesNotContain(OptimizeSettings.NoLibraries, validator.Validate(new PluginConfiguration()));
+        Assert.DoesNotContain(OptimizeSettings.NoLibraries, validator.Validate(new PluginConfiguration { OptimizeLibraries = [library] }));
+    }
+
     [Theory]
     [InlineData("/media/optimized", true)]
     [InlineData("  /media/optimized  ", true)]

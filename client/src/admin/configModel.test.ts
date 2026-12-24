@@ -7,6 +7,8 @@ import {
   moveSectionTo,
   newSection,
   normalizeConfig,
+  libraryKey,
+  libraryKeys,
   normalizeId,
   removeSection,
   sameConfig,
@@ -92,6 +94,35 @@ describe('configModel', () => {
     expect(normalizeId(null)).toBe('');
   });
 
+  it("reads a library's id the ways Jellyfin and the server write one, and nothing else as one", () => {
+    const key = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const dashed = 'A1B2C3D4-E5F6-0718-293A-4B5C6D7E8F90';
+
+    for (const id of [key, dashed, dashed.toLowerCase(), key.toUpperCase(), ` ${key}\t`]) {
+      expect(libraryKey(id)).toBe(key);
+    }
+    for (const id of [
+      '',
+      null,
+      undefined,
+      'lib1',
+      key.slice(1),
+      `${key}0`,
+      'a1b2c3d4-e5f60718293a4b5c6d7e8f90',
+      `{${key}`,
+      // In brackets: the server gives this page no such id, and reads one only with dashes.
+      `{${key}}`,
+      `{${dashed}}`,
+      `(${dashed})`,
+      '0'.repeat(32),
+      `g${key.slice(1)}`,
+    ]) {
+      expect(libraryKey(id)).toBe('');
+    }
+    expect(libraryKeys([dashed, 'junk', key, 'B'.repeat(32), null])).toEqual([key, 'b'.repeat(32)]);
+    expect(libraryKeys(undefined)).toEqual([]);
+  });
+
   describe('section types on the home screen more than once', () => {
     const param = (Kind: string): SectionParamDef => ({
       Name: 'p',
@@ -172,6 +203,16 @@ describe('sameConfig', () => {
     expect(sameConfig(loaded(), { ...twice, Enabled: true })).toBe(true);
     const sections = moveSectionTo(moveSectionTo(loaded().Sections, 0, 1), 1, 0);
     expect(sameConfig(loaded(), { ...loaded(), Sections: sections })).toBe(true);
+  });
+
+  it("the optimizer's libraries are a set: one turned off and on again is no change, another one is", () => {
+    const [movies, shows] = ['a'.repeat(32), 'b'.repeat(32)];
+    const saved = { ...loaded(), OptimizeLibraries: [movies, shows] };
+
+    expect(sameConfig(saved, { ...loaded(), OptimizeLibraries: [shows, movies.toUpperCase()] })).toBe(true);
+    expect(sameConfig(loaded(), { ...loaded(), OptimizeLibraries: [] })).toBe(true);
+    expect(sameConfig(saved, { ...loaded(), OptimizeLibraries: [movies] })).toBe(false);
+    expect(sameConfig(saved, { ...loaded(), OptimizeLibraries: [movies, 'c'.repeat(32)] })).toBe(false);
   });
 
   it('a value typed and deleted again is no change: empty, null and absent are the same', () => {

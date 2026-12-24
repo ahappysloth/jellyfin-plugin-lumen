@@ -46,6 +46,8 @@ export interface AdminConfigState {
   savedUrl: string | null | undefined;
   types: SectionTypeDef[];
   lookups: Lookups;
+  /** The picker lists that didn't load: an empty one of these says nothing about what Jellyfin has. */
+  missing: PickerKind[];
   /** Problems that stop a save or reset: server validation errors or a failed request. */
   errors: string[];
   /** Non-blocking problems: a picker list that didn't load, or a save that worked but couldn't be reloaded. */
@@ -72,6 +74,7 @@ export function useAdminConfig(api: AdminApi) {
     savedUrl: null,
     types: [],
     lookups: { Library: [], Collection: [], Playlist: [] },
+    missing: [],
     errors: [],
     warnings: [],
     status: 'loading',
@@ -113,6 +116,7 @@ export function useAdminConfig(api: AdminApi) {
         Collection: valueOr(lists.Collection, []),
         Playlist: valueOr(lists.Playlist, []),
       },
+      missing,
       warnings:
         missing.length > 0
           ? [

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdminApi, LumenConfig, OptimizeStatus, SectionTypeDef, UpdateStatus } from './adminApi';
 import { AdminApp } from './AdminApp';
@@ -743,6 +743,18 @@ describe('AdminApp', () => {
       expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     });
 
+    it('says on the Storage tab that the libraries could not be loaded, not that there are none', async () => {
+      const api = fakeApi({ getLibraries: vi.fn(() => Promise.reject(new Error('x'))) });
+      render(<AdminApp api={api} />);
+      await screen.findByText('Genre rows');
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Storage' }));
+      const group = await screen.findByRole('group', { name: 'Libraries to optimize' });
+
+      expect(group).toHaveTextContent('Couldn’t load the libraries to choose from');
+      expect(group).not.toHaveTextContent('Jellyfin has no libraries');
+    });
+
     it('still fails the page when the section types fail', async () => {
       render(<AdminApp api={fakeApi({ getSectionTypes: vi.fn(() => Promise.reject(new Error('x'))) })} />);
 
@@ -1310,14 +1322,21 @@ describe('AdminApp tabs', () => {
   });
 
   it("saves the optimizer's settings from the Storage tab, and says where unsaved ones are", async () => {
-    const api = fakeApi();
+    const movies = 'aaaaaaaa-0000-0000-0000-000000000001';
+    const api = fakeApi({ getLibraries: vi.fn(async () => [{ id: movies, name: 'Movies' }]) });
     render(<AdminApp api={api} />);
     await screen.findByText('Genre rows');
 
     fireEvent.click(tab('Storage'));
     expect(await screen.findByRole('group', { name: 'Optimize' })).toBeInTheDocument();
-    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc'));
+    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc', []));
     fireEvent.click(screen.getByRole('switch', { name: /Optimize my library/ }));
+    // The server's libraries are the ones to choose from; a library turned on is an optimizer setting like the rest.
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Libraries to optimize' })).getByRole('switch', {
+        name: /^Movies/,
+      }),
+    );
 
     // The changes are on this tab: the bar doesn't send the admin to another.
     expect(screen.getByRole('status')).toHaveTextContent(/^Unsaved changes$/);
@@ -1328,6 +1347,7 @@ describe('AdminApp tabs', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveConfig).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].OptimizeEnabled).toBe(true);
+    expect(vi.mocked(api.saveConfig).mock.calls[0]![0].OptimizeLibraries).toEqual([movies.replace(/-/g, '')]);
     // Nothing is started by saving: a run is the nightly task's, or Start's.
     expect(api.startOptimize).not.toHaveBeenCalled();
   });

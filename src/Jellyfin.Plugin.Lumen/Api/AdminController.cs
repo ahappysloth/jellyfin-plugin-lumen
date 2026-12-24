@@ -1,6 +1,7 @@
 using Jellyfin.Plugin.Lumen.Configuration;
 using Jellyfin.Plugin.Lumen.Diagnostics;
 using Jellyfin.Plugin.Lumen.Home;
+using Jellyfin.Plugin.Lumen.Optimize;
 using Jellyfin.Plugin.Lumen.Requests;
 using MediaBrowser.Common.Api;
 using MediaBrowser.Controller;
@@ -45,7 +46,15 @@ public sealed class AdminController : ControllerBase
 
     /// <summary>The configuration, minus the Seerr API key (the page only learns whether one is set).</summary>
     [HttpGet("Config")]
-    public ActionResult<PluginConfiguration> GetConfig() => _store.Current.WithoutSecrets();
+    public ActionResult<PluginConfiguration> GetConfig()
+    {
+        var config = _store.Current.WithoutSecrets();
+
+        // As the optimizer reads them, whatever way a configuration written by hand put them: the page shows a library
+        // on by these, so it's never told of one the optimizer doesn't work in, nor left without one it does.
+        config.OptimizeLibraries = OptimizeSettings.StoredLibraries(config.OptimizeLibraries);
+        return config;
+    }
 
     /// <summary>
     /// Saves the admin page's settings. 409 when they were made from settings that have changed since the page loaded

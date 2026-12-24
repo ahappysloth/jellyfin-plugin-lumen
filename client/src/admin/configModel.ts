@@ -70,6 +70,25 @@ export function setParam(section: SectionDef, name: string, value: string): Sect
 export const normalizeId = (id: string | null | undefined): string =>
   (id ?? '').replace(/-/g, '').toLowerCase();
 
+const LIBRARY_ID = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/**
+ * A library's id as the optimizer's choice keeps it: 32 digits, lower case, which is the one way the server stores
+ * one and the one way it gives the chosen ones to this page. Jellyfin's own list of libraries writes an id with or
+ * without dashes, in either case. '' for what is no id (a library Jellyfin gave none, a null entry): it names no
+ * library, here as on the server.
+ */
+export function libraryKey(id: string | null | undefined): string {
+  const bare = (id ?? '').trim().toLowerCase();
+  const key = LIBRARY_ID.test(bare) ? bare.replace(/-/g, '') : '';
+  return /^0*$/.test(key) ? '' : key;
+}
+
+/** The chosen libraries as a set: each id once, in one order, without what is no id. */
+export function libraryKeys(ids: readonly (string | null | undefined)[] | null | undefined): string[] {
+  return [...new Set((ids ?? []).map(libraryKey).filter((key) => key !== ''))].sort();
+}
+
 /** A Jellyfin item id, with or without dashes, in either case. */
 const GUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 
@@ -102,6 +121,8 @@ function canonical(config: LumenConfig): string {
       AccentColor: c.AccentColor?.toLowerCase(),
       // Only says something with a stored key to remove; false is the same as not there.
       ClearTraktClientId: !!c.ClearTraktClientId || null,
+      // A set: turning a library off and on again moves it, and changes nothing.
+      OptimizeLibraries: libraryKeys(c.OptimizeLibraries),
       // A section's parameters are a set (setParam moves an edited one to the end, getParam ignores case).
       Sections: c.Sections.map((s) => ({
         ...s,

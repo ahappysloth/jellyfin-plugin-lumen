@@ -69,6 +69,45 @@ public class OptimizePreviewTests
     }
 
     [Fact]
+    public void WithLibrariesChosen_OnlyTheirFilesAreCounted_AndTheRestIsSaidToBeInAnotherLibrary()
+    {
+        var files = new[]
+        {
+            File("Heat (1995)", 12 * Gb),
+            File("The Wire S01E01", 3 * Gb, library: Shows),
+            File("Shared", 10 * Gb) with { LibraryIds = [Movies, Shows] },
+            File("Arrival (2016)", 9 * Gb, codec: "hevc", library: Shows),
+        };
+
+        var preview = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, TestData.Now, chosen: new HashSet<Guid> { Movies });
+
+        // In either of its libraries is enough for the one in two.
+        Assert.Equal((2, 22 * Gb), (preview.Candidates.Files, preview.Candidates.Size));
+        Assert.Equal(["Heat (1995)", "Shared"], preview.Biggest.Select(b => b.Name).Order());
+        var other = Assert.Single(preview.Skipped, s => s.Reason == "OtherLibrary");
+        Assert.Equal((1, 3 * Gb), (other.Files, other.Size));
+
+        // A file left alone anyway is counted by its own reason, not as one in another library.
+        Assert.Equal(1, Assert.Single(preview.Skipped, s => s.Reason == "AlreadyEfficient").Files);
+
+        // Each library still shows what it would save, chosen or not: that is what the choice is made by.
+        Assert.Equal([("Movies", 2), ("Shows", 2)], preview.Libraries.Select(l => (l.Name, l.Candidates.Files)));
+    }
+
+    [Fact]
+    public void WithNoLibraryChosen_ThePreviewIsOfEveryLibrary()
+    {
+        var files = new[] { File("Heat (1995)", 12 * Gb), File("The Wire S01E01", 3 * Gb, library: Shows) };
+
+        var unset = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, TestData.Now);
+        var none = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, TestData.Now, chosen: new HashSet<Guid>());
+
+        Assert.Equal(2, unset.Candidates.Files);
+        Assert.Equal(2, none.Candidates.Files);
+        Assert.DoesNotContain(none.Skipped, s => s.Reason == "OtherLibrary");
+    }
+
+    [Fact]
     public void WhatLumenAlreadyDidWithAFile_ComesBeforeTheRules()
     {
         var tried = File("Tried", 10 * Gb);

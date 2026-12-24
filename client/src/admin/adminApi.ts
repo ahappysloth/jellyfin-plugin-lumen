@@ -46,6 +46,8 @@ export interface LumenConfig {
   /** "library" (in place of the originals) or "folder". */
   OptimizeLocation?: string;
   OptimizeFolder?: string | null;
+  /** The ids of the libraries the optimizer may work in; none (or absent), it optimizes nothing. */
+  OptimizeLibraries?: string[];
   SchemaVersion: number;
   ConfigVersion: number;
   /**
@@ -391,7 +393,8 @@ export interface AdminApi {
   /** Scans again now (unless a scan is running). */
   refreshStorage(): Promise<StorageStatus>;
   /** What optimizing to a codec (the saved one when absent) would save. Read-only; starts a storage scan if needed. */
-  getOptimizePreview(codec?: string): Promise<OptimizePreviewStatus>;
+  /** With `libraries`, the preview is for those rather than the saved ones; for every library when it's empty. */
+  getOptimizePreview(codec?: string, libraries?: string[]): Promise<OptimizePreviewStatus>;
   /** The status; with `all`, every result that can still be undone is listed, not only the latest. */
   getOptimizeStatus(all?: boolean): Promise<OptimizeStatus>;
   /** Starts a run now (refused until the optimizer is turned on and saved). */
@@ -421,6 +424,9 @@ export interface AdminApi {
    */
   serverState(): Promise<ServerState>;
 }
+
+/** What the preview is asked for with no library turned on: the server reads an empty value as an absent one. */
+const NO_LIBRARIES = 'none';
 
 export const isResponse = (value: unknown): value is Response =>
   typeof value === 'object' && value !== null && 'status' in value && 'json' in value;
@@ -555,7 +561,16 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
         url: client.getUrl('Lumen/Admin/Storage/Refresh'),
         dataType: 'json',
       })) as StorageStatus,
-    getOptimizePreview: (codec) => getJson('Lumen/Admin/Optimize/Preview', codec ? { codec } : undefined),
+    getOptimizePreview: (codec, libraries) =>
+      getJson(
+        'Lumen/Admin/Optimize/Preview',
+        codec || libraries
+          ? {
+              ...(codec ? { codec } : {}),
+              ...(libraries ? { libraries: libraries.join(',') || NO_LIBRARIES } : {}),
+            }
+          : undefined,
+      ),
     getOptimizeStatus: (all) => getJson('Lumen/Admin/Optimize/Status', all ? { all: true } : undefined),
     startOptimize: () => optimizeAction('Lumen/Admin/Optimize/Start'),
     stopOptimize: () => optimizeAction('Lumen/Admin/Optimize/Stop'),

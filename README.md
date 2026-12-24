@@ -47,6 +47,14 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
 - **Format**: HEVC (smallest; H.264 and older video is re-encoded) or H.264 (plays on everything; only older formats
   are re-encoded). **Encoding method**: Automatic (the graphics card Jellyfin transcodes with when a test encode on it
   works, otherwise the processor), Graphics card or Processor.
+- **Libraries to optimize**: only files in the libraries you turn on are optimized, and with none turned on nothing
+  is (the page won't save the optimizer switched on that way). A library added to Jellyfin later stays off until you
+  turn it on. Before any is on, "What you'd save" is for every library, and each library's row says what it would
+  save. The choice only narrows what a run takes up: Undo, deleting kept originals and putting an interrupted file
+  right work for every file already optimized, whatever is turned on. Saving a different choice ends a run under way.
+  A file whose folder has been moved out of the libraries turned on is left alone, and a chosen library that's since
+  been deleted from Jellyfin stays listed until you turn it off. Jellyfin knows a library by its name: one renamed
+  counts as a new library (off), and one deleted and added again under the same name is the same library (still on).
 - Turned on and saved, a run starts every night at 2:00 as Jellyfin's "Optimize library" scheduled task (change the
   time there), or from **Start now**. It takes one file at a time with Jellyfin's own FFmpeg at low priority, and
   starts no new file while anyone is watching. Only the video is re-encoded: audio, subtitles and chapters are kept

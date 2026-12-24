@@ -5,12 +5,14 @@ import { formatDateTime, formatNumber } from '../util/locale';
 import type {
   AdminApi,
   LumenConfig,
+  Option,
   OptimizeAction,
   OptimizePreview,
   OptimizePreviewStatus,
   OptimizeResult,
   OptimizeStatus,
 } from './adminApi';
+import { libraryKey, libraryKeys } from './configModel';
 import { Card, Field, inputValue, Switch } from './controls';
 import { fileCodecLabel, formatBitrate, formatBytes, formatFiles, resolutionLabel } from './storageFormat';
 
@@ -32,6 +34,7 @@ export function optimizeSettings(config: LumenConfig): {
   days: number;
   location: Location;
   folder: string;
+  libraries: string[];
 } {
   return {
     enabled: !!config.OptimizeEnabled,
@@ -43,6 +46,7 @@ export function optimizeSettings(config: LumenConfig): {
     days: Math.max(0, config.OptimizeOriginalsDays ?? 0),
     location: config.OptimizeLocation === 'folder' ? 'folder' : 'library',
     folder: config.OptimizeFolder ?? '',
+    libraries: libraryKeys(config.OptimizeLibraries),
   };
 }
 
@@ -108,6 +112,8 @@ export function skipLabel(reason: string, codec: string): string {
       return 'Already optimized';
     case 'Undone':
       return 'Put back by you';
+    case 'OtherLibrary':
+      return 'In a library that isn’t turned on below';
     default:
       return reason;
   }
@@ -218,6 +224,8 @@ export function OptimizeSettings({
   api,
   config,
   saved,
+  libraries = [],
+  librariesFailed = false,
   update,
   busy,
   confirm,
@@ -228,6 +236,10 @@ export function OptimizeSettings({
   config: LumenConfig;
   /** The configuration as last saved: what the server's optimizer goes by. */
   saved: LumenConfig | null;
+  /** The server's libraries, to choose from. */
+  libraries?: Option[];
+  /** The libraries couldn't be loaded: an empty list then says nothing about what Jellyfin has. */
+  librariesFailed?: boolean;
   update: (patch: Partial<LumenConfig>) => void;
   /** A save or reset is in flight. */
   busy: boolean;
@@ -238,13 +250,35 @@ export function OptimizeSettings({
   const settings = optimizeSettings(config);
   const unsaved = optimizeDirty(config, saved);
   const rootRef = useRef<HTMLDivElement>(null);
-  const preview = usePolled<OptimizePreviewStatus>(
+  // Asked for the libraries turned on now, saved or not, as it is for the format: what's shown is what saving would do.
+  const chosen = settings.libraries.join(',');
+  const preview = usePolled<AskedPreview>(
     rootRef,
-    () => api.getOptimizePreview(settings.codec),
+    async () => ({ ...(await api.getOptimizePreview(settings.codec, settings.libraries)), asked: chosen }),
     (p) => p.State === 'Computing',
-    settings.codec,
+    `${settings.codec}|${chosen}`,
     pollMs,
   );
+  // Written as the server stores them, so a choice put back as it was is the saved one again.
+  const toggleLibrary = (id: string, on: boolean): void => {
+    const key = libraryKey(id);
+    const rest = settings.libraries.filter((l) => l !== key);
+    update({ OptimizeLibraries: on && key ? [...rest, key].sort() : rest });
+  };
+  // A library Jellyfin gave no id can't be chosen, so it isn't offered.
+  const offered = libraries.filter((l) => libraryKey(l.id) !== '');
+  // Chosen, and no longer in Jellyfin: shown so they can be turned off, which nothing else would do.
+  const gone = librariesFailed
+    ? []
+    : settings.libraries.filter((key) => !offered.some((l) => libraryKey(l.id) === key));
+  // What each library would save, for its row. Only once the answer is for the format picked now.
+  const savings = new Map(
+    (preview.value?.Preview?.Codec === settings.codec ? preview.value.Preview.Libraries : []).map((l) => [
+      libraryKey(l.Id),
+      l.Candidates,
+    ]),
+  );
+  const previewed = preview.value?.Preview?.Codec === settings.codec && preview.value.State === 'Ready';
   // Every result that can still be undone or tried again, however old, once asked for: the latest results alone would
   // hide them.
   const [showAll, setShowAll] = useState(false);
@@ -427,7 +461,7 @@ export function OptimizeSettings({
       intro="Re-encodes the videos that would be much smaller, checks every new file, and uses it only if it really is smaller. Originals are kept until you delete them."
     >
       <div ref={rootRef} class="lmna-optimize">
-        <Preview status={preview.value} failed={preview.failed} codec={settings.codec} />
+        <Preview status={preview.value} failed={preview.failed} codec={settings.codec} chosen={chosen} />
 
         <section class="lmna-storage__section" aria-label="Optimizer settings">
           <h2>Settings</h2>
@@ -437,6 +471,59 @@ export function OptimizeSettings({
             checked={settings.enabled}
             onChange={(v) => update({ OptimizeEnabled: v })}
           />
+          <fieldset class="lmna-optimize__libraries">
+            <legend>Libraries to optimize</legend>
+            <p class="lmna-storage__when">
+              Only files in the libraries turned on here are optimized. A library you add to Jellyfin later
+              stays off until you turn it on. Undo and deleting originals work for every file already
+              optimized, whatever is turned on.
+            </p>
+            {librariesFailed ? (
+              <p class="lmna-optimize__message">
+                Couldn’t load the libraries to choose from. The saved choice is kept; reload the page to try
+                again.
+              </p>
+            ) : (
+              offered.length === 0 && <p class="lmna-empty">Jellyfin has no libraries to choose from.</p>
+            )}
+            {offered.map((l) => {
+              const saves = savings.get(libraryKey(l.id));
+              return (
+                <Switch
+                  key={l.id}
+                  label={l.name}
+                  hint={
+                    saves
+                      ? `About ${formatBytes(Math.max(0, saves.Size - saves.EstimatedSize))} to save · ${formatFiles(saves.Files)}`
+                      : previewed
+                        ? 'Nothing to optimize right now'
+                        : undefined
+                  }
+                  checked={settings.libraries.includes(libraryKey(l.id))}
+                  onChange={(v) => toggleLibrary(l.id, v)}
+                />
+              );
+            })}
+            {gone.map((key) => (
+              <Switch
+                key={key}
+                label={`A library no longer in Jellyfin (${key.slice(0, 8)})`}
+                hint="Still chosen, though there’s nothing in it to optimize. Turn it off to drop it."
+                checked
+                onChange={() => toggleLibrary(key, false)}
+              />
+            ))}
+            {settings.enabled && settings.libraries.length === 0 && (
+              <p class="lmna-optimize__message">
+                Turn on at least one library: with none, nothing is optimized.
+              </p>
+            )}
+            {settings.enabled && gone.length > 0 && gone.length === settings.libraries.length && (
+              <p class="lmna-optimize__message">
+                No library that’s turned on is in Jellyfin any more, so nothing is optimized.
+              </p>
+            )}
+          </fieldset>
           <div class="lmna-grid lmna-optimize__choices">
             <Field label="Format" hint={CODEC_HINTS[settings.codec]}>
               <Dropdown
@@ -721,18 +808,24 @@ function Running({ status }: { status: OptimizeStatus }) {
   );
 }
 
+/** A preview with the libraries it was asked for: the answer itself doesn't say. */
+type AskedPreview = OptimizePreviewStatus & { asked: string };
+
 function Preview({
   status,
   failed,
   codec,
+  chosen,
 }: {
-  status: OptimizePreviewStatus | null;
+  status: AskedPreview | null;
   failed: boolean;
   codec: Codec;
+  /** The libraries turned on now, as the preview is asked for them. */
+  chosen: string;
 }) {
   const preview = status?.Preview ?? null;
-  // Shown for the codec picked now: the last answer may still be for the other one.
-  const current = preview && preview.Codec === codec ? preview : null;
+  // Shown for the format and libraries picked now: the last answer may still be for other ones.
+  const current = preview && preview.Codec === codec && status?.asked === chosen ? preview : null;
   const computing = !failed && (!status || status.State === 'Computing' || (!!preview && !current));
   return (
     <section
@@ -759,18 +852,27 @@ function Preview({
           {status.Error ?? 'Couldn’t read the libraries.'}
         </p>
       )}
-      {current && <PreviewNumbers preview={current} />}
+      {current && <PreviewNumbers preview={current} chosen={chosen} />}
     </section>
   );
 }
 
-function PreviewNumbers({ preview }: { preview: OptimizePreview }) {
+function PreviewNumbers({ preview, chosen }: { preview: OptimizePreview; chosen: string }) {
   const { Candidates: all } = preview;
+  // The total is of the libraries turned on, so only those are listed under it: each library's own row below says
+  // what it would save, on or off.
+  const on = new Set(chosen.split(',').filter((key) => key !== ''));
+  const byLibrary =
+    on.size > 0 ? preview.Libraries.filter((l) => on.has(libraryKey(l.Id))) : preview.Libraries;
   const saving = (size: number, estimated: number): number => Math.max(0, size - estimated);
   if (all.Files === 0) {
     return (
       <>
-        <p class="lmna-empty">Nothing to optimize: every video is already small for what it is.</p>
+        <p class="lmna-empty">
+          {preview.Skipped.some((s) => s.Reason === 'OtherLibrary' && s.Files > 0)
+            ? 'Nothing to optimize in the libraries turned on.'
+            : 'Nothing to optimize: every video is already small for what it is.'}
+        </p>
         <Skipped preview={preview} />
       </>
     );
@@ -789,9 +891,9 @@ function PreviewNumbers({ preview }: { preview: OptimizePreview }) {
         measured file by file, and a file that doesn’t come out smaller is left exactly as it is.
       </p>
 
-      {preview.Libraries.length > 1 && (
+      {byLibrary.length > 1 && (
         <ul class="lmna-optimize__list" aria-label="Savings by library">
-          {preview.Libraries.map((l) => (
+          {byLibrary.map((l) => (
             <li key={l.Id}>
               <span>{l.Name}</span>
               <span>

@@ -38,9 +38,12 @@ public sealed class OptimizeController : ControllerBase
     /// </summary>
     /// <param name="codec">The codec to preview (<c>hevc</c> or <c>h264</c>), so the page can show a choice before
     /// it's saved; the saved one when absent.</param>
+    /// <param name="libraries">The ids of the libraries to preview, with commas between them, for the same reason;
+    /// the saved ones when absent. With no id among them the preview is of every library: the page sends
+    /// <c>none</c> for no library turned on, since an empty value arrives here as an absent one.</param>
     /// <param name="cancellationToken">Stops waiting for the scan.</param>
     [HttpGet("Preview")]
-    public async Task<ActionResult<OptimizePreviewStatusDto>> Preview([FromQuery] string? codec, CancellationToken cancellationToken)
+    public async Task<ActionResult<OptimizePreviewStatusDto>> Preview([FromQuery] string? codec, [FromQuery] string? libraries, CancellationToken cancellationToken)
     {
         if (codec is not null && !OptimizeSettings.IsCodec(codec))
         {
@@ -48,9 +51,10 @@ public sealed class OptimizeController : ControllerBase
         }
 
         var settings = OptimizeSettings.From(_config.Current);
+        var chosen = libraries is null ? settings.LibraryIds() : OptimizeSettings.IdsOf(OptimizeSettings.LibrariesOf(libraries.Split(',')));
         var (status, files) = await _storage.GetScanAsync(false, cancellationToken).ConfigureAwait(false);
         var preview = status.Report is { } report && files is not null
-            ? OptimizePreview.Build(files, report.Libraries, codec ?? settings.Codec, report.ComputedAt, _journal.History(codec ?? settings.Codec, DateTimeOffset.UtcNow))
+            ? OptimizePreview.Build(files, report.Libraries, codec ?? settings.Codec, report.ComputedAt, _journal.History(codec ?? settings.Codec, DateTimeOffset.UtcNow), chosen)
             : null;
         return new OptimizePreviewStatusDto(status.State, preview, status.Error);
     }
