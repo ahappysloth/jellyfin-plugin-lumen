@@ -41,7 +41,7 @@ let media: {
 };
 let state: compat.PlayerState;
 let handlers: Map<string, (event: unknown, arg?: unknown) => void>;
-const player = { isLocalPlayer: true };
+const player: compat.Player = { isLocalPlayer: true };
 const pm = {
   getCurrentPlayer: vi.fn((): compat.Player | null => player),
   getPlayerState: () => state,
@@ -82,6 +82,7 @@ beforeEach(() => {
   pm.getCurrentPlayer.mockReturnValue(player);
   pm.stop.mockClear();
   pm.syncPlayEnabled = false;
+  delete player.isChangingStream;
   vi.spyOn(compat, 'getPlaybackManager').mockReturnValue(pm as unknown as compat.PlaybackManager);
   (window as unknown as Record<string, unknown>)[WEB_PLUGIN_KEY] = {
     deps: { events: { on: (_t: unknown, name: string, fn: () => void) => handlers.set(name, fn) } },
@@ -675,7 +676,10 @@ describe('playback diagnostics', () => {
 describe('an error jellyfin-web missed', () => {
   const trigger = vi.fn();
   const ownSession = (info: object | undefined) =>
-    vi.spyOn(session, 'findOwnSession').mockResolvedValue({ TranscodingInfo: info } as never);
+    vi.spyOn(session, 'findOwnSession').mockResolvedValue({
+      NowPlayingItem: { Id: 'item1' },
+      TranscodingInfo: info,
+    } as never);
 
   beforeEach(() => {
     trigger.mockReset();
@@ -805,6 +809,17 @@ describe('an error jellyfin-web missed', () => {
       expect(trigger).not.toHaveBeenCalled();
     });
 
+    it('is no reason to leave the same title alone when it is played again, in a stream like the last', async () => {
+      fail();
+      ask();
+      showStarting({ title: 'x', backdrop: null });
+      fail(); // sooner than the next look at the player
+      expect(currentReport('item1')?.problems).toMatchObject([{ count: 1 }]);
+      await pass(2000);
+      expect(trigger).toHaveBeenCalledTimes(1);
+      clearStarting();
+    });
+
     it('is answered while the failure is still what is playing', async () => {
       fail();
       const wanted = ask();
@@ -825,14 +840,16 @@ describe('an error jellyfin-web missed', () => {
       clearStarting();
     });
 
-    it("isn't judged after sign-out, or when nothing was playing here", () => {
+    it("isn't judged when nothing was playing here", () => {
       pm.getCurrentPlayer.mockReturnValue(null);
       expect(ask()()).toBe(true);
-      pm.getCurrentPlayer.mockReturnValue(player);
+    });
+
+    it("isn't answered after it was stopped, signed out since or not", () => {
       const wanted = ask();
       resetSessionCaches();
       pm.getCurrentPlayer.mockReturnValue(null);
-      expect(wanted()).toBe(true);
+      expect(wanted()).toBe(false);
     });
   });
 
@@ -848,6 +865,170 @@ describe('an error jellyfin-web missed', () => {
     await pass(RETRY_WAIT_MS * 3);
     expect(trigger).toHaveBeenCalledTimes(asked);
     expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  describe('is given up while the converted stream is loading, when jellyfin-web ignores a plain Stop,', () => {
+    let changing: boolean | undefined;
+    beforeEach(async () => {
+      pm.stop.mockImplementation(() => (changing = player.isChangingStream));
+      fail();
+      await pass(3000);
+      player.isChangingStream = true;
+    });
+    afterEach(() => pm.stop.mockReset());
+
+    it('with that out of the way', async () => {
+      state = converted;
+      media.error = null;
+      await pass(1000);
+      location.hash = '#/home';
+      await pass(1000);
+      expect(pm.stop).toHaveBeenCalledTimes(1);
+      expect(changing).toBe(false);
+    });
+
+    it('once it has loaded: jellyfin-web would load it after a Stop too', async () => {
+      location.hash = '#/home';
+      await pass(1000);
+      expect(pm.stop).not.toHaveBeenCalled();
+      state = converted;
+      media.error = null;
+      location.hash = '#/video'; // jellyfin-web opens its player for it
+      await pass(1000);
+      expect(pm.stop).toHaveBeenCalledTimes(1);
+      expect(changing).toBe(false);
+    });
+
+    it("but not for long, if it doesn't load", async () => {
+      location.hash = '#/home';
+      await pass(50_000);
+      expect(pm.stop).not.toHaveBeenCalled();
+      await pass(15_000);
+      expect(pm.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('not in a group joined meanwhile: it would be stopped for everyone', async () => {
+      location.hash = '#/home';
+      await pass(1000);
+      pm.syncPlayEnabled = true;
+      state = converted;
+      media.error = null;
+      await pass(3000);
+      expect(pm.stop).not.toHaveBeenCalled();
+    });
+
+    it('however often the page changes meanwhile', async () => {
+      for (const letter of 'abcdefghijklmnopqrst') history.pushState(null, '', `#/search?query=${letter}`);
+      await pass(5000);
+      expect(pm.stop).not.toHaveBeenCalled();
+    });
+
+    it('as soon as its address is set, not while jellyfin-web is still fetching what plays it', async () => {
+      location.hash = '#/home';
+      state = converted; // the failed stream is still on the <video>
+      await pass(2000);
+      expect(pm.stop).not.toHaveBeenCalled();
+      media.error = null;
+      video.dispatchEvent(new Event('loadstart'));
+      expect(pm.stop).toHaveBeenCalledTimes(1);
+      expect(changing).toBe(false);
+    });
+
+    it('once the player page is up, if that opened first: it goes back by itself only then', async () => {
+      history.pushState(null, '', '#/home');
+      state = converted;
+      media.error = null;
+      history.pushState(null, '', '#/video');
+      expect(pm.stop).not.toHaveBeenCalled();
+      await pass(1000);
+      expect(pm.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('without that reaching the next title, which fails at once', async () => {
+      location.hash = '#/home';
+      await pass(1000);
+      state = { ...direct, NowPlayingItem: { Id: 'item2' } };
+      player.isChangingStream = false;
+      fail();
+      await pass(3000);
+      expect(pm.stop).not.toHaveBeenCalled();
+      expect(trigger).toHaveBeenCalledTimes(2);
+    });
+
+    it('unless another title has taken over', async () => {
+      location.hash = '#/home';
+      await pass(1000);
+      state = { ...direct, NowPlayingItem: { Id: 'item2' } };
+      media.error = null;
+      await pass(5000);
+      expect(pm.stop).not.toHaveBeenCalled();
+    });
+  });
+
+  it('is given up when the user goes back after the converted stream failed in another way', async () => {
+    fail();
+    await pass(2000);
+    state = converted;
+    fail(2, '');
+    await pass(1000);
+    location.hash = '#/home';
+    await pass(1000);
+    expect(pm.stop).toHaveBeenCalledWith(player);
+  });
+
+  it('is given up when the user went back before the player got its name', async () => {
+    pm.getCurrentPlayer.mockReturnValue(null);
+    fail();
+    location.hash = '#/home';
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await pass(3000);
+    expect(trigger).not.toHaveBeenCalled();
+    expect(pm.stop).toHaveBeenCalledWith(player);
+  });
+
+  it('is given up when the user goes back after no other stream came: a late one would still play', async () => {
+    fail();
+    await pass(HANDED_WAIT_MS + 3000);
+    expect(currentReport('item1')?.outcome).toBe('notRetried');
+    history.pushState(null, '', '#/home');
+    expect(pm.stop).toHaveBeenCalledWith(player);
+    await pass(1000);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it("isn't held up by a question to the server about the last title", async () => {
+    state = converted;
+    vi.spyOn(session, 'findOwnSession').mockReturnValue(new Promise(() => undefined));
+    fail();
+    await pass(2000);
+    state = { ...direct, NowPlayingItem: { Id: 'item2' } };
+    fail();
+    await pass(3000);
+    expect(trigger).toHaveBeenCalledTimes(1);
+  });
+
+  it('is given up the moment the user goes back: the converted stream may be about to open the player', async () => {
+    fail();
+    await pass(2000);
+    history.pushState(null, '', '#/home');
+    expect(pm.stop).toHaveBeenCalledWith(player);
+  });
+
+  it("isn't given up at the cost of a title that has taken its place", async () => {
+    fail();
+    await pass(2000);
+    state = { ...direct, NowPlayingItem: { Id: 'item2' } };
+    media.error = null;
+    history.pushState(null, '', '#/home');
+    await pass(2000);
+    expect(pm.stop).not.toHaveBeenCalled();
+  });
+
+  it("shows that jellyfin-web gave up at once, not that it's retrying", async () => {
+    trigger.mockImplementation(() => handlers.get('playbackerror')!({}, 'MEDIA_DECODE_ERROR'));
+    fail();
+    await pass(2000);
+    expect(currentReport('item1')?.outcome).toBe('gaveUp');
   });
 
   it("isn't given up when the player opens, or in a group", async () => {
@@ -901,7 +1082,12 @@ describe('an error jellyfin-web missed', () => {
       fail();
       await pass(2000);
       expect(trigger).not.toHaveBeenCalled();
-      find.mockResolvedValue({ TranscodingInfo: { VideoCodec: 'hevc', IsVideoDirect: copied } } as never);
+      const TranscodingInfo = { VideoCodec: 'hevc', IsVideoDirect: copied };
+      // Whose it is has to be known.
+      find.mockResolvedValue({ TranscodingInfo } as never);
+      await pass(1000);
+      expect(trigger).not.toHaveBeenCalled();
+      find.mockResolvedValue({ NowPlayingItem: { Id: 'item1' }, TranscodingInfo } as never);
       await pass(2000);
       expect(trigger).toHaveBeenCalledTimes(times);
     },
@@ -914,7 +1100,7 @@ describe('an error jellyfin-web missed', () => {
     fail();
     await pass(2000);
     media.error = null;
-    answer({ TranscodingInfo: { IsVideoDirect: true } });
+    answer({ NowPlayingItem: { Id: 'item1' }, TranscodingInfo: { IsVideoDirect: true } });
     await pass(1000);
     expect(trigger).not.toHaveBeenCalled();
   });

@@ -85,7 +85,7 @@ Lumen passes the error it saw to jellyfin-web's own handler (`handOver` in `clie
 
 **Position and tracks.** jellyfin-web reuses its position and its audio and subtitle choices. Image and styled subtitles may be burned in.
 
-**Moving on cancels it.** By itself, jellyfin-web plays whatever the server answers, even after Stop or when another title has started. Lumen watches these requests (`client/src/compat/streamRetries.ts`) and drops an answer that comes after playback was stopped, another stream came or Play was clicked again. That goes for jellyfin-web's own retries too. Going back while a failed title is being retried stops it.
+**Moving on cancels it.** By itself, jellyfin-web plays whatever the server answers, even after Stop or when another title has started. Lumen watches these requests (`client/src/compat/streamRetries.ts`) and drops an answer that comes after playback was stopped, another stream came or Play was clicked again. That goes for jellyfin-web's own retries too. Going back while a failed title is being retried stops it, also once the converted stream is loading: jellyfin-web ignores its player stopping then (`isChangingStream`), so Lumen lets it load, for up to a minute, then clears that and stops it. One gap is jellyfin-web's own: when only the sound was converted, it waits for the server to end that conversion before it loads the new stream. Another title played in that moment can be replaced by the old one.
 
 **Loops.** Lumen acts once, then jellyfin-web's own limit applies: at most one more request. If that fails too, or no new stream comes within 15 seconds, Lumen says so. A new stream that comes and never plays is a stall, after 45 seconds.
 
