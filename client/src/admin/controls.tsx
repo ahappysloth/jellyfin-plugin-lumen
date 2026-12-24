@@ -2,6 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Dropdown } from '../components/Dropdown';
 import { Icon } from '../components/icons';
+import { toggleOnEnter } from '../components/toggleOnEnter';
 import type { Option } from './adminApi';
 import { normalizeId } from './configModel';
 
@@ -82,6 +83,7 @@ export function Switch({
     <label class="lmna-switch">
       <input
         type="checkbox"
+        onKeyDown={toggleOnEnter}
         role="switch"
         checked={checked}
         onChange={(e) => onChange((e.target as HTMLInputElement).checked)}

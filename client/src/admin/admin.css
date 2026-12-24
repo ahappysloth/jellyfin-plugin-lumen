@@ -242,6 +242,16 @@ html.layout-tv .lmn-admin .lmna-tab:focus {
   color: var(--a-dim);
   opacity: 0.8;
 }
+/* A saved key's dots look like a typed password, and fade once the field is ready for a new one. */
+.lmn-admin input.lmna-key-saved::placeholder {
+  color: inherit;
+  font-size: 22px;
+  letter-spacing: 1px;
+  opacity: 1;
+}
+.lmn-admin input.lmna-key-saved:focus::placeholder {
+  opacity: 0.35;
+}
 .lmn-admin input[type='color'] {
   width: 56px;
   height: 40px;
@@ -289,6 +299,21 @@ html.layout-tv .lmn-admin .lmna-tab:focus {
 }
 .lmn-admin .lmna-switch input:checked::after {
   transform: translateX(16px);
+}
+/* Windows High Contrast drops the colors that draw the switch: outline the track and use the system's colors. */
+@media (forced-colors: active) {
+  .lmn-admin .lmna-switch input:not(:focus-visible) {
+    outline: 1px solid ButtonText;
+  }
+  .lmn-admin .lmna-switch input::after {
+    background: ButtonText;
+  }
+  .lmn-admin .lmna-switch input:checked {
+    background: Highlight;
+  }
+  .lmn-admin .lmna-switch input:checked::after {
+    background: HighlightText;
+  }
 }
 .lmn-admin .lmna-switch__text {
   display: flex;

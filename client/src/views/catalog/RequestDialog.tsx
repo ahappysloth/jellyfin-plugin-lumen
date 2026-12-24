@@ -3,6 +3,7 @@ import { RequestError } from '../../api/lumenApi';
 import type { CatalogState, CatalogTitle, RequestResult } from '../../api/types';
 import { isBackKey } from '../../compat/jellyfin';
 import { Icon } from '../../components/icons';
+import { toggleOnEnter } from '../../components/toggleOnEnter';
 import { strings } from '../../strings';
 import type { ViewContext } from '../context';
 import { stateLabel } from './catalog';
@@ -41,14 +42,15 @@ export function RequestDialog({ title, ctx, onClose, onRequested }: Props) {
   const isTv = title.MediaType === 'tv';
   const allSelected = requestable.length > 0 && requestable.every((n) => selected.has(n));
 
-  // Focus moves into the dialog and returns to the button that opened it.
+  // Focus goes back to the button that opened the dialog.
   useEffect(() => {
-    panel.current?.querySelector<HTMLElement>('[data-autofocus]')?.focus();
     const back = opener.current;
     return () => (back as HTMLElement | null)?.focus?.({ preventScroll: true });
   }, []);
+  // Focus starts on the main button, and waits on the dialog itself while that's disabled for sending. Left to drop to
+  // the page, it would take a remote's arrows and Back there.
   useEffect(() => {
-    panel.current?.querySelector<HTMLElement>('[data-autofocus]')?.focus();
+    (panel.current?.querySelector<HTMLElement>('[data-autofocus]:not([disabled])') ?? panel.current)?.focus();
   }, [phase.kind]);
 
   const toggle = (n: number): void =>
@@ -85,21 +87,30 @@ export function RequestDialog({ title, ctx, onClose, onRequested }: Props) {
       if (phase.kind !== 'sending') onClose();
       return;
     }
-    if (e.key !== 'Tab' || !panel.current) return;
-    // Keep Tab inside the dialog.
-    const focusable = [
-      ...panel.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])'),
-    ];
+    const root = panel.current;
+    if (!root) return;
+    const focusTo = (to: HTMLElement | null | undefined): void => {
+      e.preventDefault();
+      e.stopPropagation();
+      to?.focus();
+    };
+    // Up and Down join the seasons and the main button. jellyfin-web's D-pad goes by what's nearest: the X above the
+    // buttons, and Cancel below the seasons.
+    const seasons = root.querySelectorAll<HTMLElement>('input:not([disabled])');
+    const lastSeason = seasons[seasons.length - 1];
+    const main = root.querySelector<HTMLElement>('[data-autofocus]:not([disabled])');
+    const at = document.activeElement;
+    if (e.key === 'ArrowUp' && lastSeason && at?.closest('.lmn-dialog__actions')) return focusTo(lastSeason);
+    if (e.key === 'ArrowDown' && main && at === lastSeason) return focusTo(main);
+    const focusable = root.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])');
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
-    if (!first || !last) return;
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
+    // The dialog itself has focus (it was sending, or its blank space was clicked): the D-pad finds nothing from there,
+    // as every control is inside it.
+    if (at === root && e.key.startsWith('Arrow')) return focusTo(main ?? first);
+    if (e.key !== 'Tab') return;
+    // Keep Tab inside the dialog.
+    if (e.shiftKey ? at === first || at === root : at === last || !first) focusTo(e.shiftKey ? last : first);
   };
 
   const headingId = `lmn-request-${title.Key}`;
@@ -112,10 +123,11 @@ export function RequestDialog({ title, ctx, onClose, onRequested }: Props) {
     >
       <div
         ref={panel}
-        class="lmn-dialog__panel"
+        class="lmn-dialog__panel focuscontainer"
         role="dialog"
         aria-modal="true"
         aria-labelledby={headingId}
+        tabIndex={-1}
         onKeyDown={onKeyDown}
       >
         {/* Like Escape and the backdrop, closing waits for an in-flight request to settle. */}
@@ -168,6 +180,7 @@ export function RequestDialog({ title, ctx, onClose, onRequested }: Props) {
                   <label class="lmn-seasons__row lmn-seasons__row--all">
                     <input
                       type="checkbox"
+                      onKeyDown={toggleOnEnter}
                       checked={allSelected}
                       onChange={() => setSelected(allSelected ? new Set() : new Set(requestable))}
                     />
@@ -180,6 +193,7 @@ export function RequestDialog({ title, ctx, onClose, onRequested }: Props) {
                     <label key={season.Number} class={`lmn-seasons__row${locked ? ' is-locked' : ''}`}>
                       <input
                         type="checkbox"
+                        onKeyDown={toggleOnEnter}
                         checked={locked || selected.has(season.Number)}
                         disabled={locked}
                         onChange={() => toggle(season.Number)}

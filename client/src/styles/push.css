@@ -83,6 +83,21 @@
 .lmn-push__switch[aria-checked='true']::after {
   transform: translateX(20px);
 }
+/* Windows High Contrast drops the colors that draw the switch: outline the track and use the system's colors. */
+@media (forced-colors: active) {
+  .lmn-push__switch:not(:focus-visible) {
+    outline: 1px solid ButtonText;
+  }
+  .lmn-push__switch::after {
+    background: ButtonText;
+  }
+  .lmn-push__switch[aria-checked='true'] {
+    background: Highlight;
+  }
+  .lmn-push__switch[aria-checked='true']::after {
+    background: HighlightText;
+  }
+}
 .lmn-push__switch:disabled {
   cursor: default;
   opacity: 0.45;

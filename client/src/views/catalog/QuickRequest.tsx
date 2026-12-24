@@ -80,7 +80,7 @@ export function QuickRequest({
     <div class="lmn-dialog" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={panel}
-        class="lmn-dialog__panel"
+        class="lmn-dialog__panel focuscontainer"
         role="dialog"
         aria-modal="true"
         aria-labelledby={headingId}

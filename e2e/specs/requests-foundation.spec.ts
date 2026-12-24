@@ -45,7 +45,7 @@ test('an admin connects Seerr from the dashboard; the key is never sent back', a
   });
   expect(raw.SeerrApiKey ?? null).toBeNull();
   expect(JSON.stringify(raw)).not.toContain('stub-key');
-  await expect(page.getByLabel('Seerr API key')).toHaveAttribute('placeholder', 'Saved (leave blank to keep it)');
+  await expect(page.getByLabel('Seerr API key')).toHaveAttribute('placeholder', '••••••••••••••••');
   await expect(page.getByText('Users without a Seerr account')).toBeVisible();
   await expect(page.locator('.lmn-admin__unmapped li', { hasText: 'kid' })).toBeVisible();
 });
