@@ -259,7 +259,7 @@ public sealed class OptimizeRunner
                     // that was stopped by a check that never ran, keeps its other night.
                     return Save(passing
                         ? failed! with { Retry = true }
-                        : Record(OptimizeState.NoSaving, "The optimized file was coming out no smaller than the original, so the original was kept.", used: with.Name));
+                        : Record(OptimizeState.NoSaving, "New version was larger.", used: with.Name));
                 }
 
                 if (encoded.ExitCode == OptimizeCommand.DamagedSourceExit)
@@ -460,9 +460,9 @@ public sealed class OptimizeRunner
 
     private static string NoSaving(SizeVerdict verdict) => verdict switch
     {
-        SizeVerdict.Larger => "The optimized file came out bigger than the original, so the original was kept.",
-        SizeVerdict.Equal => "The optimized file came out the same size as the original, so the original was kept.",
-        _ => "The file sizes couldn't be read to compare them, so the original was kept.",
+        SizeVerdict.Larger => "New version was larger.",
+        SizeVerdict.Equal => "New version was the same size.",
+        _ => "The file sizes couldn't be read to compare them.",
     };
 
     private void Log(OptimizeEncoder with, OptimizePlan plan, string why)

@@ -765,7 +765,7 @@ describe('OptimizeSettings activity', () => {
               State: 'NoSaving',
               SourceSize: 9 * GB,
               OptimizedSize: 9.4 * GB,
-              Reason: 'The optimized file came out bigger than the original, so the original was kept.',
+              Reason: 'New version was larger.',
               CanUndo: false,
               OriginalKept: false,
             }),
@@ -786,8 +786,8 @@ describe('OptimizeSettings activity', () => {
     expect(heat).toHaveTextContent('42 GB → 24 GB');
     expect(heat).toHaveTextContent('Optimized');
     const ronin = within(results).getByRole('link', { name: 'Ronin (1998)' }).closest('li')!;
-    expect(ronin).toHaveTextContent('Kept as it was');
-    expect(ronin).toHaveTextContent('came out bigger than the original');
+    expect(ronin).toHaveTextContent('Kept original');
+    expect(ronin).toHaveTextContent('New version was larger.');
     expect(within(ronin).queryByRole('button')).toBeNull();
     const thief = within(results).getByRole('link', { name: 'Thief (1981)' }).closest('li')!;
     expect(thief).toHaveTextContent('original deleted');
@@ -1112,7 +1112,7 @@ describe('OptimizeSettings activity', () => {
       Id: 'r2',
       Name: 'Ronin (1998)',
       State: 'NoSaving',
-      Reason: 'The optimized file came out bigger than the original, so the original was kept.',
+      Reason: 'New version was larger.',
       CanUndo: false,
       OriginalKept: false,
       CanRetry: true,
