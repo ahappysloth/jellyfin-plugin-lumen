@@ -110,10 +110,15 @@
   color: inherit;
   font-weight: 600;
 }
-/* Four tabs and Health's badge on one line of a phone. */
+/* Five tabs and Health's badge on one line of a phone: tighter, and where even that is too wide (320 px) the strip
+   scrolls sideways rather than squeezing its labels into each other. */
 @media (max-width: 480px) {
+  .lmn-admin .lmna-tabs {
+    overflow-x: auto;
+  }
   .lmn-admin .lmna-tab {
-    padding: 0 9px;
+    flex: none;
+    padding: 0 7px;
     white-space: nowrap;
   }
 }
@@ -1446,6 +1451,12 @@ html.layout-tv .lmn-admin .lmna-sections-wrap input:focus {
 .lmn-admin .lmna-optimize__more {
   margin: 12px 0 0;
 }
+/* A closed list's links must not be laid out at all: a current Chromium keeps a closed <details>'s content in layout
+   (content-visibility: hidden), where jellyfin-web's D-pad takes its links for the nearest stop, can't focus them, and
+   stays put. */
+.lmn-admin .lmna-optimize__more:not([open]) > :not(summary) {
+  display: none;
+}
 .lmn-admin .lmna-optimize__more summary {
   display: inline-block;
   padding: 4px 0;
@@ -1472,6 +1483,17 @@ html.layout-tv .lmn-admin .lmna-optimize__more summary:focus {
 }
 .lmn-admin .lmna-optimize__actions {
   margin-bottom: 12px;
+}
+.lmn-admin .lmna-optimize__facts {
+  margin: 0;
+  padding-left: 18px;
+}
+.lmn-admin .lmna-optimize__facts li + li {
+  margin-top: 6px;
+}
+/* Storage's pointer to the Optimize tab. */
+.lmn-admin .lmna-optimize-summary .lmna-btn {
+  margin-top: 12px;
 }
 .lmn-admin .lmna-optimize__why {
   color: var(--a-dim);

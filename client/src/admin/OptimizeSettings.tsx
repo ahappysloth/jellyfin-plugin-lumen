@@ -139,7 +139,7 @@ function resultLabel(result: OptimizeResult): string {
  * next answer clears it. jellyfin-web keeps pages it has left without unmounting them, so a copy that's gone stops
  * asking.
  */
-function usePolled<T>(
+export function usePolled<T>(
   root: { current: HTMLElement | null },
   ask: () => Promise<T>,
   again: (value: T) => boolean,
@@ -458,10 +458,35 @@ export function OptimizeSettings({
   return (
     <Card
       title="Optimize"
-      intro="Re-encodes the videos that would be much smaller, checks every new file, and uses it only if it really is smaller. Originals are kept until you delete them."
+      intro="Re-encodes the videos that would be much smaller, and uses a new file only if it passes its checks and really is smaller. Re-encoding loses some picture quality. Originals are kept until you delete them."
     >
       <div ref={rootRef} class="lmna-optimize">
         <Preview status={preview.value} failed={preview.failed} codec={settings.codec} chosen={chosen} />
+
+        {/* Said plainly and always in view: nothing here measures the picture, so nothing here may promise it. */}
+        <section class="lmna-storage__section" aria-label="What re-encoding changes">
+          <h2>What re-encoding changes</h2>
+          <ul class="lmna-optimize__facts">
+            <li>
+              <strong>It is lossy, not lossless.</strong> The video is compressed a second time, so some
+              picture detail is lost in every file. How much shows depends on the video (film grain and dark
+              scenes lose the most) and can’t be known before it’s encoded.
+            </li>
+            <li>
+              <strong>Left as they are:</strong> every audio track, the subtitles and the chapters are copied,
+              not re-encoded (text subtitles in an MP4 are converted to MP4’s own kind). The picture keeps its
+              size, frame rate and bit depth.
+            </li>
+            <li>
+              <strong>Checked on every new file:</strong> that it’s smaller, runs as long, has its frames and
+              every audio and subtitle track, and plays from start to end without errors.
+            </li>
+            <li>
+              <strong>Not checked: how the picture looks.</strong> Watch an optimized file before its original
+              is deleted. Until then Undo puts the original back; after that the loss can’t be undone.
+            </li>
+          </ul>
+        </section>
 
         <section class="lmna-storage__section" aria-label="Optimizer settings">
           <h2>Settings</h2>

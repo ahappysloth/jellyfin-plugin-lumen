@@ -583,6 +583,7 @@ test('TV layout: the D-pad reaches Lumen’s settings tabs and moves between the
   const root = page.locator('[id="lmn-admin-root"]:visible');
   const settings = root.getByRole('tab', { name: 'Settings' });
   const storage = root.getByRole('tab', { name: 'Storage' });
+  const optimize = root.getByRole('tab', { name: 'Optimize' });
   const playback = root.getByRole('tab', { name: 'Playback' });
   const health = root.getByRole('tab', { name: /^Health/ });
   await expect(settings).toBeVisible();
@@ -598,6 +599,16 @@ test('TV layout: the D-pad reaches Lumen’s settings tabs and moves between the
   await page.keyboard.press('ArrowRight');
   await expect(storage).toBeFocused();
   await expect(storage).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('ArrowRight');
+  await expect(optimize).toBeFocused();
+  await expect(optimize).toHaveAttribute('aria-selected', 'true');
+  // Down into the tab, and Up back to it: its first stop is under the estimate, and the drawer mustn't win.
+  const optimizePanel = root.getByRole('tabpanel', { name: 'Optimize' });
+  await expect(root.getByRole('switch', { name: /Optimize my library/ })).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(() => optimizePanel.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press('ArrowUp');
+  await expect(optimize).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(playback).toBeFocused();
   // Down into Playback, and Up back to its tab.
@@ -615,6 +626,8 @@ test('TV layout: the D-pad reaches Lumen’s settings tabs and moves between the
   await expect(health).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(playback).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(optimize).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(storage).toBeFocused();
   // Down into the tab, and Up back to it.

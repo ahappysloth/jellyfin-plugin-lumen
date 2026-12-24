@@ -20,6 +20,7 @@ describe('admin tabs across a reload', () => {
     const store = memoryStore();
     expect(initialTab('#/configurationpage?name=Lumen', store)).toBe('settings');
     expect(initialTab('#/configurationpage?name=Lumen&tab=storage', store)).toBe('storage');
+    expect(initialTab('#/configurationpage?name=Lumen&tab=optimize', store)).toBe('optimize');
     expect(initialTab('#/configurationpage?name=Lumen&tab=nonsense', store)).toBe('settings');
 
     rememberTab('storage', store);

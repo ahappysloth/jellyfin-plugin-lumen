@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Jellyfin.Plugin.Lumen.Api;
 
 /// <summary>
-/// The Optimize card on Lumen's Storage tab (admins only). Nothing here takes a path from the page: files are named by
+/// The Optimize tab of Lumen's settings (admins only). Nothing here takes a path from the page: files are named by
 /// the ids of the optimizer's own records, which hold the paths it wrote.
 /// </summary>
 [ApiController]

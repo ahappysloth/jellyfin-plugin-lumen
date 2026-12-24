@@ -12,6 +12,7 @@ import { useHealth } from './health/useHealth';
 import { HeroSettings } from './HeroSettings';
 import { HomeSectionsSettings } from './HomeSectionsSettings';
 import { optimizeDirty, OptimizeSettings } from './OptimizeSettings';
+import { OptimizeSummary } from './OptimizeSummary';
 import { PlaybackTab } from './playback/PlaybackTab';
 import { RequestsSettings } from './RequestsSettings';
 import { StorageSettings } from './StorageSettings';
@@ -27,7 +28,7 @@ interface AdminAppProps {
   confirm?: (message: string) => boolean;
   /**
    * The page's URL hash: `?check=updates` (from Jellyfin's Plugins page) checks for updates on open, and `?tab=storage`
-   * opens the Storage tab.
+   * opens the Storage tab (any tab's name does).
    */
   hash?: string;
   /** Keeps the open tab across a reload (in the URL). */
@@ -48,6 +49,8 @@ interface Column {
 }
 
 const storageEntry = '.lmna-storage__head button:enabled, .lmna-storage__stop';
+// The Optimize tab's first stop for a D-pad: its first list that opens, or the main switch while the estimate loads.
+const optimizeEntry = '.lmna-optimize summary.focusable, .lmna-optimize input:enabled';
 
 export function AdminApp({
   api,
@@ -76,14 +79,30 @@ export function AdminApp({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
-  // Settings, Storage or Health. Storage starts measuring only once its tab is first opened (it can take a while on a big
-  // library, and most visits are for a setting), then stays mounted, so going back to it doesn't measure again.
+  // Storage starts measuring only once its tab is first opened (it can take a while on a big library, and most visits
+  // are for a setting), then stays mounted, so going back to it doesn't measure again. Optimize likewise: it asks the
+  // server for its estimate and results when first opened, and stays so a run it is showing isn't lost from view.
   const [tab, setTab] = useState<AdminTab>(() => initialTab(hash));
   const [storageOpened, setStorageOpened] = useState(tab === 'storage');
+  const [optimizeOpened, setOptimizeOpened] = useState(tab === 'optimize');
   const [ids] = useState(() => `lmna-page-${++pageCount}`);
   const tabRefs = useRef<Partial<Record<AdminTab, HTMLButtonElement | null>>>({});
+  // On a narrow phone the strip scrolls sideways: the open tab is brought into it (a remembered Health would
+  // otherwise open out of sight). Only the strip moves, never the page.
+  const stripRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const strip = stripRef.current;
+    const open = tabRefs.current[tab];
+    if (!strip || !open) return;
+    const left = open.offsetLeft - strip.offsetLeft;
+    if (left < strip.scrollLeft) strip.scrollLeft = left;
+    else if (left + open.offsetWidth > strip.scrollLeft + strip.clientWidth)
+      strip.scrollLeft = left + open.offsetWidth - strip.clientWidth;
+    // On a tab change, and once the page has loaded: not on every render, which would undo the admin's own scroll.
+  }, [tab, !!config]);
   const choose = (next: AdminTab): void => {
     if (next === 'storage') setStorageOpened(true);
+    if (next === 'optimize') setOptimizeOpened(true);
     if (next === tab) return;
     setTab(next);
     onTab(next);
@@ -99,6 +118,16 @@ export function AdminApp({
       e.preventDefault();
       e.stopPropagation();
       entry?.focus();
+      return;
+    }
+    if (e.key === 'ArrowDown' && tab === 'optimize' && getLayout() === 'tv') {
+      // As on Storage: its first control sits under the estimate, and the drawer can be closer.
+      e.preventDefault();
+      e.stopPropagation();
+      document
+        .getElementById(ids + '-panel-optimize')
+        ?.querySelector<HTMLElement>(optimizeEntry)
+        ?.focus();
       return;
     }
     const at = ADMIN_TABS.indexOf(tab);
@@ -215,7 +244,7 @@ export function AdminApp({
   if (status === 'failed') return <p role="alert">{admin.failure}</p>;
   if (!config) return <p>Loading Lumen settings…</p>;
 
-  // Which tabs the unsaved changes are on: the optimizer's settings are on Storage, everything else on Settings.
+  // Which tabs the unsaved changes are on: the optimizer's settings are on Optimize, everything else on Settings.
   const optimizerUnsaved = dirty && optimizeDirty(config, admin.saved);
   const restUnsaved =
     dirty &&
@@ -232,7 +261,7 @@ export function AdminApp({
     });
   const unsavedOn: AdminTab[] = [
     ...(restUnsaved || !optimizerUnsaved ? (['settings'] as const) : []),
-    ...(optimizerUnsaved ? (['storage'] as const) : []),
+    ...(optimizerUnsaved ? (['optimize'] as const) : []),
   ];
 
   // What the save bar says. A failed save (or reset) keeps its message until the next one works.
@@ -288,9 +317,15 @@ export function AdminApp({
         </div>
       </header>
 
-      {/* Settings, and Storage, Playback and Health on tabs of their own. The save bar and Reset belong to Settings, but unsaved
+      {/* Settings, and Storage, Optimize, Playback and Health on tabs of their own. The save bar and Reset belong to Settings, but unsaved
           changes aren't lost on the way to another tab: they stay, and so does the bar, saying where they are. */}
-      <div class="lmna-tabs focuscontainer-x" role="tablist" aria-label="Lumen" onKeyDown={onTabKey}>
+      <div
+        ref={stripRef}
+        class="lmna-tabs focuscontainer-x"
+        role="tablist"
+        aria-label="Lumen"
+        onKeyDown={onTabKey}
+      >
         {ADMIN_TABS.map((t) => (
           <button
             key={t}
@@ -415,17 +450,50 @@ export function AdminApp({
         {storageOpened && (
           <>
             <StorageSettings api={api} />
-            <OptimizeSettings
+            <OptimizeSummary
               api={api}
-              config={config}
-              saved={admin.saved}
+              saved={admin.saved ?? config}
               libraries={admin.lookups.Library}
               librariesFailed={admin.missing.includes('Library')}
-              update={update}
-              busy={busy}
-              confirm={confirm}
+              active={tab === 'storage'}
+              onOpen={() => {
+                choose('optimize');
+                tabRefs.current.optimize?.focus();
+              }}
             />
           </>
+        )}
+      </div>
+
+      <div
+        role="tabpanel"
+        id={`${ids}-panel-optimize`}
+        aria-labelledby={`${ids}-tab-optimize`}
+        class="lmna-tabpanel"
+        hidden={tab !== 'optimize'}
+        onKeyDown={(e) => {
+          if (
+            e.key !== 'ArrowUp' ||
+            getLayout() !== 'tv' ||
+            e.target !== e.currentTarget.querySelector(optimizeEntry)
+          )
+            return;
+          e.preventDefault();
+          e.stopPropagation();
+          tabRefs.current.optimize?.focus();
+        }}
+      >
+        {optimizeOpened && (
+          <OptimizeSettings
+            api={api}
+            config={config}
+            saved={admin.saved}
+            libraries={admin.lookups.Library}
+            librariesFailed={admin.missing.includes('Library')}
+            update={update}
+            busy={busy}
+            confirm={confirm}
+          />
         )}
       </div>
 

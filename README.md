@@ -39,7 +39,13 @@ Every version of a title and every part of a multi-part one (cd1, cd2) counts; t
 libraries (channel plugins) don't; .strm and remote files, and files Jellyfin hasn't measured yet, are counted as "size
 unknown". The numbers are computed in the background and kept for 10 minutes (**Refresh** recomputes them).
 
-Under it, the **Optimize** card can do the re-encoding itself. It is off until you turn it on.
+The **Optimize** tab can do the re-encoding itself. It is off until you turn it on. The Storage tab shows a short
+summary (whether it is on, and about what it would save) with a button to open it.
+
+**Re-encoding is lossy, not lossless.** The video is compressed a second time, so every optimized file loses some
+picture detail; how much shows depends on the video (film grain and dark scenes lose the most) and can't be known
+before it's encoded. Lumen's checks cover the file's size, length, frames, tracks and that it decodes, not how the
+picture looks. Watch an optimized file before its original is deleted: until then Undo puts the original back.
 
 - **What you'd save** is an estimate from Jellyfin's library for the format you pick: the files that would be
   re-encoded, about how much smaller they'd be, and the files left alone and why (already HEVC, HDR, under 200 MB…).
