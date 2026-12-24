@@ -47,7 +47,7 @@ const OUTCOMES: Record<string, string> = {
   retrying: 'Another stream was requested. Not known whether it played',
   recovered: 'Fixed itself: another stream played',
   resumed: 'Fixed itself: the same stream played on',
-  notRetried: 'Did not play: no further stream was tried',
+  notRetried: 'Did not play: no further stream started',
   gaveUp: 'Did not play: the player gave up',
 };
 

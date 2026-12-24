@@ -59,7 +59,7 @@ public static partial class PlaybackProblems
         ["retrying"] = "another stream was requested",
         ["recovered"] = "another stream played",
         ["resumed"] = "the same stream played on",
-        ["notRetried"] = "no further stream was tried",
+        ["notRetried"] = "no further stream started",
         ["gaveUp"] = "playback ended",
     };
 

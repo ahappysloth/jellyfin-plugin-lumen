@@ -8,7 +8,7 @@ import { forgetPlayback } from '../support/playback';
 test.skip(({ browserName }) => browserName !== 'chromium', "Chromium's decoder errors");
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
-  await forgetPlayback(page, [loadState().items['Lumen Beta']!]);
+  await forgetPlayback(page, [loadState().items['Lumen Beta']!, loadState().items['Lumen Alpha']!]);
 });
 
 /** Overwrites the video frames of a WebM (track 1) from frame `first` on. Its header, index and sound stay whole. */
@@ -64,16 +64,208 @@ async function breakDecoder(page: Page, first: number): Promise<void> {
   });
 }
 
-async function play(page: Page): Promise<void> {
+async function play(page: Page, title = 'Lumen Beta'): Promise<void> {
   await login(page, ADMIN);
-  await page.goto(`/web/#/details?id=${loadState().items['Lumen Beta']}`);
-  await page.locator('#lmn-root').getByRole('button', { name: 'Play' }).click();
+  await page.goto(`/web/#/details?id=${loadState().items[title]}`);
+  await page
+    .locator('#lmn-root')
+    .getByRole('button', { name: /^(Play|Resume)/ })
+    .first()
+    .click();
 }
+
+/** An account the server won't convert video for: there's nothing to retry with. */
+async function refuseConversion(page: Page): Promise<void> {
+  await page.route(/\/PlaybackInfo/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const source of body.MediaSources ?? []) source.SupportsTranscoding = false;
+    await route.fulfill({ response, json: body });
+  });
+}
+
+/** What jellyfin-web asks the server for: one per stream. */
+function streamRequests(page: Page): Record<string, unknown>[] {
+  const asked: Record<string, unknown>[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().includes('/PlaybackInfo')) asked.push(r.postDataJSON());
+  });
+  return asked;
+}
+
+const videoTime = (page: Page): Promise<number> =>
+  page.locator('video.htmlvideoplayer').evaluate((v: HTMLVideoElement) => v.currentTime);
+
+test('a decoder that fails before the first frame gets a converted video, from the same place with the same tracks', async ({
+  page,
+}) => {
+  const { admin, items } = loadState();
+  const id = items['Lumen Alpha']!;
+  await api(`/UserItems/${id}/UserData?userId=${admin.userId}`, {
+    method: 'POST',
+    token: admin.token,
+    body: { PlaybackPositionTicks: 80_000_000 },
+  });
+  const asked = streamRequests(page);
+  await breakDecoder(page, 0);
+  // Subtitles on, as if the user had them so.
+  let audio: number | undefined;
+  let subtitles: number | undefined;
+  await page.route(/\/PlaybackInfo/, async (route) => {
+    if (subtitles !== undefined) return route.continue();
+    const response = await route.fetch();
+    const body = await response.json();
+    const source = body.MediaSources[0];
+    const last = (type: string): number =>
+      source.MediaStreams.filter((s: { Type: string }) => s.Type === type).pop().Index;
+    audio = last('Audio');
+    // The last, which nothing would pick by itself.
+    source.DefaultSubtitleStreamIndex = subtitles = last('Subtitle');
+    await route.fulfill({ response, json: body });
+  });
+  await play(page, 'Lumen Alpha');
+
+  await expect.poll(() => asked.length, { timeout: 15_000 }).toBe(2);
+  expect(asked[1]).toMatchObject({
+    EnableDirectPlay: false,
+    AllowVideoStreamCopy: false,
+    StartTimeTicks: 80_000_000,
+    AudioStreamIndex: audio,
+    SubtitleStreamIndex: subtitles,
+  });
+  await expect.poll(() => videoTime(page), { timeout: 40_000 }).toBeGreaterThan(2);
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  // Once: neither Lumen nor jellyfin-web asks again.
+  await page.waitForTimeout(4000);
+  expect(asked.length).toBe(2);
+});
+
+/** Holds the server's answer to the second request for a stream, the retry, until told. */
+async function holdRetry(page: Page): Promise<() => void> {
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/\/PlaybackInfo/, async (route) => {
+    if (route.request().postDataJSON()?.EnableDirectPlay !== false) return route.fallback();
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  return release;
+}
+
+test('going back while the retry is being prepared cancels it', async ({ page }) => {
+  const asked = streamRequests(page);
+  await breakDecoder(page, 0);
+  const release = await holdRetry(page);
+  await play(page);
+  await expect.poll(() => asked.length, { timeout: 15_000 }).toBe(2);
+  await page.evaluate(() => (location.hash = '#/home'));
+  await expect(page.locator('.lmn-starting')).toHaveCount(0, { timeout: 5000 });
+  release();
+  await page.waitForTimeout(4000);
+  await expect(page.locator('video.htmlvideoplayer')).toHaveCount(0);
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  expect(new URL(page.url()).hash).toContain('home');
+});
+
+test('a title played while the last one is being retried is the one that plays', async ({ page }) => {
+  const { items } = loadState();
+  const asked = streamRequests(page);
+  await breakDecoder(page, 0);
+  const release = await holdRetry(page);
+  await play(page);
+  await expect.poll(() => asked.length, { timeout: 15_000 }).toBe(2);
+  // This one's decoder works.
+  await page.unroute(/\/Videos\/[^/]+\/stream/i);
+  await page.evaluate((id) => (location.hash = `#/details?id=${id}`), items['Lumen Alpha']!);
+  await expect(page.locator('#lmn-root').getByRole('heading', { name: 'Lumen Alpha' }).first()).toBeAttached();
+  await page
+    .locator('#lmn-root')
+    .getByRole('button', { name: /^(Play|Resume)/ })
+    .first()
+    .click();
+  await expect.poll(() => asked.length, { timeout: 15_000 }).toBe(3);
+  release();
+  const source = () =>
+    page.locator('video.htmlvideoplayer').evaluate((v: HTMLVideoElement) => v.src.replace(/-/g, ''));
+  await expect.poll(() => videoTime(page), { timeout: 20_000 }).toBeGreaterThan(3);
+  expect(await source()).toContain(items['Lumen Alpha']!.replace(/-/g, ''));
+});
+
+test("a retry jellyfin-web makes by itself isn't doubled while the server is slow to answer", async ({
+  page,
+}) => {
+  // A browser that refuses play() in other words than Chromium's: jellyfin-web then retries, with no error event.
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      return play.call(this).catch((e: DOMException) => {
+        throw e.name === 'AbortError' && this.error ? new DOMException('', 'NotSupportedError') : e;
+      });
+    };
+  });
+  const asked = streamRequests(page);
+  await breakDecoder(page, 0);
+  const release = await holdRetry(page);
+  await play(page);
+  await expect.poll(() => asked.length, { timeout: 15_000 }).toBe(2);
+  await page.waitForTimeout(3500);
+  release();
+  await expect.poll(() => videoTime(page), { timeout: 40_000 }).toBeGreaterThan(2);
+  expect(asked.length).toBe(2);
+});
+
+test('a decoder that fails on a video sent as it is, with only its sound converted, gets a converted one too', async ({
+  page,
+}) => {
+  const { admin } = loadState();
+  await api('/Lumen/Admin/PlaybackProblems', { method: 'DELETE', token: admin.token });
+  const asked = streamRequests(page);
+  let first = true;
+  await page.route(/\/PlaybackInfo/, async (route) => {
+    if (!first) return route.continue();
+    first = false;
+    const body = { ...route.request().postDataJSON(), EnableDirectPlay: false, EnableDirectStream: false };
+    await route.continue({ postData: JSON.stringify(body) });
+  });
+  let copied = true;
+  await page.route(/\/hls1?\/[^?]+\.(mp4|m4s|ts)/, async (route) => {
+    if (/AllowVideoStreamCopy=false/i.test(route.request().url())) copied = false;
+    const response = await route.fetch();
+    const body = await response.body();
+    // The samples: everything in the file's `mdat` box.
+    const at = copied ? body.indexOf('mdat') : -1;
+    if (at > 0) body.fill(0xff, at + 4);
+    await route.fulfill({ response, body });
+  });
+  await play(page);
+  await expect.poll(() => asked.length, { timeout: 25_000 }).toBe(2);
+  expect(asked[1]).toMatchObject({ EnableDirectPlay: false, AllowVideoStreamCopy: false });
+  await expect.poll(() => videoTime(page), { timeout: 40_000 }).toBeGreaterThan(2);
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  // It was the file's own video that failed.
+  const problems = await api<{ Failures: { Sent?: string }[] }[]>('/Lumen/Admin/PlaybackProblems', {
+    token: admin.token,
+  });
+  expect(JSON.stringify(problems)).toContain('vp9 (copied)');
+});
+
+test("a retry the server can't deliver ends in an explanation, not in more retries", async ({ page }) => {
+  const asked = streamRequests(page);
+  await breakDecoder(page, 0);
+  await page.route(/\/hls1?\/[^?]+\.(mp4|m4s|ts)/, (route) => route.fulfill({ status: 500 }));
+  await play(page);
+  await expect(page.getByText('Playback ran into a problem.')).toBeVisible({ timeout: 40_000 });
+  // Lumen's one, then the last one jellyfin-web allows itself.
+  await page.waitForTimeout(4000);
+  expect(asked.length).toBe(3);
+});
 
 test('a decoder that fails before the first frame is explained, with nothing private in the details', async ({
   page,
 }) => {
   await breakDecoder(page, 0);
+  await refuseConversion(page);
   await play(page);
 
   const dialog = page.getByRole('alertdialog', { name: 'Playback problem' });
@@ -82,9 +274,8 @@ test('a decoder that fails before the first frame is explained, with nothing pri
   await expect(dialog).toContainText('before the first frame');
   await expect(dialog).toContainText('Method: DirectPlay');
   await expect(dialog).toContainText('vp9');
-  await expect(dialog).toContainText('Server can convert it: yes');
-  // When this fails, jellyfin-web has begun retrying by itself: see docs/playback-diagnostics.md.
-  await expect(dialog).toContainText('no further stream was tried');
+  await expect(dialog).toContainText('Server can convert it: no');
+  await expect(dialog).toContainText('no further stream started');
   const { items, admin } = loadState();
   const text = (await dialog.textContent())!;
   for (const secret of [
@@ -109,6 +300,7 @@ test('a decoder that fails before the first frame is explained, with nothing pri
 test('in a Watch together group, closing the problem clears the dead player', async ({ page }) => {
   const { admin } = loadState();
   try {
+    const asked = streamRequests(page);
     await breakDecoder(page, 0);
     await login(page, ADMIN);
     await accountButton(page).click();
@@ -121,6 +313,8 @@ test('in a Watch together group, closing the problem clears the dead player', as
     await page.locator('#lmn-root').getByRole('button', { name: 'Play' }).click();
     const dialog = page.getByRole('alertdialog', { name: 'Playback problem' });
     await expect(dialog).toBeVisible({ timeout: 30_000 });
+    // A new stream would hold up the others.
+    expect(asked.filter((a) => a.EnableDirectPlay === false)).toHaveLength(0);
     await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(page.locator('video.htmlvideoplayer')).toHaveCount(0);
     await expect(page.locator('#lmn-root').getByRole('button', { name: 'Play' })).toBeVisible();
@@ -132,22 +326,21 @@ test('in a Watch together group, closing the problem clears the dead player', as
 test("a decoder that fails later is jellyfin-web's to retry, and Playback info says how it went", async ({
   page,
 }) => {
+  const asked = streamRequests(page);
   await breakDecoder(page, 72);
   const retry = page.waitForRequest(
     (r) => r.url().includes('/PlaybackInfo') && r.postDataJSON()?.EnableDirectPlay === false,
   );
   await play(page);
-  const asked = (await retry).postDataJSON() as Record<string, unknown>;
-  expect(asked).toMatchObject({
+  const second = (await retry).postDataJSON() as Record<string, unknown>;
+  expect(second).toMatchObject({
     AllowVideoStreamCopy: false,
     AudioStreamIndex: 1,
   });
-  expect(asked.StartTimeTicks).toBeGreaterThan(10_000_000);
+  expect(second.StartTimeTicks).toBeGreaterThan(10_000_000);
 
   await expect
-    .poll(() => page.locator('video.htmlvideoplayer').evaluate((v: HTMLVideoElement) => v.currentTime), {
-      timeout: 30_000,
-    })
+    .poll(() => videoTime(page), { timeout: 30_000 })
     .toBeGreaterThan(5);
   await page.mouse.move(400, 300);
   await page.getByRole('button', { name: 'Settings' }).click();
@@ -155,6 +348,8 @@ test("a decoder that fails later is jellyfin-web's to retry, and Playback info s
   const info = page.locator('.lmn-player-info');
   await expect(info).toContainText('decoder failed (PIPELINE_ERROR_DECODE)');
   await expect(info).toContainText('another stream is playing');
+  // Its own retry, and not one of Lumen's on top.
+  expect(asked.length).toBe(2);
   await expect(page.getByRole('alertdialog')).toHaveCount(0);
 });
 
@@ -164,6 +359,7 @@ test("a playback problem is on the settings page's Playback tab, with who, what 
   const { admin } = loadState();
   await api('/Lumen/Admin/PlaybackProblems', { method: 'DELETE', token: admin.token });
   await breakDecoder(page, 0);
+  await refuseConversion(page);
   await play(page);
   const dialog = page.getByRole('alertdialog', { name: 'Playback problem' });
   await expect(dialog).toBeVisible({ timeout: 20_000 });
@@ -176,7 +372,7 @@ test("a playback problem is on the settings page's Playback tab, with who, what 
   await expect(row).toContainText(ADMIN.name);
   await expect(row).toContainText("The device's decoder failed (PIPELINE_ERROR_DECODE)");
   await expect(row).toContainText('DirectPlay: webm / vp9');
-  await expect(row).toContainText('Did not play: no further stream was tried');
+  await expect(row).toContainText('Did not play: no further stream started');
 
   page.once('dialog', (d) => void d.accept());
   await page.getByRole('button', { name: 'Clear' }).click();

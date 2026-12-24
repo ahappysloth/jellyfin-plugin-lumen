@@ -122,7 +122,7 @@ Lumen starts playback in Jellyfin's own player, so codecs and transcoding behave
 - enable hardware transcoding (Dashboard → Playback → Transcoding)
 - prefer clients that direct-play your files
 
-When a title won't play in the web player, Lumen says what failed and offers **Copy details**: the playback method, codecs, the browser's error and whether another stream was tried. The copied report leaves out titles, addresses, paths and sign-in details. Administrators see the problems devices report, with user and title, under **Dashboard → Plugins → Lumen → Playback** and in Jellyfin's log as `Playback problem`. [Playback diagnostics](docs/playback-diagnostics.md) explains what Lumen can and can't see on each client.
+When a device's video decoder fails as a title starts, Lumen has Jellyfin send a converted video instead, once, from the same place with the same audio and subtitles. When a title still won't play in the web player, Lumen says what failed and offers **Copy details**: the playback method, codecs, the browser's error and whether another stream was tried. The copied report leaves out titles, addresses, paths and sign-in details. Administrators see the problems devices report, with user and title, under **Dashboard → Plugins → Lumen → Playback** and in Jellyfin's log as `Playback problem`. [Playback diagnostics](docs/playback-diagnostics.md) explains what Lumen can and can't see on each client.
 
 ## Skip Intro and credits
 
