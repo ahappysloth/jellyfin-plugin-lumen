@@ -527,6 +527,49 @@ public sealed class OptimizeIdentityTests : IDisposable
     }
 
     [Fact]
+    public void AnUndo_WhoseFirstMoveWentThroughButReportedAnError_CarriesOn()
+    {
+        var (record, plan) = Optimized();
+        var moves = 0;
+        OptimizeFiles.MoveForTests.Value = (from, to) =>
+        {
+            File.Move(from, to);
+            if (++moves == 1)
+            {
+                throw new IOException("The network path was not found.");
+            }
+        };
+
+        var outcome = OptimizeFiles.Undo(record, () => true);
+
+        Assert.Null(outcome.Problem);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+        Assert.Equal(1000, new FileInfo(plan.Source).Length);
+        Assert.False(File.Exists(plan.Original));
+        Assert.False(File.Exists(OptimizeFiles.UndoAside(record)));
+    }
+
+    [Fact]
+    public void AnUndo_ThatCannotTellWhereTheOptimizedFileWent_StaysOpen_AndIsNeverCalledUnchanged()
+    {
+        var (record, plan) = Optimized();
+        var lost = Path.Combine(Path.GetDirectoryName(plan.Original!)!, "lost.mkv");
+        OptimizeFiles.MoveForTests.Value = (from, _) =>
+        {
+            File.Move(from, lost);
+            throw new IOException("The network path was not found.");
+        };
+
+        var outcome = OptimizeFiles.Undo(record, () => true);
+
+        Assert.True(outcome.Open);
+        Assert.DoesNotContain("nothing was changed", outcome.Problem, StringComparison.Ordinal);
+        Assert.Contains(plan.Original!, outcome.Problem, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.Equal((byte)'N', TempLibrary.First(lost));
+    }
+
+    [Fact]
     public void RecoverUndo_ThatClosesWithoutPuttingTheOriginalBack_SaysWhyOnTheResult()
     {
         var (done, plan) = Optimized();
@@ -729,6 +772,229 @@ public sealed class OptimizeIdentityTests : IDisposable
         TempLibrary.Write(Path.Combine(elsewhere, Path.GetFileName(plan.Final)), 700, (byte)'U');
         Directory.CreateSymbolicLink(folder, elsewhere);
         Assert.Null(OptimizeFiles.ReplacedBy(record));
+    }
+
+    [Fact]
+    public void ASwapCutOff_IsNotSettled_WhenTheTitlesFolderWasMadeALinkToWhereItsOriginalIsKept()
+    {
+        // The original is aside and the new file never arrived. The title's folder is then swapped for a link to the
+        // folder the original is kept in: "the original in the library" and "its copy aside" are one file, and
+        // clearing the copy away would delete the only one there is.
+        var (record, plan) = Optimized();
+        File.Move(plan.Final, plan.Work);
+        var folder = Path.GetDirectoryName(plan.Source)!;
+        Directory.Delete(folder, true);
+        Directory.CreateSymbolicLink(folder, Path.GetDirectoryName(plan.Original!)!);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+
+        var settled = OptimizeFiles.Recover(record with { State = OptimizeState.Swapping }, TestData.Now);
+
+        Assert.Equal(OptimizeState.Swapping, settled.State);
+        Assert.Contains("leads into one of Lumen's own folders", settled.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.True(File.Exists(plan.Work));
+
+        // A real folder again, and the next look puts the original back.
+        Directory.Delete(folder);
+        Directory.CreateDirectory(folder);
+        var again = OptimizeFiles.Recover(settled, TestData.Now);
+        Assert.Equal(OptimizeState.Failed, again.State);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+    }
+
+    [Fact]
+    public void AnUndoCutOff_IsNotSettled_WhenTheTitlesFolderWasMadeALinkToWhereItsOriginalIsKept()
+    {
+        var (record, plan) = Optimized();
+        var aside = OptimizeFiles.UndoAside(record);
+        File.Move(plan.Final, aside);
+        var folder = Path.GetDirectoryName(plan.Source)!;
+        Directory.Delete(folder, true);
+        Directory.CreateSymbolicLink(folder, Path.GetDirectoryName(plan.Original!)!);
+
+        var settled = OptimizeFiles.RecoverUndo(record with { Undoing = true }, TestData.Now);
+
+        Assert.Equal((OptimizeState.Done, true), (settled.State, settled.Undoing));
+        Assert.Contains("leads into one of Lumen's own folders", settled.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.True(File.Exists(aside));
+
+        // Asked for afresh it's refused too (what's in the optimized file's place isn't it), with nothing put on record.
+        var asked = OptimizeFiles.Undo(record, () => throw new InvalidOperationException("The Undo must not begin."));
+        Assert.NotNull(asked.Problem);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACutOffJob_IsNotSettled_WhenTheTitlesFolderWasMadeALinkToLumensWorkFolder(bool undo)
+    {
+        // Not onto any file of this job's: put "back", the only original would sit in the work folder under its
+        // library name, out of the library and among the leftovers.
+        var (record, plan) = Optimized();
+        File.Move(plan.Final, undo ? OptimizeFiles.UndoAside(record) : plan.Work);
+        var folder = Path.GetDirectoryName(plan.Source)!;
+        Directory.Delete(folder, true);
+        Directory.CreateSymbolicLink(folder, Path.GetDirectoryName(plan.Work)!);
+
+        var settled = undo
+            ? OptimizeFiles.RecoverUndo(record with { Undoing = true }, TestData.Now)
+            : OptimizeFiles.Recover(record with { State = OptimizeState.Swapping }, TestData.Now);
+
+        Assert.Equal((undo ? OptimizeState.Done : OptimizeState.Swapping, undo), (settled.State, settled.Undoing));
+        Assert.Contains("leads into one of Lumen's own folders", settled.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.Equal(1000, new FileInfo(plan.Original!).Length);
+        Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(plan.Work)!, Path.GetFileName(plan.Source))));
+        if (undo)
+        {
+            Assert.NotNull(OptimizeFiles.Undo(record, () => throw new InvalidOperationException("The Undo must not begin.")).Problem);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACutOffJob_IsNotSettled_WhenTheTitlesFolderLeadsIntoAnyFolderOfLumens(bool undo)
+    {
+        // Another library's work folder: its leftovers are cleared like this one's.
+        var (record, plan) = Optimized();
+        File.Move(plan.Final, undo ? OptimizeFiles.UndoAside(record) : plan.Work);
+        var folder = Path.GetDirectoryName(plan.Source)!;
+        Directory.Delete(folder, true);
+        var others = Path.Combine(Library.Base, "Shows", OptimizePaths.HiddenFolder, "work");
+        Directory.CreateDirectory(others);
+        Directory.CreateSymbolicLink(folder, others);
+
+        var settled = undo
+            ? OptimizeFiles.RecoverUndo(record with { Undoing = true }, TestData.Now)
+            : OptimizeFiles.Recover(record with { State = OptimizeState.Swapping }, TestData.Now);
+
+        Assert.Equal((undo ? OptimizeState.Done : OptimizeState.Swapping, undo), (settled.State, settled.Undoing));
+        Assert.Contains("leads into one of Lumen's own folders", settled.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.Empty(Directory.EnumerateFiles(others));
+    }
+
+    [Fact]
+    public void ACutOffSwap_IsNotSettled_WhenTheTitlesFileInLumensFolderIsItselfALinkBackOut()
+    {
+        // The title's folder leads into the work folder, and the file there is a link to one outside: followed to
+        // its end the path isn't in Lumen's folder, yet the original put "back" would land in it.
+        var (record, plan) = Optimized();
+        File.Move(plan.Final, plan.Work);
+        var folder = Path.GetDirectoryName(plan.Source)!;
+        Directory.Delete(folder, true);
+        var work = Path.GetDirectoryName(plan.Work)!;
+        Directory.CreateSymbolicLink(folder, work);
+        var outside = Path.Combine(Library.Base, "outside.mkv");
+        File.WriteAllBytes(outside, []);
+        File.CreateSymbolicLink(Path.Combine(work, Path.GetFileName(plan.Source)), outside);
+
+        var settled = OptimizeFiles.Recover(record with { State = OptimizeState.Swapping }, TestData.Now);
+
+        Assert.Equal(OptimizeState.Swapping, settled.State);
+        Assert.Contains("leads into one of Lumen's own folders", settled.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.True(File.Exists(plan.Work));
+    }
+
+    [Fact]
+    public void ACutOffSwap_IsNotSettled_WhenTheTitlesFileAndTheWorkFileAreLinksToOneFile()
+    {
+        // Neither path leads into Lumen's folder; they are the same file all the same.
+        var (record, plan) = Optimized();
+        var outside = Path.Combine(Library.Base, "outside.mkv");
+        File.Move(plan.Final, outside);
+        File.CreateSymbolicLink(plan.Source, outside);
+        File.CreateSymbolicLink(plan.Work, outside);
+
+        var settled = OptimizeFiles.Recover(record with { State = OptimizeState.Swapping }, TestData.Now);
+
+        Assert.Equal(OptimizeState.Swapping, settled.State);
+        Assert.Contains("one and the same file", settled.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.Equal((byte)'N', TempLibrary.First(outside));
+    }
+
+    [Fact]
+    public void ACutOffSwap_IsNotSettled_WhenTheTitlesFileIsALinkToLumensFolderItself()
+    {
+        var (record, plan) = Optimized();
+        File.Move(plan.Final, plan.Work);
+        File.CreateSymbolicLink(plan.Source, plan.Hidden);
+
+        var settled = OptimizeFiles.Recover(record with { State = OptimizeState.Swapping }, TestData.Now);
+
+        Assert.Equal(OptimizeState.Swapping, settled.State);
+        Assert.Contains("leads into one of Lumen's own folders", settled.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFolderNamedLikeLumensAboveTheLibrary_IsNeitherMistakenForLumensNorHidesALinkIntoIt(bool namedInThePathAsWritten)
+    {
+        // The library is reached through a link, and a folder above it is named like Lumen's: on the side Jellyfin
+        // was given, or on the side the link leads to.
+        var storage = Path.Combine(Library.Base, namedInThePathAsWritten ? "storage" : OptimizePaths.HiddenFolder, "Films");
+        var given = Path.Combine(Library.Base, namedInThePathAsWritten ? OptimizePaths.HiddenFolder : "library", "Films");
+        Directory.CreateDirectory(Path.GetDirectoryName(given)!);
+        Directory.CreateDirectory(storage);
+        Directory.CreateSymbolicLink(given, storage);
+
+        OptimizeRecord Cut(string name, string id)
+        {
+            var source = Path.Combine(given, name, name + ".mkv");
+            TempLibrary.Write(source, 1000, (byte)'O');
+            var plan = OptimizePaths.Plan(source, [given], TempLibrary.InLibrary, id)!;
+            TempLibrary.Write(plan.Work, 400, (byte)'N');
+            var record = Printed(OptimizeFilesTests.Record(plan, OptimizeState.Swapping), source, plan.Work);
+            Directory.CreateDirectory(Path.GetDirectoryName(plan.Original!)!);
+            File.Move(plan.Source, plan.Original!);
+            return record;
+        }
+
+        // A healthy job there is put right as anywhere else.
+        var healthy = Cut("Heat (1995)", "job1");
+        var back = OptimizeFiles.Recover(healthy, TestData.Now);
+        Assert.Equal(OptimizeState.Failed, back.State);
+        Assert.Equal((byte)'O', TempLibrary.First(healthy.Source));
+
+        // One whose folder was made a link into Lumen's work folder is not.
+        var linked = Cut("Ronin (1998)", "job2");
+        var folder = Path.GetDirectoryName(linked.Source)!;
+        Directory.Delete(folder, true);
+        Directory.CreateSymbolicLink(folder, Path.GetDirectoryName(linked.Work)!);
+
+        var settled = OptimizeFiles.Recover(linked, TestData.Now);
+
+        Assert.Equal(OptimizeState.Swapping, settled.State);
+        Assert.Contains("leads into one of Lumen's own folders", settled.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(linked.Original!));
+    }
+
+    [Fact]
+    public void ALeftover_IsNeverAFileReachedAgainThroughALink()
+    {
+        // The same check where it's asked: a file is not "a whole copy" of itself under another name.
+        var source = Library.Film(1000);
+        var folder = Path.GetDirectoryName(source)!;
+        var alias = Path.Combine(Library.Root, "alias");
+        Directory.CreateSymbolicLink(alias, folder);
+        var through = Path.Combine(alias, Path.GetFileName(source));
+        var link = Path.Combine(Library.Root, "link.mkv");
+        File.CreateSymbolicLink(link, source);
+        var copy = Path.Combine(Library.Root, "copy.mkv");
+        File.Copy(source, copy);
+
+        Assert.False(OptimizeFiles.IsPartOf(through, source, orAll: true));
+        Assert.False(OptimizeFiles.IsPartOf(link, source, orAll: true));
+        Assert.True(OptimizeFiles.IsPartOf(copy, source, orAll: true));
+        Assert.Equal(OptimizeFiles.RealPath(source), OptimizeFiles.RealPath(through));
+        Assert.Equal(OptimizeFiles.RealPath(source), OptimizeFiles.RealPath(link));
     }
 
     [Fact]

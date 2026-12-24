@@ -253,6 +253,55 @@ public class OptimizePartsTests
         Assert.Equal(refused, OptimizeCommand.Unsupported(source, output) is not null);
     }
 
+    [Theory]
+    [InlineData("\"field_order\":\"progressive\"", "matroska,webm", false, false, false)]
+    [InlineData("\"field_order\":\"tt\"", "matroska,webm", true, false, false)]
+    [InlineData("\"field_order\":\"bt\"", "avi", true, false, false)]
+    [InlineData("\"field_order\":\"unknown\"", "mov,mp4,m4a,3gp,3g2,mj2", false, false, false)]
+    [InlineData("\"color_transfer\":\"smpte2084\"", "matroska,webm", false, true, false)]
+    [InlineData("\"color_transfer\":\"arib-std-b67\"", "matroska,webm", false, true, false)]
+    [InlineData("\"color_transfer\":\"bt709\"", "matroska,webm", false, false, false)]
+    [InlineData("\"side_data_list\":[{\"side_data_type\":\"DOVI configuration record\"}]", "matroska,webm", false, true, false)]
+    [InlineData("\"side_data_list\":[{\"side_data_type\":\"Mastering display metadata\"}]", "matroska,webm", false, true, false)]
+    [InlineData("\"side_data_list\":[{\"side_data_type\":\"Display Matrix\"}]", "matroska,webm", false, false, false)]
+    [InlineData("\"field_order\":\"progressive\"", "mpeg", false, false, true)]
+    [InlineData("\"field_order\":\"progressive\"", "mpegts", false, false, false)]
+    public void Probe_ReadsWhatMakesAFileUnfit_FromTheFileItself(string field, string format, bool interlaced, bool hdr, bool programStream)
+    {
+        var json = "{\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"width\":1280,\"height\":720," + field + "}],"
+            + "\"format\":{\"duration\":\"62.0\",\"format_name\":\"" + format + "\"}}";
+
+        var facts = OptimizeProbe.Parse(json)!;
+
+        Assert.Equal((interlaced, hdr, programStream), (facts.Interlaced, facts.Hdr, facts.ProgramStream));
+    }
+
+    [Theory]
+    [InlineData("{\"programs\":[],\"streams\":[{\"nb_read_packets\":\"172800\"}]}", 172800L)]
+    [InlineData("{\"streams\":[{\"nb_read_packets\":\"0\"}]}", null)]
+    [InlineData("{\"streams\":[]}", null)]
+    [InlineData("{\"streams\":[{\"nb_read_packets\":\"5\"},{\"nb_read_packets\":\"6\"}]}", null)]
+    [InlineData("not json", null)]
+    public void Packets_ReadsTheOneStreamsCount_OrNothing(string json, long? packets)
+    {
+        Assert.Equal(packets, OptimizeProbe.Packets(json));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void CountFrames_CountsTheVideoStreamItIsGiven_AndNoOther(int ordinal)
+    {
+        var args = OptimizeCommand.CountFrames("/media/Heat (1995).mkv", ordinal).ToList();
+
+        Assert.Equal($"v:{ordinal}", args[args.IndexOf("-select_streams") + 1]);
+        Assert.Contains("-count_packets", args);
+        Assert.Single(args, a => a == "-select_streams");
+        Assert.Equal("stream=nb_read_packets", args[args.IndexOf("-show_entries") + 1]);
+        Assert.Equal("json", args[args.IndexOf("-print_format") + 1]);
+        Assert.Equal("/media/Heat (1995).mkv", args[^1]);
+    }
+
     [Fact]
     public void Probe_ReadsTheVideosOwnLength_WhereTheContainerGivesOne()
     {

@@ -39,6 +39,10 @@ public enum OptimizeSkip
 
     /// <summary>An admin put this file's original back, so it isn't optimized again by itself.</summary>
     Undone,
+
+    /// <summary>A DVD-style file (an MPEG program stream) or a disc image: FFmpeg can miss a track that starts late in
+    /// one, and nothing would show that the new file lacks it.</summary>
+    ProgramStream,
 }
 
 /// <summary>What the rules make of one file.</summary>
@@ -79,6 +83,9 @@ public static class OptimizeRules
     private const double OlderToHevc = 0.4;
     private const double OlderToH264 = 0.65;
 
+    // MPEG program streams (a DVD's files and what's ripped from them) and disc images.
+    private static readonly string[] ProgramStreamExtensions = [".vob", ".mpg", ".mpeg", ".mpe", ".m2p", ".evo", ".iso", ".img"];
+
     /// <summary>The quality number software encoders get: visually transparent at 1080p (Optimisarr's presets).</summary>
     public static int Quality(string codec) => codec == OptimizeSettings.H264 ? 20 : 24;
 
@@ -94,6 +101,31 @@ public static class OptimizeRules
         _ => codec?.Trim().ToLowerInvariant() is "vp9" ? 2 : 0,
     };
 
+    /// <summary>Whether a file's name says it's a DVD-style file or a disc image.</summary>
+    public static bool ProgramStream(string path) =>
+        ProgramStreamExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Why a file must be left alone after all, from what ffprobe has just read of it, when Jellyfin's own record of
+    /// it (which the rules went by, and which can be behind the file) didn't say so. Null when nothing does.
+    /// </summary>
+    public static string? Unfit(MediaFacts source)
+    {
+        if (source.ProgramStream)
+        {
+            return "It's a DVD-style file (an MPEG program stream), in which FFmpeg can miss a track that starts late, so it was left as it is.";
+        }
+
+        if (source.Hdr)
+        {
+            return "Its video is HDR, which Jellyfin's record of it doesn't say, so it was left as it is. A library scan brings Jellyfin up to date.";
+        }
+
+        return source.Interlaced
+            ? "Its video is interlaced, which Jellyfin's record of it doesn't say, so it was left as it is. A library scan brings Jellyfin up to date."
+            : null;
+    }
+
     /// <summary>Whether a file is a candidate for a target codec, and about what it would come out at.</summary>
     /// <param name="file">The file, as the storage scan read it.</param>
     /// <param name="codec">The target: <see cref="OptimizeSettings.Hevc"/> or <see cref="OptimizeSettings.H264"/>.</param>
@@ -108,6 +140,11 @@ public static class OptimizeRules
         if (string.IsNullOrEmpty(file.VideoCodec) || file.Width <= 0 || file.Height <= 0 || file.Seconds is not { } seconds || seconds <= 0)
         {
             return new(OptimizeSkip.NotProbed, 0);
+        }
+
+        if (ProgramStream(file.Path))
+        {
+            return new(OptimizeSkip.ProgramStream, 0);
         }
 
         if (file.Hdr is not null)

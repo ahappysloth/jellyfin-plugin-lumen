@@ -111,6 +111,13 @@ public sealed class OptimizeRunner
             return new FileOutcome(null, "It has changed since Jellyfin last read it.");
         }
 
+        // The file as it is before the hours of encoding: another one of the same size and date put there meanwhile
+        // (a sync or an import that keeps dates) is not the file this encode was made from.
+        if (OptimizeFiles.Print(plan.Source) is not { } sourceBefore)
+        {
+            return new FileOutcome(null, "It couldn't be read.");
+        }
+
         // Taken just before a swap, and on every record from then on: how the two files are known again afterward.
         (string? Source, string? Optimized) prints = default;
         OptimizeRecord Record(OptimizeState state, string? reason, long optimizedSize = 0, string? used = null, bool retry = false) => new(
@@ -144,6 +151,12 @@ public sealed class OptimizeRunner
         if (source.Marked || OptimizeRules.Rank(source.VideoCodec) >= OptimizeRules.Rank(settings.Codec))
         {
             return Save(Record(OptimizeState.NoSaving, "The file is already optimized."));
+        }
+
+        // The rules went by Jellyfin's record of the file, which can be behind the file itself.
+        if (OptimizeRules.Unfit(source) is { } unfit)
+        {
+            return Save(Record(OptimizeState.Failed, unfit));
         }
 
         if (OptimizeCommand.Unsupported(source, plan.Work) is { } unsupported)
@@ -192,6 +205,8 @@ public sealed class OptimizeRunner
             // picture size or format) and gets right what the card got wrong (a result that fails its checks).
             OptimizeEncoder[] attempts = choice.Fallback is { } fallback ? [encoder, fallback] : [encoder];
             OptimizeRecord? failed = null;
+            var whole = source;
+            var countSettled = source.VideoFrames is not null;
             foreach (var with in attempts)
             {
                 // Made a link since the run looked: nothing more is written or deleted through it.
@@ -230,18 +245,32 @@ public sealed class OptimizeRunner
                     continue;
                 }
 
+                // The new file as FFmpeg left it, before its checks: what passes them must be what's swapped in.
+                var written = (Size: OptimizeFiles.ActualSize(plan.Work), Print: OptimizeFiles.Print(plan.Work));
                 var (output, unprobed) = await ProbeAsync(ffprobe, plan.Work, cancellationToken).ConfigureAwait(false);
+
+                // The original's frames, counted once where its container keeps no count, so the new file's can be held
+                // against them. Only now: there's no call for it when the encode didn't get this far. The video's
+                // length alone doesn't show frames missing from the middle.
+                var uncounted = false;
+                if (!countSettled && output is not null)
+                {
+                    (var packets, var perhapsShort, uncounted) = await CountAsync(ffprobe, plan.Source, source.VideoOrdinal, stamp.Size, cancellationToken).ConfigureAwait(false);
+                    whole = source with { VideoFrames = packets, VideoFramesShort = perhapsShort };
+                    countSettled = !uncounted;
+                }
+
                 var decoded = output is null ? default : await DecodeAsync(ffmpeg, plan.Work, source.Seconds, progress, cancellationToken).ConfigureAwait(false);
-                if (OptimizeVerifier.Failure(OptimizeVerifier.Check(source, output, settings.Codec, decoded.Errors, decoded.Frames)) is { } failure)
+                if (OptimizeVerifier.Failure(OptimizeVerifier.Check(whole, output, settings.Codec, decoded.Errors, decoded.Frames)) is { } failure)
                 {
                     // A check that couldn't be run (the tool didn't start, or hung) says nothing about the file: it's
                     // tried again, where one that ran and failed is not.
-                    failed = Record(OptimizeState.Failed, $"The optimized file didn't pass its checks, so the original was kept. {failure}", used: with.Name, retry: unprobed || decoded.Unrun);
+                    failed = Record(OptimizeState.Failed, $"The optimized file didn't pass its checks, so the original was kept. {failure}", used: with.Name, retry: unprobed || decoded.Unrun || uncounted);
                     Log(with, plan, failed.Reason!);
                     continue;
                 }
 
-                return Swap(with);
+                return Swap(with, written);
             }
 
             return Save(failed!);
@@ -278,7 +307,7 @@ public sealed class OptimizeRunner
             return new FileOutcome(null, "The optimizer was turned off.");
         }
 
-        FileOutcome Swap(OptimizeEncoder used)
+        FileOutcome Swap(OptimizeEncoder used, (long? Size, string? Print) written)
         {
             // On the disk before anything is judged by it.
             if (!OptimizeFiles.Flush(plan.Work) && File.Exists(plan.Work))
@@ -297,6 +326,22 @@ public sealed class OptimizeRunner
             if (OptimizeFiles.Print(plan.Source) is not { } sourcePrint || OptimizeFiles.Print(plan.Work) is not { } optimizedPrint)
             {
                 return Save(Record(OptimizeState.Failed, "The files couldn't be read to tell them apart later, so the original was kept.", measured!.Value, used.Name, retry: true));
+            }
+
+            // Neither file is another one than was encoded from, and checked: tried again, as a file not yet tried.
+            if (written.Print is null && (written.Size is null || measured == written.Size))
+            {
+                return Save(Record(OptimizeState.Failed, "The optimized file couldn't be read when it was written, so it can't be shown to be the one that was checked. The original was kept.", measured!.Value, used.Name, retry: true));
+            }
+
+            if (measured != written.Size || !string.Equals(optimizedPrint, written.Print, StringComparison.Ordinal))
+            {
+                return Save(Record(OptimizeState.Failed, "The optimized file changed after it was checked, so the original was kept.", measured!.Value, used.Name, retry: true));
+            }
+
+            if (!string.Equals(sourcePrint, sourceBefore, StringComparison.Ordinal))
+            {
+                return Save(Record(OptimizeState.Failed, "The file changed while it was being optimized, so it was left as it is.", measured!.Value, used.Name, retry: true));
             }
 
             prints = (sourcePrint, optimizedPrint);
@@ -432,6 +477,17 @@ public sealed class OptimizeRunner
     {
         var result = await _tools.RunAsync(ffprobe, OptimizeCommand.Probe(path), null, ProbeLimit, cancellationToken).ConfigureAwait(false);
         return (result.Ok ? OptimizeProbe.Parse(result.Output) : null, result.ExitCode < 0 || result.Stalled);
+    }
+
+    /// <summary>How many packets a file's video has (null when ffprobe couldn't say), whether it met errors on the
+    /// way, so that the count may be short, and whether it never got to say: it didn't start, or hung. It prints
+    /// nothing until it has read the whole file, so the wait allowed grows with the file.</summary>
+    private async Task<(long? Packets, bool PerhapsShort, bool Unrun)> CountAsync(string ffprobe, string path, int videoOrdinal, long size, CancellationToken cancellationToken)
+    {
+        const double SlowestBytesPerSecond = 20d * 1024 * 1024;
+        var limit = ProbeLimit + TimeSpan.FromSeconds(size / SlowestBytesPerSecond);
+        var result = await _tools.RunAsync(ffprobe, OptimizeCommand.CountFrames(path, videoOrdinal), null, limit, cancellationToken).ConfigureAwait(false);
+        return (result.Ok ? OptimizeProbe.Packets(result.Output) : null, result.ErrorLines > 0, result.ExitCode < 0 || result.Stalled);
     }
 
     /// <summary>What a full decode found: how many errors it printed (null when it didn't run to the end), how many

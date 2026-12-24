@@ -99,6 +99,33 @@ public sealed class OptimizeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task AnOriginalPastItsDays_IsKept_WhileOptimizedFilesGoToAnotherFolder()
+    {
+        _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var original = _h.Journal.All().Single().Original!;
+        _h.Time.Advance(TimeSpan.FromDays(60));
+
+        // The page offers no days to choose here, and says nothing is deleted.
+        _h.Config = new PluginConfiguration
+        {
+            OptimizeEnabled = true,
+            OptimizeOriginalsDays = 30,
+            OptimizeLocation = OptimizeSettings.InFolder,
+            OptimizeFolder = Path.Combine(_h.Library.Base, "Optimized"),
+        };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'O', TempLibrary.First(original));
+        Assert.True(_h.Journal.All().Single().OriginalKept);
+
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeOriginalsDays = 30 };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.False(File.Exists(original));
+    }
+
+    [Fact]
     public async Task AnOriginalPastItsDays_IsStillKeptWhenItsOptimizedFileIsGone()
     {
         var film = _h.Film();

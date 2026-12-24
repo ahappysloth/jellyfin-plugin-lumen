@@ -92,6 +92,8 @@ export function skipLabel(reason: string, codec: string): string {
       return 'HDR and Dolby Vision';
     case 'Interlaced':
       return 'Interlaced video';
+    case 'ProgramStream':
+      return 'DVD-style files (VOB, MPG) and disc images';
     case 'TooSmall':
       return 'Under 200 MB';
     case 'HighBitDepth':
@@ -457,9 +459,11 @@ export function OptimizeSettings({
             <Field
               label="Originals"
               hint={
-                settings.location === 'folder'
-                  ? 'In another folder the originals stay in your library, so there’s nothing to delete.'
-                  : 'The original is what Undo puts back. Space is only freed once it’s deleted.'
+                settings.location !== 'folder'
+                  ? 'The original is what Undo puts back. Space is only freed once it’s deleted.'
+                  : (status?.Totals.OriginalsKept ?? 0) - heldCount > 0
+                    ? `In another folder the originals stay in your library, so there’s nothing to delete. The ones kept from before stay until you delete them yourself${heldCount > 0 ? ', apart from those already set to be deleted' : ''}.`
+                    : 'In another folder the originals stay in your library, so there’s nothing to delete.'
               }
             >
               <Dropdown

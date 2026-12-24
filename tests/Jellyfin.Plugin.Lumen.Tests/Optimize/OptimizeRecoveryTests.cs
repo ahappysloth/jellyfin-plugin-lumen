@@ -640,7 +640,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
     {
         var hidden = Path.Combine(_library.Root, ".lumen");
         var elsewhere = Path.Combine(_library.Base, "elsewhere");
-        var theirs = Path.Combine(elsewhere, "jellyfin.db");
+        var theirs = Path.Combine(elsewhere, "0123456789abcdef0123456789abcdef.mkv");
         TempLibrary.Write(theirs, 50);
         Directory.CreateDirectory(hidden);
         Directory.CreateSymbolicLink(Path.Combine(hidden, "work"), elsewhere);
@@ -653,7 +653,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
     public void Sweep_NeverClearsThroughALinkedLumenFolder()
     {
         var elsewhere = Path.Combine(_library.Base, "elsewhere");
-        var theirs = Path.Combine(elsewhere, "work", "theirs.mkv");
+        var theirs = Path.Combine(elsewhere, "work", "0123456789abcdef0123456789abcdef.mkv");
         TempLibrary.Write(theirs, 50);
         var hidden = Path.Combine(_library.Root, ".lumen");
         Directory.CreateSymbolicLink(hidden, elsewhere);
@@ -741,20 +741,43 @@ public sealed class OptimizeRecoveryTests : IDisposable
         Assert.Null(OptimizeFiles.Link(plan.Hidden, plan.Original!));
     }
 
+    [Theory]
+    [InlineData("holiday.mkv")]
+    [InlineData("undo-holiday.mkv")]
+    [InlineData("0123456789abcdef0123456789abcde.mkv")]
+    [InlineData("0123456789abcdef0123456789abcdef0.mkv")]
+    [InlineData("0123456789ABCDEF0123456789ABCDEF.mkv")]
+    [InlineData("0123456789abcdef0123456789abcdeg.mkv")]
+    [InlineData("undo-undo-0123456789abcdef0123456789abcdef.mkv")]
+    [InlineData("copy of 0123456789abcdef0123456789abcdef.mkv")]
+    [InlineData("0123456789abcdef0123456789abcdef")]
+    [InlineData("0123456789abcdef0123456789abcdef.db")]
+    [InlineData("0123456789abcdef0123456789abcdef.mkv.part")]
+    public void Sweep_LeavesAFileThatIsNotNamedLikeLumensOwn(string name)
+    {
+        var hidden = Path.Combine(_library.Root, ".lumen");
+        var theirs = Path.Combine(hidden, "work", name);
+        TempLibrary.Write(theirs, 300);
+
+        Assert.Equal(0, OptimizeFiles.Sweep(hidden, new HashSet<string>()));
+        Assert.True(File.Exists(theirs));
+    }
+
     // Leftovers.
     [Fact]
     public void Sweep_ClearsLeftoverWorkFiles_ButNotThoseOfJobsStillOpen()
     {
         var hidden = Path.Combine(_library.Root, ".lumen");
-        var open = Path.Combine(hidden, "work", "open.mkv");
+        var open = Path.Combine(hidden, "work", "0123456789abcdef0123456789abcdef.mkv");
         TempLibrary.Write(open, 400);
-        TempLibrary.Write(Path.Combine(hidden, "work", "crashed.mkv"), 300);
-        TempLibrary.Write(Path.Combine(hidden, "work", "undo-old.mkv"), 300);
+        TempLibrary.Write(Path.Combine(hidden, "work", "fedcba9876543210fedcba9876543210.mkv"), 300);
+        TempLibrary.Write(Path.Combine(hidden, "work", "undo-00112233445566778899aabbccddeeff.mp4"), 300);
+        TempLibrary.Write(Path.Combine(hidden, "work", "aabbccddeeff00112233445566778899.MKV"), 300);
         TempLibrary.Write(Path.Combine(hidden, "originals", "Heat (1995)", "Heat (1995).mkv"), 1000);
 
         var gone = OptimizeFiles.Sweep(hidden, new HashSet<string> { open });
 
-        Assert.Equal(2, gone);
+        Assert.Equal(3, gone);
         Assert.Equal([open], Directory.EnumerateFiles(Path.Combine(hidden, "work")));
         Assert.True(File.Exists(Path.Combine(hidden, "originals", "Heat (1995)", "Heat (1995).mkv")));
         Assert.Equal(0, OptimizeFiles.Sweep(Path.Combine(_library.Base, "nowhere"), new HashSet<string>()));

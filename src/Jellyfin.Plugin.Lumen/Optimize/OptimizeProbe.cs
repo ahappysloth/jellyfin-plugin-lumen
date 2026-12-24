@@ -33,8 +33,22 @@ public sealed record MediaFacts(
     /// <summary>Gets the main video stream's frame count, where the container keeps one; null when it doesn't.</summary>
     public long? VideoFrames { get; init; }
 
+    /// <summary>Gets a value indicating whether that count may fall short of the truth (it was made by reading the
+    /// file, and met errors): enough to show frames are missing from a copy, not to show they're all there.</summary>
+    public bool VideoFramesShort { get; init; }
+
     /// <summary>Gets each subtitle track's codec, in order.</summary>
     public IReadOnlyList<string> SubtitleCodecs { get; init; } = [];
+
+    /// <summary>Gets a value indicating whether the main video is interlaced, by its field order.</summary>
+    public bool Interlaced { get; init; }
+
+    /// <summary>Gets a value indicating whether the main video is HDR or Dolby Vision, by its transfer curve or the
+    /// metadata it carries.</summary>
+    public bool Hdr { get; init; }
+
+    /// <summary>Gets a value indicating whether the container is an MPEG program stream, whatever the file is called.</summary>
+    public bool ProgramStream { get; init; }
 }
 
 /// <summary>Reads ffprobe's JSON (<see cref="OptimizeCommand.Probe"/>) into <see cref="MediaFacts"/>. Pure.</summary>
@@ -60,6 +74,7 @@ public static partial class OptimizeProbe
             int videoStreams = 0, videoOrdinal = 0;
             double? videoSeconds = null;
             long? videoFrames = null;
+            bool interlaced = false, hdr = false;
             foreach (var stream in streams.EnumerateArray())
             {
                 var codec = Text(stream, "codec_name") ?? string.Empty;
@@ -74,6 +89,8 @@ public static partial class OptimizeProbe
                         bitDepth = Depth(Text(stream, "pix_fmt"), Number(stream, "bits_per_raw_sample"));
                         videoSeconds = Seconds(Text(stream, "duration")) ?? Clock(Tag(stream, "DURATION"));
                         videoFrames = long.TryParse(Text(stream, "nb_frames"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var frames) && frames > 0 ? frames : null;
+                        interlaced = Text(stream, "field_order") is "tt" or "bb" or "tb" or "bt";
+                        hdr = Text(stream, "color_transfer") is "smpte2084" or "arib-std-b67" || HdrSideData(stream);
                         break;
                     case "video":
                         videoStreams++;
@@ -89,9 +106,13 @@ public static partial class OptimizeProbe
 
             double? seconds = null;
             var marked = false;
+            var programStream = false;
             if (root.TryGetProperty("format", out var format) && format.ValueKind == JsonValueKind.Object)
             {
                 seconds = Seconds(Text(format, "duration"));
+
+                // "mpeg" is the program stream; a transport stream is "mpegts", which names its tracks up front.
+                programStream = (Text(format, "format_name") ?? string.Empty).Split(',').Contains("mpeg", StringComparer.OrdinalIgnoreCase);
                 if (format.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Object)
                 {
                     // ffprobe reports tag keys in whatever case the container kept them.
@@ -107,7 +128,30 @@ public static partial class OptimizeProbe
                 VideoSeconds = videoSeconds,
                 VideoFrames = videoFrames,
                 SubtitleCodecs = subtitles,
+                Interlaced = interlaced,
+                Hdr = hdr,
+                ProgramStream = programStream,
             };
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The packet count from ffprobe's JSON for <see cref="OptimizeCommand.CountFrames"/>; null when it has
+    /// none.</summary>
+    public static long? Packets(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("streams", out var streams) && streams.ValueKind == JsonValueKind.Array
+                && streams.GetArrayLength() == 1
+                && long.TryParse(Text(streams[0], "nb_read_packets"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var packets) && packets > 0
+                ? packets
+                : null;
         }
         catch (JsonException)
         {
@@ -174,6 +218,14 @@ public static partial class OptimizeProbe
         stream.TryGetProperty("disposition", out var disposition)
         && disposition.ValueKind == JsonValueKind.Object
         && Number(disposition, "attached_pic") == 1;
+
+    /// <summary>Whether a video stream carries HDR10, HDR10+ or Dolby Vision metadata (ffprobe's
+    /// <c>side_data_list</c>): Dolby Vision profile 5 says nothing of itself in its transfer curve.</summary>
+    private static bool HdrSideData(JsonElement stream) =>
+        stream.TryGetProperty("side_data_list", out var list) && list.ValueKind == JsonValueKind.Array
+        && list.EnumerateArray().Any(d => d.ValueKind == JsonValueKind.Object && Text(d, "side_data_type") is { } type
+            && (type.Contains("DOVI", StringComparison.OrdinalIgnoreCase) || type.Contains("Mastering display", StringComparison.OrdinalIgnoreCase)
+                || type.Contains("Content light", StringComparison.OrdinalIgnoreCase) || type.Contains("HDR Dynamic", StringComparison.OrdinalIgnoreCase)));
 
     private static string? Text(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

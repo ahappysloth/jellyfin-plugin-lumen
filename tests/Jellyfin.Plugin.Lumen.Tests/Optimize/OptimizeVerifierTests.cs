@@ -6,7 +6,7 @@ namespace Jellyfin.Plugin.Lumen.Tests.Optimize;
 public class OptimizeVerifierTests
 {
     private static readonly MediaFacts Source = new(7200, "h264", 1920, 1080, 8, ["eac3", "aac"], 2, false);
-    private static readonly MediaFacts Good = Source with { VideoCodec = "hevc", Marked = true };
+    private static readonly MediaFacts Good = Source with { VideoCodec = "hevc", Marked = true, VideoSeconds = 7200 };
 
     [Theory]
     [InlineData(1000L, 400L, SizeVerdict.Smaller)]

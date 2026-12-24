@@ -73,6 +73,15 @@ internal sealed class FakeTools : IOptimizeTools
     /// <summary>How many video frames the decode check counts; null when it doesn't say.</summary>
     public long? DecodeFrames { get; set; }
 
+    /// <summary>How many video packets ffprobe counts in a source; null when it can't say.</summary>
+    public long? SourcePackets { get; set; }
+
+    /// <summary>Whether the packet count never starts (as opposed to running and giving no count).</summary>
+    public bool CountNeverStarts { get; set; }
+
+    /// <summary>Whether the packet count gives its number having met errors on the way.</summary>
+    public bool CountMeetsErrors { get; set; }
+
     /// <summary>Whether ffprobe on a source never starts (as opposed to reading it and finding nothing).</summary>
     public bool ProbeNeverStarts { get; set; }
 
@@ -90,7 +99,7 @@ internal sealed class FakeTools : IOptimizeTools
 
     public static string Json(string codec, double seconds = 120, int width = 1920, int height = 1080, bool marked = false, string audio = "aac", string subtitle = "subrip") =>
         "{\"streams\":["
-        + $"{{\"codec_type\":\"video\",\"codec_name\":\"{codec}\",\"width\":{width},\"height\":{height},\"pix_fmt\":\"yuv420p\"}},"
+        + $"{{\"codec_type\":\"video\",\"codec_name\":\"{codec}\",\"width\":{width},\"height\":{height},\"duration\":\"{seconds.ToString(CultureInfo.InvariantCulture)}\",\"pix_fmt\":\"yuv420p\"}},"
         + $"{{\"codec_type\":\"audio\",\"codec_name\":\"{audio}\"}},"
         + $"{{\"codec_type\":\"subtitle\",\"codec_name\":\"{subtitle}\"}}],"
         + $"\"format\":{{\"duration\":\"{seconds.ToString(CultureInfo.InvariantCulture)}\""
@@ -104,6 +113,18 @@ internal sealed class FakeTools : IOptimizeTools
         lock (Calls)
         {
             Calls.Add(args);
+        }
+
+        if (program == Ffprobe && args.Contains("-count_packets"))
+        {
+            if (CountNeverStarts)
+            {
+                return new ToolResult(-1, string.Empty, "ffprobe couldn't be started", 0, false);
+            }
+
+            return SourcePackets is { } packets
+                ? new ToolResult(0, $"{{\"streams\":[{{\"nb_read_packets\":\"{packets.ToString(CultureInfo.InvariantCulture)}\"}}]}}", CountMeetsErrors ? "Error reading packet" : string.Empty, CountMeetsErrors ? 1 : 0, false)
+                : new ToolResult(1, string.Empty, "Invalid data found when processing input", 1, false);
         }
 
         if (program == Ffprobe)

@@ -66,6 +66,46 @@ public sealed class OptimizeRunnerTests : IDisposable
         Assert.Equal(1400, outcome.Record!.OptimizedSize);
     }
 
+    [Theory]
+    [InlineData(300)]
+    [InlineData(900)]
+    public async Task ANewFileThatIsNoLongerTheOneThatWasChecked_IsNotSwappedIn(int changedTo)
+    {
+        var film = _h.Film();
+        _h.Tools.WorkSize = _ => 900;
+
+        // Smaller than the original either way, so only its being another file than the one checked stops it.
+        _h.Tools.DuringDecode = () => TempLibrary.Write(_h.Tools.Calls.Single(c => c.Contains("-c:v:0"))[^1], changedTo, (byte)'X');
+
+        var outcome = await Run(film);
+
+        AssertFailed(outcome, film, "changed after it was checked");
+        Assert.True(outcome.Record!.Retry);
+    }
+
+    [Fact]
+    public async Task AnOriginalSwappedForAnotherOfTheSameSizeAndDateDuringTheEncode_IsLeftAlone()
+    {
+        // What a sync or an import that keeps dates does: the size and the date say nothing has changed.
+        var film = _h.Film();
+        var dated = File.GetLastWriteTimeUtc(film.Path!);
+        _h.Tools.DuringEncode = () =>
+        {
+            TempLibrary.Write(film.Path!, 1000, (byte)'Z');
+            File.SetLastWriteTimeUtc(film.Path!, dated);
+        };
+
+        var outcome = await Run(film);
+
+        Assert.Equal((OptimizeState.Failed, true), (outcome.Record!.State, outcome.Record.Retry));
+        Assert.Contains("changed while it was being optimized", outcome.Record.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain(_h.Journal.Saves, s => s.State is OptimizeState.Swapping or OptimizeState.Done);
+        Assert.Equal((byte)'Z', TempLibrary.First(film.Path!));
+        Assert.Equal(dated, File.GetLastWriteTimeUtc(film.Path!));
+        Assert.False(Directory.Exists(Path.Combine(_h.Library.Root, ".lumen", "originals")));
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(_h.Library.Root, ".lumen", "work")));
+    }
+
     [Fact]
     public async Task AnEqualFile_IsDiscarded_TheOriginalStays_AndNoSavingIsReported()
     {
