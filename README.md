@@ -70,7 +70,9 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   and Lumen never deletes that original by itself; **Delete kept originals** names those titles and their files (ten at
   a time) and asks about them separately, since Lumen hasn't checked the file that's there now. Only the ones named
   are deleted, and not at once: Lumen keeps each one more day, then deletes it at its next nightly run only if the
-  file you were asked about is still the one in the library. Until then **Keep them after all** takes it back; and
+  file you were asked about is still the one in the library. Until then **Keep them after all** takes it back (if
+  Lumen can't save that to its history, it leaves a `keep-…` note in that library folder's `.lumen` folder instead,
+  or tells you when it can't do that either, and deletes nothing held while its history can't be written); and
   if that file goes missing or changes in the meantime (an import that fell through), the original is kept, and
   once nothing is in its place Undo can put it back. Keep the ones you're asked about and the next ask moves on to the ones after them.
   Where `.lumen` is on a different disk from the file, a move is a copy, and the first file is removed only once the

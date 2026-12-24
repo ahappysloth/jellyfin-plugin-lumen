@@ -522,7 +522,10 @@ public sealed class OptimizeServiceTests : IDisposable
         _h.Config = new PluginConfiguration { OptimizeEnabled = false };
         _h.Journal.Fails = _ => true;
 
+        // No note can be left either: only memory keeps it, and the admin is told how long that lasts.
+        Directory.CreateDirectory(OptimizeFiles.KeepNote(record));
         Assert.Contains("until Jellyfin restarts", _h.Service.KeepHeld(), StringComparison.Ordinal);
+        Directory.Delete(OptimizeFiles.KeepNote(record));
 
         // Still held on record, and past its day with the same file in the library: not deleted all the same.
         _h.Time.Advance(TimeSpan.FromDays(2));
@@ -540,6 +543,502 @@ public sealed class OptimizeServiceTests : IDisposable
         _h.Time.Advance(TimeSpan.FromDays(2));
         await _h.Service.RunAsync(_progress, CancellationToken.None);
         Assert.False(File.Exists(record.Original));
+    }
+
+    [Fact]
+    public async Task KeepingAfterAll_ThatCannotBeWritten_StillKeepsTheOriginal_AfterJellyfinRestarts()
+    {
+        var (ronin, record, _) = await HeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Journal.Fails = _ => true;
+
+        var told = _h.Service.KeepHeld();
+
+        Assert.Contains("left a note", told, StringComparison.Ordinal);
+        Assert.DoesNotContain("until Jellyfin restarts", told, StringComparison.Ordinal);
+        Assert.True(File.Exists(OptimizeFiles.KeepNote(record)));
+
+        // The disk is put right and Jellyfin restarted: the history still says held, the day is over, and the file
+        // agreed for is still the one in the library.
+        _h.Journal.Fails = null;
+        var restarted = _h.Restarted();
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        Assert.True(_h.Journal.Find(record.Id)!.Held);
+        await restarted.RunAsync(_progress, CancellationToken.None);
+
+        var after = _h.Journal.Find(record.Id)!;
+        Assert.Equal((true, false, null), (after.OriginalKept, after.Held, after.ReplacedSeen));
+        Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
+        Assert.Equal((byte)'U', TempLibrary.First(ronin.Path!));
+        Assert.False(File.Exists(OptimizeFiles.KeepNote(record)));
+
+        // And it stays kept at the runs after that, the note having gone.
+        await restarted.RunAsync(_progress, CancellationToken.None);
+        Assert.True(File.Exists(record.Original));
+    }
+
+    [Fact]
+    public async Task AnOriginalNotedAsKept_IsHeldAndDeleted_WhenAgreedToAfreshAfterARestart()
+    {
+        var (_, record, asked) = await HeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Journal.Fails = _ => true;
+        Assert.NotNull(_h.Service.KeepHeld());
+        _h.Journal.Fails = null;
+        var restarted = _h.Restarted();
+
+        Assert.Equal(1, restarted.HoldReplaced([asked]).Held);
+
+        Assert.False(File.Exists(OptimizeFiles.KeepNote(record)));
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        await restarted.RunAsync(_progress, CancellationToken.None);
+        Assert.False(File.Exists(record.Original));
+    }
+
+    [Fact]
+    public async Task AgreeingAfresh_SaysTheOriginalStaysKept_WhenTheNoteCannotBeRemoved()
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            return;
+        }
+
+        var (_, record, asked) = await HeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Journal.Fails = _ => true;
+        Assert.NotNull(_h.Service.KeepHeld());
+        _h.Journal.Fails = null;
+        var restarted = _h.Restarted();
+
+        // Lumen's folder lets nothing be removed from it just now.
+        var hidden = Path.GetDirectoryName(OptimizeFiles.KeepNote(record))!;
+        var mode = File.GetUnixFileMode(hidden);
+        File.SetUnixFileMode(hidden, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var answer = restarted.HoldReplaced([asked]);
+
+            Assert.Equal(0, answer.Held);
+            Assert.Contains("stays kept", Assert.Single(answer.Problems), StringComparison.Ordinal);
+            _h.Time.Advance(TimeSpan.FromDays(2));
+            await restarted.RunAsync(_progress, CancellationToken.None);
+            Assert.True(File.Exists(record.Original));
+        }
+        finally
+        {
+            File.SetUnixFileMode(hidden, mode);
+        }
+    }
+
+    [Fact]
+    public async Task AHeldOriginalPastItsDay_IsNotDeleted_WhileTheHistoryCannotBeWritten()
+    {
+        // A history that takes no write may have missed a "keep after all" before a restart: so no held original goes.
+        var (_, record, _) = await HeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        _h.Journal.Fails = _ => true;
+
+        await _h.Restarted().RunAsync(_progress, CancellationToken.None);
+
+        Assert.True(File.Exists(record.Original));
+        Assert.True(_h.Journal.Find(record.Id)!.Held);
+
+        _h.Journal.Fails = null;
+        await _h.Restarted().RunAsync(_progress, CancellationToken.None);
+        Assert.False(File.Exists(record.Original));
+        Assert.NotNull(_h.Journal.Find(record.Id)!.OriginalDeletedAt);
+    }
+
+    [Fact]
+    public async Task TheDeleteItself_LeavesAnOriginalNotedAsKept()
+    {
+        // The run reads the note before it gets this far; the delete reads it again, under the files' lock.
+        var (_, record, _) = await HeldAsync();
+        var held = _h.Journal.Find(record.Id)!;
+        Assert.True(OptimizeFiles.NoteKept(held));
+
+        Assert.Contains("kept after all", OptimizeFiles.DeleteOriginal(held, held.ReplacedSeen), StringComparison.Ordinal);
+        Assert.True(File.Exists(record.Original));
+
+        Assert.True(OptimizeFiles.ForgetKept(held));
+        Assert.Null(OptimizeFiles.DeleteOriginal(held, held.ReplacedSeen));
+        Assert.False(File.Exists(record.Original));
+    }
+
+    [Fact]
+    public async Task AFileGoneFromTheLibrary_EndsTheAgreement_ThoughTheDayIsOverAndTheHistoryCannotBeWritten()
+    {
+        // Nothing is deleted while the history takes no write; the file agreed for being gone is still seen then.
+        var (ronin, record, _) = await HeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        File.Delete(ronin.Path!);
+        _h.Journal.Fails = _ => true;
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.True(_h.Journal.Find(record.Id)!.Held);
+
+        // The same file is back and the history writable, Jellyfin having restarted.
+        TempLibrary.Write(ronin.Path!, 700, (byte)'U');
+        _h.Journal.Fails = null;
+        Assert.True(File.Exists(OptimizeFiles.KeepNote(record)));
+        await _h.Restarted().RunAsync(_progress, CancellationToken.None);
+
+        var after = _h.Journal.Find(record.Id)!;
+        Assert.Equal((true, false), (after.OriginalKept, after.Held));
+        Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
+        Assert.False(File.Exists(OptimizeFiles.KeepNote(record)));
+    }
+
+    [Fact]
+    public async Task AnOriginalARunKeptAfterAllButCouldNotWrite_StaysKept_AfterJellyfinRestarts()
+    {
+        var (ronin, record, _) = await HeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        File.Delete(ronin.Path!);
+        _h.Journal.Fails = _ => true;
+        _h.Time.Advance(TimeSpan.FromHours(1));
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.True(_h.Journal.Find(record.Id)!.Held);
+
+        // The same file is back, the day is over, the record still says held, and nothing is remembered.
+        TempLibrary.Write(ronin.Path!, 700, (byte)'U');
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        _h.Journal.Fails = null;
+        await _h.Restarted().RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((true, false), (_h.Journal.Find(record.Id)!.OriginalKept, _h.Journal.Find(record.Id)!.Held));
+        Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
+    }
+
+    [Fact]
+    public async Task AHistoryThatStopsTakingWritesPartWay_StopsTheDeletesThere()
+    {
+        var (first, second) = await TwoHeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Time.Advance(TimeSpan.FromDays(2));
+
+        // The write before the first delete is taken; none after it is.
+        var writes = 0;
+        _h.Journal.Fails = _ => ++writes > 1;
+        await _h.Restarted().RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal(1, new[] { first, second }.Count(r => File.Exists(r.Original)));
+
+        _h.Journal.Fails = null;
+        await _h.Restarted().RunAsync(_progress, CancellationToken.None);
+        Assert.DoesNotContain(new[] { first, second }, r => File.Exists(r.Original));
+    }
+
+    [Fact]
+    public async Task AHistoryThatStartsTakingWritesPartWay_DeletesOnlyFromThere()
+    {
+        var (first, second) = await TwoHeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Time.Advance(TimeSpan.FromDays(2));
+
+        // The write before the first delete is refused; the ones after it are taken.
+        var writes = 0;
+        _h.Journal.Fails = _ => ++writes == 1;
+        await _h.Restarted().RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal(1, new[] { first, second }.Count(r => File.Exists(r.Original)));
+        Assert.Equal(1, _h.Journal.All().Count(r => r.Held));
+    }
+
+    [Fact]
+    public async Task KeepingAfterAll_NamesTheOnesItCouldLeaveNoNoteFor()
+    {
+        // The first one's note can't be left; the one after it is tried all the same.
+        var (first, second) = await TwoHeldAsync();
+        Assert.Equal(first.Id, _h.Journal.All().First(r => r.Held).Id);
+        _h.Journal.Fails = _ => true;
+        Directory.CreateDirectory(OptimizeFiles.KeepNote(first));
+
+        var told = _h.Service.KeepHeld();
+
+        Assert.Contains($"couldn't leave one for {first.Final}, kept only until Jellyfin restarts", told, StringComparison.Ordinal);
+        Assert.DoesNotContain(second.Final, told, StringComparison.Ordinal);
+        Assert.True(File.Exists(OptimizeFiles.KeepNote(second)));
+    }
+
+    [Fact]
+    public async Task AgreeingAfresh_KeepsTheOriginal_WhenWhatIsAtTheNotesPathIsNoFileAndCannotBeRemoved()
+    {
+        var (_, record, asked) = await HeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Journal.Fails = _ => true;
+        Directory.CreateDirectory(OptimizeFiles.KeepNote(record));
+        Assert.Contains("until Jellyfin restarts", _h.Service.KeepHeld(), StringComparison.Ordinal);
+        _h.Journal.Fails = null;
+        var restarted = _h.Restarted();
+
+        var answer = restarted.HoldReplaced([asked]);
+
+        Assert.Equal(0, answer.Held);
+        Assert.Contains("stays kept", Assert.Single(answer.Problems), StringComparison.Ordinal);
+
+        // And kept it stays once what was in the way has gone, Jellyfin having restarted: no agreement was written.
+        Directory.Delete(OptimizeFiles.KeepNote(record));
+        Assert.False(_h.Journal.Find(record.Id)!.Held);
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        await _h.Restarted().RunAsync(_progress, CancellationToken.None);
+        Assert.True(File.Exists(record.Original));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AKeepTheHistoryCouldNotTake_IsStillShownAsHeld_SoItCanBePressedAgain(bool noted)
+    {
+        // The page goes by the history, whether a note was left or not even that: its button stays to press again.
+        var (_, record, _) = await HeldAsync();
+        _h.Journal.Fails = _ => true;
+        if (!noted)
+        {
+            Directory.CreateDirectory(OptimizeFiles.KeepNote(record));
+        }
+
+        Assert.Contains(noted ? "Press this again once this is fixed" : "Try again once this is fixed", _h.Service.KeepHeld(), StringComparison.Ordinal);
+
+        Assert.Equal(1, _h.Service.Status().Totals.OriginalsHeld);
+        if (!noted)
+        {
+            Directory.Delete(OptimizeFiles.KeepNote(record));
+        }
+
+        _h.Journal.Fails = null;
+        Assert.Null(_h.Service.KeepHeld());
+        Assert.Equal(0, _h.Service.Status().Totals.OriginalsHeld);
+        Assert.False(_h.Journal.Find(record.Id)!.Held);
+        Assert.False(File.Exists(OptimizeFiles.KeepNote(record)));
+    }
+
+    [Fact]
+    public async Task AgreeingAfresh_SaysHowLongItStaysKept_WhenNeitherTheNoteNorTheHistoryCanBeChanged()
+    {
+        var (_, record, asked) = await HeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Journal.Fails = _ => true;
+        Directory.CreateDirectory(OptimizeFiles.KeepNote(record));
+        Assert.NotNull(_h.Service.KeepHeld());
+
+        // Jellyfin has restarted since. The fresh agreement is written; taking it back again, the note's path not
+        // having come free, is not.
+        var restarted = _h.Restarted();
+        var writes = 0;
+        _h.Journal.Fails = _ => ++writes > 1;
+        var answer = restarted.HoldReplaced([asked]);
+
+        Assert.Equal(0, answer.Held);
+        Assert.Contains("only until Jellyfin restarts", Assert.Single(answer.Problems), StringComparison.Ordinal);
+
+        // With Jellyfin still running it is kept, whatever was at the note's path having gone.
+        Directory.Delete(OptimizeFiles.KeepNote(record));
+        _h.Journal.Fails = null;
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        await restarted.RunAsync(_progress, CancellationToken.None);
+        Assert.True(File.Exists(record.Original));
+        Assert.False(_h.Journal.Find(record.Id)!.Held);
+    }
+
+    [Fact]
+    public async Task AnUndo_SaysSo_WhenTheHistoryRefusesTheWrite()
+    {
+        var (ronin, record, _) = await HeldAsync();
+        File.Delete(ronin.Path!);
+        _h.Journal.Fails = _ => true;
+        _h.Journal.Refused = true;
+
+        var (found, problem) = _h.Service.Undo(record.Id);
+
+        Assert.True(found);
+        Assert.NotNull(problem);
+        Assert.True(File.Exists(record.Original));
+    }
+
+    [Fact]
+    public async Task ANoteThatCannotBeLookedFor_CountsAsThere()
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            return;
+        }
+
+        var (_, record, _) = await HeldAsync();
+        Assert.False(OptimizeFiles.KeptByNote(record));
+        var hidden = Path.GetDirectoryName(OptimizeFiles.KeepNote(record))!;
+        var mode = File.GetUnixFileMode(hidden);
+        File.SetUnixFileMode(hidden, UnixFileMode.None);
+        try
+        {
+            Assert.True(OptimizeFiles.KeptByNote(record));
+        }
+        finally
+        {
+            File.SetUnixFileMode(hidden, mode);
+        }
+    }
+
+    [Fact]
+    public async Task ANote_IsNotRemovedThroughALumenFolderThatBecameALink()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var (_, record, _) = await HeldAsync();
+        Assert.True(OptimizeFiles.NoteKept(record));
+        var hidden = Path.GetDirectoryName(OptimizeFiles.KeepNote(record))!;
+        var elsewhere = hidden + "-elsewhere";
+        Directory.Move(hidden, elsewhere);
+        Directory.CreateSymbolicLink(hidden, elsewhere);
+
+        Assert.False(OptimizeFiles.ForgetKept(record));
+
+        Assert.True(File.Exists(Path.Combine(elsewhere, Path.GetFileName(OptimizeFiles.KeepNote(record)))));
+    }
+
+    [Fact]
+    public async Task AnUndo_TakesTheNoteAwayWithTheAgreement()
+    {
+        var (ronin, record, _) = await HeldAsync();
+        _h.Journal.Fails = _ => true;
+        Assert.NotNull(_h.Service.KeepHeld());
+        _h.Journal.Fails = null;
+        Assert.True(File.Exists(OptimizeFiles.KeepNote(record)));
+        File.Delete(ronin.Path!);
+
+        Assert.Null(_h.Service.Undo(record.Id).Problem);
+
+        Assert.False(File.Exists(OptimizeFiles.KeepNote(record)));
+        Assert.Equal((byte)'O', TempLibrary.First(ronin.Path!));
+    }
+
+    [Fact]
+    public async Task ANote_GoesWithTheAgreement_WhenARunFindsTheOriginalGone()
+    {
+        var (_, record, _) = await HeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Journal.Fails = _ => true;
+        Assert.NotNull(_h.Service.KeepHeld());
+        _h.Journal.Fails = null;
+        File.Delete(record.Original!);
+
+        await _h.Restarted().RunAsync(_progress, CancellationToken.None);
+
+        Assert.False(_h.Journal.Find(record.Id)!.OriginalKept);
+        Assert.False(File.Exists(OptimizeFiles.KeepNote(record)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANote_OutlastsARunAfterARestartThatStillCannotWriteTheHistory(bool refused)
+    {
+        var (_, record, _) = await HeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Journal.Fails = _ => true;
+        _h.Journal.Refused = refused;
+        Assert.Contains("left a note", _h.Service.KeepHeld(), StringComparison.Ordinal);
+        _h.Time.Advance(TimeSpan.FromDays(2));
+
+        // The run ends as any other does, whichever way the history refuses the write.
+        await _h.Restarted().RunAsync(_progress, CancellationToken.None);
+
+        Assert.True(File.Exists(OptimizeFiles.KeepNote(record)));
+        Assert.True(File.Exists(record.Original));
+
+        _h.Journal.Fails = null;
+        await _h.Restarted().RunAsync(_progress, CancellationToken.None);
+        Assert.Equal((true, false), (_h.Journal.Find(record.Id)!.OriginalKept, _h.Journal.Find(record.Id)!.Held));
+        Assert.False(File.Exists(OptimizeFiles.KeepNote(record)));
+    }
+
+    [Fact]
+    public async Task KeepingAfterAllAgain_OnceTheHistoryTakesIt_TakesTheNoteAway()
+    {
+        var (_, record, _) = await HeldAsync();
+        _h.Journal.Fails = _ => true;
+        Assert.NotNull(_h.Service.KeepHeld());
+        _h.Journal.Fails = null;
+
+        Assert.Null(_h.Restarted().KeepHeld());
+
+        Assert.False(_h.Journal.Find(record.Id)!.Held);
+        Assert.False(File.Exists(OptimizeFiles.KeepNote(record)));
+    }
+
+    [Fact]
+    public async Task AgreeingAfresh_ThatCannotBeWritten_LeavesTheNoteAndTheOriginal()
+    {
+        var (_, record, asked) = await HeldAsync();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Journal.Fails = _ => true;
+        Assert.NotNull(_h.Service.KeepHeld());
+        var restarted = _h.Restarted();
+
+        var answer = restarted.HoldReplaced([asked]);
+
+        Assert.Equal(0, answer.Held);
+        Assert.True(File.Exists(OptimizeFiles.KeepNote(record)));
+        _h.Journal.Fails = null;
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        await restarted.RunAsync(_progress, CancellationToken.None);
+        Assert.True(File.Exists(record.Original));
+    }
+
+    [Fact]
+    public async Task ANote_IsNotLeftThroughALumenFolderThatBecameALink()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var (_, record, _) = await HeldAsync();
+        var hidden = Path.GetDirectoryName(OptimizeFiles.KeepNote(record))!;
+        var elsewhere = hidden + "-elsewhere";
+        Directory.Move(hidden, elsewhere);
+        Directory.CreateSymbolicLink(hidden, elsewhere);
+
+        Assert.False(OptimizeFiles.NoteKept(record));
+
+        Assert.False(File.Exists(Path.Combine(elsewhere, Path.GetFileName(OptimizeFiles.KeepNote(record)))));
+    }
+
+    [Fact]
+    public async Task ANote_IsNotWrittenThroughALinkPutAtItsPath()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var (_, record, _) = await HeldAsync();
+        var elsewhere = Path.Combine(Path.GetDirectoryName(OptimizeFiles.KeepNote(record))!, "elsewhere");
+        File.CreateSymbolicLink(OptimizeFiles.KeepNote(record), elsewhere);
+
+        Assert.False(OptimizeFiles.NoteKept(record));
+
+        Assert.False(File.Exists(elsewhere));
+    }
+
+    [Fact]
+    public async Task ANote_IsOnlyLeftUnderAnIdOfLumensOwn()
+    {
+        var (_, record, _) = await HeldAsync();
+
+        // Ids come from the history file: one that isn't as Lumen makes them isn't put into a file's name.
+        var foreign = record with { Id = "not-one-of-lumens" };
+
+        Assert.False(OptimizeFiles.NoteKept(foreign));
+
+        Assert.False(OptimizeFiles.KeptByNote(foreign));
+        Assert.False(File.Exists(OptimizeFiles.KeepNote(foreign)));
+        Assert.True(OptimizeFiles.NoteKept(record));
+        Assert.True(OptimizeFiles.KeptByNote(record));
     }
 
     [Fact]
@@ -969,6 +1468,21 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.Equal(1, _h.Service.HoldReplaced([asked]).Held);
         Assert.True(File.Exists(record.Original));
         return (ronin, record, asked);
+    }
+
+    private async Task<(OptimizeRecord First, OptimizeRecord Second)> TwoHeldAsync()
+    {
+        var films = new[] { _h.Film("Ronin (1998)"), _h.Film("Thief (1981)") };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        foreach (var film in films)
+        {
+            TempLibrary.Write(film.Path!, 700, (byte)'U');
+        }
+
+        var asked = _h.Service.DeleteOriginals(null)!.Replaced!;
+        Assert.Equal(2, _h.Service.HoldReplaced(asked).Held);
+        var held = _h.Journal.All().Where(r => r.Held).OrderBy(r => r.Name, StringComparer.Ordinal).ToList();
+        return (held[0], held[1]);
     }
 
     private sealed class Progress : IProgress<double>

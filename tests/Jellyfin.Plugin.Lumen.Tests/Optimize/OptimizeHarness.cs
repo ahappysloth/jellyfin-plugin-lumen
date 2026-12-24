@@ -204,6 +204,9 @@ internal sealed class RecordingJournal : IOptimizeJournal
 
     public Func<OptimizeRecord, bool>? Fails { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether a write that fails does so as one the folder refuses, not a full disk.</summary>
+    public bool Refused { get; set; }
+
     public bool Unusable { get; set; }
 
     public bool Usable => !Unusable && _inner.Usable;
@@ -218,7 +221,7 @@ internal sealed class RecordingJournal : IOptimizeJournal
     {
         if (Fails?.Invoke(record) == true)
         {
-            throw new IOException("The disk is full.");
+            throw Refused ? new UnauthorizedAccessException("Access is denied.") : new IOException("The disk is full.");
         }
 
         _inner.Save(record);
@@ -229,7 +232,7 @@ internal sealed class RecordingJournal : IOptimizeJournal
     {
         if (records.Any(r => Fails?.Invoke(r) == true))
         {
-            throw new IOException("The disk is full.");
+            throw Refused ? new UnauthorizedAccessException("Access is denied.") : new IOException("The disk is full.");
         }
 
         _inner.SaveAll(records);
@@ -287,6 +290,10 @@ internal sealed class OptimizeHarness : IDisposable
     public StorageReportService Storage => _storage;
 
     public OptimizeService Service { get; }
+
+    /// <summary>The optimizer as it is after Jellyfin restarts: the same files and history, nothing remembered.</summary>
+    public OptimizeService Restarted() =>
+        new(ConfigStore, _storage, Journal, Host, Tools, Runner, Activity, Time, new ListLogger<OptimizeService>()) { MinSize = 0 };
 
     /// <summary>A film on disk and in the scan: 1000 "original" bytes unless told otherwise.</summary>
     public StorageFile Film(string name = "Heat (1995)", int size = 1000, string extension = ".mkv")

@@ -55,6 +55,9 @@ public static class OptimizeFiles
     // Before a work file's name, for the optimized file an Undo sets aside.
     private const string UndoPrefix = "undo-";
 
+    // Before a job's id, for the note that its held original is kept after all.
+    private const string KeepPrefix = "keep-";
+
     /// <summary>
     /// Gets the one lock every change to a media file is made under, held from reading a job's record, through its
     /// moves, to saving the record again: a run's swap, an Undo and a delete can't then interleave.
@@ -237,6 +240,99 @@ public static class OptimizeFiles
     /// <summary>Where an Undo sets a job's optimized file aside while the original goes back.</summary>
     public static string UndoAside(OptimizeRecord record) =>
         Path.Combine(Path.GetDirectoryName(record.Work)!, UndoPrefix + Path.GetFileName(record.Work));
+
+    /// <summary>
+    /// Where it's noted that a job's held original is kept after all, when the history couldn't take that down: an
+    /// empty file in Lumen's folder beside the original. That's the media's disk, not the history's, so the note is
+    /// there when the history's disk refuses writes, and still there after a restart, which memory isn't.
+    /// </summary>
+    public static string KeepNote(OptimizeRecord record) =>
+        Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(record.Work)!)!, KeepPrefix + record.Id);
+
+    /// <summary>Leaves the note that this job's held original is kept after all. Never throws.</summary>
+    /// <returns>Whether the note is there.</returns>
+    public static bool NoteKept(OptimizeRecord record)
+    {
+        lock (Gate)
+        {
+            try
+            {
+                // An id is part of the note's name, so only one made the way Lumen makes them; and nothing is written
+                // through a folder of Lumen's that has since been pointed somewhere else.
+                if (!IsId(record.Id) || Linked(record) is not null)
+                {
+                    return false;
+                }
+
+                var note = KeepNote(record);
+                if (!File.Exists(note))
+                {
+                    File.WriteAllBytes(note, []);
+                }
+
+                return Flush(note);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether this job's held original is to be taken as noted kept after all. Anything at the note's path counts,
+    /// and so does not being able to tell: only a path that is plainly not there says there's no note.
+    /// </summary>
+    public static bool KeptByNote(OptimizeRecord record)
+    {
+        if (!IsId(record.Id))
+        {
+            return false;
+        }
+
+        try
+        {
+            _ = File.GetAttributes(KeepNote(record));
+            return true;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>Takes the note away again, once the history says what it said (or the admin agreed afresh). Never
+    /// throws.</summary>
+    /// <returns>Whether no note is left, as <see cref="KeptByNote"/> sees it.</returns>
+    public static bool ForgetKept(OptimizeRecord record)
+    {
+        lock (Gate)
+        {
+            try
+            {
+                if (!IsId(record.Id))
+                {
+                    return true;
+                }
+
+                // Nothing is deleted through a folder of Lumen's that has since been pointed somewhere else.
+                if (Linked(record) is null)
+                {
+                    File.Delete(KeepNote(record));
+                }
+
+                return !KeptByNote(record);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
 
     /// <summary>Makes Lumen's folder and marks it so Jellyfin leaves what's in it out of the library.</summary>
     public static void Hide(string hidden)
@@ -595,6 +691,12 @@ public static class OptimizeFiles
 
             if (seen is not null)
             {
+                // The admin took the agreement back and only this note could take it down.
+                if (KeptByNote(record))
+                {
+                    return "It was kept after all, which Lumen had noted in its folder beside the original.";
+                }
+
                 if (ReplacedProblem(record, seen) is { } problem)
                 {
                     return problem;
@@ -1115,6 +1217,9 @@ public static class OptimizeFiles
         var id = name.StartsWith(UndoPrefix, StringComparison.Ordinal) ? name[UndoPrefix.Length..] : name;
         return id.Length == 32 && id.All(char.IsAsciiHexDigitLower);
     }
+
+    // A job's id as Lumen makes them, and so safe as part of a file's name.
+    private static bool IsId(string id) => id.Length == 32 && id.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
 
     private static bool Is(string path, long size, string? print) =>
         size > 0 && ActualSize(path) == size && (print is null || string.Equals(Print(path), print, StringComparison.Ordinal));
