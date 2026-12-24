@@ -31,7 +31,7 @@ public class OptimizeVerifierTests
     {
         var checks = OptimizeVerifier.Check(Source, Good, "hevc", 0);
 
-        Assert.Equal(["Readable", "Video", "Picture", "Duration", "Video length", "Audio", "Subtitles", "Decode"], checks.Select(c => c.Name));
+        Assert.Equal(["Readable", "Video", "Picture", "Duration", "Decode", "Video length", "Audio", "Subtitles"], checks.Select(c => c.Name));
         Assert.All(checks, c => Assert.True(c.Passed, c.Detail));
         Assert.Null(OptimizeVerifier.Failure(checks));
     }

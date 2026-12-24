@@ -47,7 +47,10 @@ public interface IOptimizeJournal
     void SaveAll(IReadOnlyList<OptimizeRecord> records);
 
     /// <summary>What the journal knows of a file that would stop it being a candidate for a codec.</summary>
-    Func<StorageFile, OptimizeSkip> History(string codec);
+    /// <param name="codec">The codec.</param>
+    /// <param name="now">The time, by which a file waiting to be tried again (<see cref="OptimizeRecord.RetryAfter"/>)
+    /// is still waiting or not; with none given, it's taken as still waiting.</param>
+    Func<StorageFile, OptimizeSkip> History(string codec, DateTimeOffset? now = null);
 }
 
 /// <summary>What Lumen did with one file: enough to say so, to not do it twice, and to undo it.</summary>
@@ -80,6 +83,9 @@ public interface IOptimizeJournal
 /// <param name="ReplacedSeen">The agreement itself: the <see cref="OptimizeFiles.ReplacedBy"/> of the file the admin
 /// agreed for. The original goes only while that same file is still the one in the library; null once the agreement
 /// is taken back.</param>
+/// <param name="RetryAfter">Set on a try that is to be made again when the tries before it for the same file ended that
+/// way too (<see cref="OptimizeRules.Paced"/>): from when a run may try the file again by itself. Null: at the next
+/// run.</param>
 public sealed record OptimizeRecord(
     string Id,
     Guid ItemId,
@@ -102,7 +108,8 @@ public sealed record OptimizeRecord(
     string? OptimizedPrint = null,
     bool Undoing = false,
     DateTimeOffset? OriginalDueAt = null,
-    string? ReplacedSeen = null)
+    string? ReplacedSeen = null,
+    DateTimeOffset? RetryAfter = null)
 {
     /// <summary>Gets a value indicating whether the original is still kept aside, to be put back or deleted. Not while
     /// an Undo of it is half-done: where it is then is for recovery to find out.</summary>
@@ -211,7 +218,7 @@ public sealed class OptimizeJournal : IOptimizeJournal
         }
     }
 
-    public Func<StorageFile, OptimizeSkip> History(string codec)
+    public Func<StorageFile, OptimizeSkip> History(string codec, DateTimeOffset? now = null)
     {
         var bySource = new Dictionary<string, OptimizeRecord>(OptimizePaths.Comparer);
         var byFinal = new Dictionary<string, OptimizeRecord>(OptimizePaths.Comparer);
@@ -244,6 +251,7 @@ public sealed class OptimizeJournal : IOptimizeJournal
                 return OptimizeSkip.None;
             }
 
+            // One to be tried again is a candidate; but not before its time, when its tries keep ending that way.
             return record.State switch
             {
                 OptimizeState.Undone when !record.Retry => OptimizeSkip.Undone,
@@ -251,7 +259,7 @@ public sealed class OptimizeJournal : IOptimizeJournal
                 // Jellyfin's database can still describe the original for a while after the optimized file took its
                 // place (or went to another folder): either way this file is done.
                 OptimizeState.Done or OptimizeState.Swapping => OptimizeSkip.AlreadyOptimized,
-                OptimizeState.Failed or OptimizeState.NoSaving when record.ToCodec == codec && !record.Retry => OptimizeSkip.TriedBefore,
+                OptimizeState.Failed or OptimizeState.NoSaving when record.ToCodec == codec && (!record.Retry || (record.RetryAfter is { } after && !(now >= after))) => OptimizeSkip.TriedBefore,
                 _ => OptimizeSkip.None,
             };
         };

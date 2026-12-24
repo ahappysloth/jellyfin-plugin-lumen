@@ -211,7 +211,9 @@ public sealed class OptimizeService
 
             if (_activity.Snapshot().Running)
             {
-                return (true, "Stop the optimizer first.");
+                // No file is moved under a run. But the admin asked for this original back, and a run is what would
+                // delete it: an agreement to is taken back now, as Keep after all can be while one is going.
+                return (true, record.ReplacedSeen is null ? "Stop the optimizer first." : $"Stop the optimizer first. {Unhold(record)}".TrimEnd());
             }
 
             var now = _time.GetUtcNow();
@@ -241,6 +243,7 @@ public sealed class OptimizeService
             // is then finished at the next run, not left with the title missing and nothing to say why.
             // Asking for the original back also takes back an agreement to delete it, from the moment the Undo is on
             // record: however the Undo ends, the agreement doesn't come back with it.
+            var agreed = record.ReplacedSeen is not null;
             record = seen;
             var unheld = record with { ReplacedSeen = null };
             var began = false;
@@ -256,6 +259,14 @@ public sealed class OptimizeService
                 if (began)
                 {
                     Save(outcome.Open ? unheld with { Undoing = true, Reason = problem } : unheld, "Nothing was changed");
+                }
+                else if (agreed)
+                {
+                    // Refused before anything was put on record. The admin asked for this original back all the same,
+                    // which is no less a "don't delete it" than Keep after all. Gone by what's on record, not by how
+                    // the disk looks just now: an original only out of reach reads here as no longer agreed for,
+                    // while the history still says it is.
+                    problem = $"{problem} {Unhold(record)}".TrimEnd();
                 }
 
                 return (true, problem);
@@ -288,7 +299,10 @@ public sealed class OptimizeService
                 return (true, "There's a newer result for this file. Reload the page to see it.");
             }
 
-            return (true, record.Retry ? null : Save(record with { Retry = true }, "It will be tried again"));
+            // One already to be tried again, but waiting its week, is tried at the next run instead.
+            return (true, record.Retry && record.RetryAfter is null
+                ? null
+                : Save(record with { Retry = true, RetryAfter = null, Reason = record.Reason?.Replace(OptimizeRules.PacedNote, string.Empty, StringComparison.Ordinal) }, "It will be tried again"));
         }
     }
 
@@ -511,8 +525,21 @@ public sealed class OptimizeService
 
     private static bool Open(OptimizeRecord record) => record.State == OptimizeState.Swapping || record.Undoing;
 
+    // One that isn't going to be tried again; or is, but only after a wait the admin can end.
     private static bool CanRetry(OptimizeRecord record) =>
-        !record.Retry && record.State is OptimizeState.Failed or OptimizeState.NoSaving or OptimizeState.Undone;
+        (!record.Retry || record.RetryAfter is not null) && record.State is OptimizeState.Failed or OptimizeState.NoSaving or OptimizeState.Undone;
+
+    /// <summary>The settings as far as they shape a file's optimizing: without the days, with the folder as the plan
+    /// reads it (the same folder spelled another way is the same), and with no folder while files aren't sent to one.</summary>
+    private static OptimizeSettings Shaping(OptimizeSettings settings) => settings with
+    {
+        OriginalsDays = 0,
+        Folder = settings.Location != OptimizeSettings.InFolder
+            ? null
+            : OptimizeSettings.FolderProblem(settings.Folder) is null
+                ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(settings.Folder!.Trim()))
+                : settings.Folder,
+    };
 
     /// <summary>A short stand-in for a set of results: the same for the same results, whatever their order.</summary>
     private static string SetOf(IEnumerable<OptimizeRecord> records)
@@ -553,7 +580,13 @@ public sealed class OptimizeService
             {
                 // Not one whose day isn't over, held or since kept after all (the admin was told it stays that day),
                 // nor one this run has just kept after all.
-                DeleteOriginals(_journal.All().Where(r => r.OriginalKept && !r.Held && !(r.OriginalDueAt > now) && !keptAfterAll.Contains(r.Id) && r.At <= cutoff).ToList(), problems, cancellationToken);
+                // Nor any once the days were changed, optimized files sent to another folder, or the optimizer turned
+                // off, and that saved: asked before each one, since the ones before it can take a while.
+                DeleteOriginals(
+                    _journal.All().Where(r => r.OriginalKept && !r.Held && !(r.OriginalDueAt > now) && !keptAfterAll.Contains(r.Id) && r.At <= cutoff).ToList(),
+                    problems,
+                    cancellationToken,
+                    still: () => OptimizeSettings.From(_config.Current) is { Enabled: true, Location: OptimizeSettings.InLibrary } saved && saved.OriginalsDays == settings.OriginalsDays);
             }
 
             foreach (var problem in problems)
@@ -576,7 +609,7 @@ public sealed class OptimizeService
         // among those the one left longest goes first, so one that outlasts the night can't hold up the rest every
         // night.
         var cutShort = CutShort();
-        var candidates = OptimizePreview.Candidates(files, settings.Codec, _journal.History(settings.Codec), minSize: MinSize)
+        var candidates = OptimizePreview.Candidates(files, settings.Codec, _journal.History(settings.Codec, _time.GetUtcNow()), minSize: MinSize)
             .OrderBy(c => c.File.Path is { } path && cutShort.TryGetValue(path, out var last) ? last : DateTimeOffset.MinValue)
             .ThenByDescending(c => c.File.Size!.Value - c.Decision.EstimatedSize)
             .Select(c => c.File)
@@ -584,20 +617,22 @@ public sealed class OptimizeService
         _activity.Total(candidates.Count);
 
         int optimized = 0, noSaving = 0, failed = 0, passedOver = 0;
-        var turnedOff = false;
-        for (var i = 0; i < candidates.Count && !turnedOff; i++)
+        string? ended = null;
+        for (var i = 0; i < candidates.Count && ended is null; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             // Playback comes first: no new encode starts while anyone is watching.
-            while (!(turnedOff = !_config.Current.OptimizeEnabled) && _host.AnyonePlaying())
+            while ((ended ??= Ended(settings)) is null && _host.AnyonePlaying())
             {
                 _activity.Paused(true);
                 await Task.Delay(PlaybackCheck, _time, cancellationToken).ConfigureAwait(false);
             }
 
-            // Turned off and saved while the run was going: it ends here, before the next file.
-            if (turnedOff)
+            // Turned off, or set another way, and saved while the run was going: it ends here, before the next file.
+            // Once seen it stays seen, here or while a file was in hand: settings put back since don't restart a
+            // run that already left a file for them.
+            if (ended is not null)
             {
                 break;
             }
@@ -614,7 +649,7 @@ public sealed class OptimizeService
                     _activity.Progress(percent);
                     progress.Report((at + (percent / 100)) / candidates.Count * 100);
                 },
-                () => _config.Current.OptimizeEnabled,
+                () => (ended ??= Ended(settings)) is null,
                 cancellationToken).ConfigureAwait(false);
             _activity.FileDone();
             progress.Report((i + 1.0) / candidates.Count * 100);
@@ -642,7 +677,23 @@ public sealed class OptimizeService
         }
 
         var summary = Summary(optimized, noSaving, failed, passedOver);
-        return turnedOff ? $"The optimizer was turned off, so the run stopped. {summary}".TrimEnd() : summary;
+        return ended is null ? summary : $"{ended} {summary}".TrimEnd();
+    }
+
+    /// <summary>
+    /// Why a run under way goes no further, or null while it may: the optimizer was turned off, or what it's to do
+    /// (the format, how it's encoded, where optimized files go) was changed, and that was saved. The run chose its
+    /// files, its encoder and its folders by the settings it began with, so it doesn't carry on by them once they're
+    /// no longer what the page shows. The days originals are kept don't come into it: they shape no file's optimizing.
+    /// </summary>
+    private string? Ended(OptimizeSettings settings)
+    {
+        var saved = OptimizeSettings.From(_config.Current);
+        return !saved.Enabled
+            ? "The optimizer was turned off, so the run stopped."
+            : Shaping(saved) != Shaping(settings)
+                ? "The optimizer's settings were changed, so the run stopped. The next run goes by the new ones."
+                : null;
     }
 
     private async Task<IReadOnlyList<StorageFile>> ScanAsync(CancellationToken cancellationToken)
@@ -672,7 +723,7 @@ public sealed class OptimizeService
             var now = _time.GetUtcNow();
             foreach (var record in _journal.All().Where(r => r.State == OptimizeState.Swapping))
             {
-                var settled = OptimizeFiles.Recover(record, now);
+                var settled = OptimizeRules.Paced(OptimizeFiles.Recover(record, now), _journal.All());
                 if (settled != record && Save(settled, "An interrupted file was put right") is { } problem)
                 {
                     throw new OptimizeStopException(problem);
@@ -706,8 +757,11 @@ public sealed class OptimizeService
                 Changed(settled);
             }
 
+            // By the time this began, not the time it is now: putting a file right can take minutes under the gate,
+            // and a "keep after all" pressed in those minutes waits for it. An original whose day ran out meanwhile
+            // goes at the next run, if it's still held then.
             Reconcile();
-            return FinishHeld(cancellationToken);
+            return FinishHeld(cancellationToken, now);
         }
     }
 
@@ -718,12 +772,13 @@ public sealed class OptimizeService
     /// is turned on: the admin agreed to these, as with any other delete.
     /// </summary>
     /// <param name="cancellationToken">Stops before the first and between two: a run that was stopped deletes no more.</param>
+    /// <param name="asOf">The time a held original's day is measured to; now, when not given.</param>
     /// <returns>The ids of the ones kept after all.</returns>
-    private HashSet<string> FinishHeld(CancellationToken cancellationToken)
+    private HashSet<string> FinishHeld(CancellationToken cancellationToken, DateTimeOffset? asOf = null)
     {
         lock (OptimizeFiles.Gate)
         {
-            var now = _time.GetUtcNow();
+            var now = asOf ?? _time.GetUtcNow();
             var settled = new List<OptimizeRecord>();
             var kept = new HashSet<string>(StringComparer.Ordinal);
             try
@@ -760,7 +815,7 @@ public sealed class OptimizeService
                     }
                     else if (delete)
                     {
-                        settled.Add(record with { OriginalDeletedAt = now, OriginalDueAt = null, ReplacedSeen = null, Reason = null });
+                        settled.Add(record with { OriginalDeletedAt = _time.GetUtcNow(), OriginalDueAt = null, ReplacedSeen = null, Reason = null });
                     }
                 }
             }
@@ -880,7 +935,8 @@ public sealed class OptimizeService
     /// <param name="replaced">Gets the originals kept only because their file was since replaced in the library, for
     /// the admin to be asked about, in place of a problem. A run deleting by age passes none: it never asks, so it
     /// never deletes those.</param>
-    private (int Count, long Bytes) DeleteOriginals(IReadOnlyList<OptimizeRecord> records, List<string> problems, CancellationToken cancellationToken, List<OptimizeReplacedDto>? replaced = null)
+    /// <param name="still">Asked before each one whether deleting is still wanted; none goes once it says no.</param>
+    private (int Count, long Bytes) DeleteOriginals(IReadOnlyList<OptimizeRecord> records, List<string> problems, CancellationToken cancellationToken, List<OptimizeReplacedDto>? replaced = null, Func<bool>? still = null)
     {
         var deleted = new List<OptimizeRecord>();
         long bytes = 0;
@@ -888,7 +944,7 @@ public sealed class OptimizeService
         {
             foreach (var record in records)
             {
-                if (cancellationToken.IsCancellationRequested)
+                if (cancellationToken.IsCancellationRequested || still?.Invoke() == false)
                 {
                     break;
                 }
@@ -922,6 +978,26 @@ public sealed class OptimizeService
         }
 
         return (deleted.Count, bytes);
+    }
+
+    /// <summary>Takes back the agreement to delete one original, as <see cref="KeepHeld"/> does for them all. Held
+    /// under the gate by the caller.</summary>
+    /// <returns>What to tell the admin became of it; nothing when the original wasn't held just now.</returns>
+    private string Unhold(OptimizeRecord record)
+    {
+        // The record as it's on file, with only the agreement gone: nothing else the caller has worked out is written.
+        var onRecord = _journal.Find(record.Id) ?? record;
+        if (Record([onRecord with { ReplacedSeen = null }]) is not { } unsaved)
+        {
+            _keptUnsaved.Remove(record.Id);
+            OptimizeFiles.ForgetKept(record);
+            return onRecord.Held ? "It's no longer held to be deleted." : string.Empty;
+        }
+
+        _keptUnsaved.Add(record.Id);
+        return OptimizeFiles.NoteKept(record)
+            ? $"Lumen couldn't update its history, so it left a note in the library's .lumen folder instead that this original is kept after all. Press Keep after all once this is fixed: {unsaved}"
+            : $"Lumen couldn't update its history, so this original is kept after all only until Jellyfin restarts. Press Keep after all once this is fixed: {unsaved}";
     }
 
     // Kept after all by a write to the history that failed: remembered while Jellyfin runs, and noted beside the

@@ -480,7 +480,7 @@ export function OptimizeSettings({
               hint={
                 settings.location === 'folder'
                   ? 'Your library isn’t touched. Nothing is saved until you switch to the new files yourself.'
-                  : 'Each original moves to a hidden .lumen folder in the same library folder.'
+                  : 'Each original moves to a hidden .lumen folder in the same library folder. A file that isn’t MKV or MP4 gets a new name (.mkv, or .mp4 for M4V and MOV), which Jellyfin lists as a new item.'
               }
             >
               <Dropdown

@@ -69,6 +69,16 @@ public static class OptimizeRules
     /// <summary>Files under 200 MiB aren't re-encoded.</summary>
     public const long MinSize = 200L * 1024 * 1024;
 
+    /// <summary>How many tries in a row at one file may end in a failure that has it tried again (a run cut short, a
+    /// check that couldn't be run) before Lumen waits <see cref="RetryWaitDays"/> days to try it once more.</summary>
+    public const int MaxTries = 3;
+
+    /// <summary>What's added to the reason of a try that put its file on that wait.</summary>
+    public const string PacedNote = " That makes three tries in a row that didn't get through, so Lumen waits a week before trying this file again. Press Try again to have it tried at the next run.";
+
+    /// <summary>How many days a file whose tries keep not getting through is left before the next one.</summary>
+    public const int RetryWaitDays = 7;
+
     /// <summary>
     /// Under this many bits per pixel per second (the file's bitrate over width × height) a source is already compact
     /// for an HEVC target: about a 2 Mbps 1080p file.
@@ -124,6 +134,46 @@ public static class OptimizeRules
         return source.Interlaced
             ? "Its video is interlaced, which Jellyfin's record of it doesn't say, so it was left as it is. A library scan brings Jellyfin up to date."
             : null;
+    }
+
+    /// <summary>
+    /// A record as it's to be written: one that says "try this file again" says "but not for a week" when it's the
+    /// last of <see cref="MaxTries"/> or more in a row that ended that way for the same file. A file no night is long
+    /// enough for, or whose checks can never be run, would otherwise be started again every night for good, each try
+    /// adding a result. It's only ever a wait, never the end of trying: a file that was just unlucky three nights
+    /// running (cut off by the end of the run each time) gets its turn again, and so does every file once a fault of
+    /// the server's (an ffprobe that won't start) is put right. An admin's "Try again" ends the wait.
+    /// </summary>
+    /// <param name="record">The record about to be written.</param>
+    /// <param name="history">Every record so far, oldest first.</param>
+    public static OptimizeRecord Paced(OptimizeRecord record, IReadOnlyList<OptimizeRecord> history)
+    {
+        if (record is not { State: OptimizeState.Failed, Retry: true })
+        {
+            return record;
+        }
+
+        var tries = 1;
+        for (var i = history.Count - 1; i >= 0 && tries < MaxTries; i--)
+        {
+            var earlier = history[i];
+            if (earlier.Id == record.Id || !OptimizePaths.Same(earlier.Source, record.Source))
+            {
+                continue;
+            }
+
+            // Only tries at this same file, for this same format, one after the other.
+            if (earlier is not { State: OptimizeState.Failed, Retry: true } || earlier.SourceSize != record.SourceSize || earlier.ToCodec != record.ToCodec)
+            {
+                break;
+            }
+
+            tries++;
+        }
+
+        return tries < MaxTries
+            ? record
+            : record with { RetryAfter = record.At.AddDays(RetryWaitDays), Reason = (record.Reason?.Replace(PacedNote, string.Empty, StringComparison.Ordinal) + PacedNote).TrimStart() };
     }
 
     /// <summary>Whether a file is a candidate for a target codec, and about what it would come out at.</summary>

@@ -72,6 +72,10 @@ public static class OptimizeFiles
     /// copy. Never set outside tests.</summary>
     internal static AsyncLocal<Action<string, string>?> RenameForTests { get; } = new();
 
+    /// <summary>Gets the seam tests use to make writing a file through to the disk fail, as a disk or share that
+    /// refuses it does. Never set outside tests.</summary>
+    internal static AsyncLocal<Func<string, bool>?> FlushForTests { get; } = new();
+
     /// <summary>A file's bytes as the disk has them now; null when it's missing, empty or can't be read.</summary>
     public static long? ActualSize(string path) => FileStamp.Of(path) is { Size: > 0 } stamp ? stamp.Size : null;
 
@@ -93,6 +97,11 @@ public static class OptimizeFiles
         folders.Add(hidden);
         return folders.FirstOrDefault(IsLink);
     }
+
+    /// <summary>Whether two folder paths come to the same folder, links followed. True when that can't be found out:
+    /// asked before making a folder that mustn't be made where another is waited on.</summary>
+    public static bool SameFolder(string a, string b) =>
+        OptimizePaths.Same(a, b) || RealPath(a) is not { } realA || RealPath(b) is not { } realB || OptimizePaths.Same(realA, realB);
 
     /// <summary>
     /// A path with every link on the way to it followed, the folders and the file itself; null when that can't be
@@ -376,6 +385,11 @@ public static class OptimizeFiles
     /// <returns>Whether it's on the disk.</returns>
     public static bool Flush(string path)
     {
+        if (FlushForTests.Value is { } flush)
+        {
+            return flush(path);
+        }
+
         // A file Jellyfin may read but not write can still be flushed through a handle opened for reading, where the
         // system allows that (not on Windows).
         FileAccess[] ways = OperatingSystem.IsWindows() ? [FileAccess.ReadWrite] : [FileAccess.ReadWrite, FileAccess.Read];
@@ -419,9 +433,12 @@ public static class OptimizeFiles
                 return 0;
             }
 
+            // Known by name, which a job's id makes its own: the same folder reached by another path (a library folder
+            // added twice, a folder for optimized files now set through a link) still holds the same open job's file.
+            var names = keep.Select(Path.GetFileName).ToHashSet(OptimizePaths.Comparer);
             foreach (var file in Directory.EnumerateFiles(work))
             {
-                if (!keep.Contains(file) && IsWorkName(file))
+                if (!names.Contains(Path.GetFileName(file)) && IsWorkName(file))
                 {
                     File.Delete(file);
                     gone++;
@@ -641,6 +658,11 @@ public static class OptimizeFiles
                 return new($"There's a file at {record.Source} again, so the original wasn't put back over it.");
             }
 
+            if (NoFolder(record) is { } missing)
+            {
+                return new(missing);
+            }
+
             // Never onto another file: whatever is already at the aside path isn't known to be disposable.
             if (there && File.Exists(UndoAside(record)))
             {
@@ -709,7 +731,11 @@ public static class OptimizeFiles
 
             if (!IsOptimized(record, record.Final) || OptimizeVerifier.CompareSizes(ActualSize(record.Original!), ActualSize(record.Final)) != SizeVerdict.Smaller)
             {
-                return "The optimized file is missing, changed or no smaller, so its original was kept.";
+                // Gone from where Lumen put it (the title deleted, or renamed by an upgrade): the original may be the
+                // only copy, so it's never deleted on that. Undo is the way on, and says so here.
+                return File.Exists(record.Final)
+                    ? "The optimized file is changed or no smaller, so its original was kept."
+                    : $"Lumen can't find the optimized file at {record.Final}, so its original may be the only copy and was kept. If that file was moved, renamed or deleted, Undo puts the original back in the library.";
             }
 
             // As for Undo: a file that isn't shown to be the original isn't Lumen's to delete.
@@ -1047,8 +1073,18 @@ public static class OptimizeFiles
                     File.Delete(record.Source);
                 }
 
+                // Looked at before the move, like a file in the way: an original isn't taken from where it's kept to a
+                // folder that may be an offline drive's empty stand-in.
+                if (NoFolder(record) is { } missing)
+                {
+                    return new(missing, true);
+                }
+
                 try
                 {
+                    // The title's folder can have gone with the optimized file (the title deleted, or renamed by an
+                    // upgrade). It's made again.
+                    Directory.CreateDirectory(Path.GetDirectoryName(record.Source)!);
                     Move(record.Original!, record.Source);
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -1115,6 +1151,11 @@ public static class OptimizeFiles
         // Into another folder: one move, and the library was never touched.
         if (IsOptimized(record, record.Final))
         {
+            if (Unwritten(record) is { } unwritten)
+            {
+                return record with { Reason = unwritten };
+            }
+
             Discard(record.Work);
             return record with { State = OptimizeState.Done, Reason = null, At = now };
         }
@@ -1123,6 +1164,22 @@ public static class OptimizeFiles
         if (record.OptimizedSize > 0 && ActualSize(record.Final) == record.OptimizedSize && Print(record.Final) is null)
         {
             return record with { Reason = $"Lumen couldn't read {record.Final} to tell whether it's the optimized file. It's looked at again at the next run." };
+        }
+
+        // The library's own file isn't there as it was (deleted, changed, or out of reach): the work file may then be
+        // all there is of this title, so nothing is discarded and the job stays open, saying where that file is.
+        // Nor is the work file taken for gone while its folder can't be seen (a drive that's offline shows an empty
+        // folder in its place): closed then, the job's work file would be swept as a leftover once the drive is back.
+        if (!IsOriginal(record, record.Source) && (File.Exists(record.Work) || !Directory.Exists(Path.GetDirectoryName(record.Work))))
+        {
+            var lead = $"Jellyfin stopped while this file was being optimized, and the library's own file is no longer at {record.Source} as it was.";
+            return record with
+            {
+                // The folder that can't be seen may be one the admin removed, and that has to have a way out too.
+                Reason = File.Exists(record.Work)
+                    ? $"{lead} The optimized file Lumen made is kept at {record.Work}: move it to where you want it, or put the library's file back, and this is cleared at the next run."
+                    : $"{lead} The optimized file Lumen made was at {record.Work}, in a folder that can't be seen now, as when a drive is offline. Once the drive is back, move that file to where you want it and this is cleared at the next run. If you removed the folder yourself (and only then: not while a drive is offline), make an empty folder at {Path.GetDirectoryName(record.Work)} again and this is cleared at the next run.",
+            };
         }
 
         // A file there that is the start of the work file is what Lumen's own copy left when it was cut off. Anything
@@ -1168,6 +1225,11 @@ public static class OptimizeFiles
         // The original is aside, whole.
         if (IsOptimized(record, record.Final))
         {
+            if (Unwritten(record) is { } unwritten)
+            {
+                return Open(unwritten);
+            }
+
             Discard(record.Work);
             return record with { State = OptimizeState.Done, Reason = null, At = now };
         }
@@ -1194,6 +1256,60 @@ public static class OptimizeFiles
         Move(record.Original!, record.Source);
         Prune(Path.GetDirectoryName(record.Original!)!, Path.GetDirectoryName(Path.GetDirectoryName(record.Work)!)!);
         return Fail(record, now, "Jellyfin stopped while this file was being optimized. The original was put back.");
+    }
+
+    /// <summary>
+    /// Why an original can't go back for want of its folder, or null when the folder is there or can safely be made.
+    /// A title's folder that has gone (the title deleted, or renamed by an upgrade) is made again. But a drive that
+    /// isn't mounted leaves an empty folder where it was, and a folder made in that would be on the wrong disk, hidden
+    /// once the drive is back with the original in it: so nothing is made under a folder with nothing else in it.
+    /// </summary>
+    private static string? NoFolder(OptimizeRecord record)
+    {
+        var folder = Path.GetDirectoryName(record.Source)!;
+        if (Directory.Exists(folder))
+        {
+            return null;
+        }
+
+        var above = Path.GetDirectoryName(folder);
+        while (above is not null && !Directory.Exists(above))
+        {
+            above = Path.GetDirectoryName(above);
+        }
+
+        return above is not null && Directory.EnumerateFileSystemEntries(above).Any()
+            ? null
+            : $"The folder {folder} is gone and {above ?? "everything above it"} is empty, as it is when a drive is offline, so the original wasn't moved there. It's safe at {record.Original}. If a drive is offline, try again once it's back; otherwise make that folder and try again.";
+    }
+
+    /// <summary>
+    /// Why an interrupted job's work file can't go yet though the optimized file is in place, or null when it can.
+    /// Between two disks a move is a copy, and one Jellyfin stopped at the end of may never have been written through:
+    /// the work file is then the only other copy of the new file, and goes only once the disk has all of the one in
+    /// place. With no work file left (a rename, or a copy that finished) there's nothing to wait for.
+    /// <para>After a power cut, writing it through shows nothing: the file in place can be its full length with part
+    /// of it never written, and a fingerprint only samples it. So while the work file is here the two are read against
+    /// each other to the end, and both stay where they differ: which of them is whole isn't Lumen's to guess. Taking
+    /// either away settles it at the next run (the work file: the one in place stands; the one in place: the
+    /// original goes back, or the library's own file is optimized again).</para>
+    /// </summary>
+    private static string? Unwritten(OptimizeRecord record)
+    {
+        if (!File.Exists(record.Work))
+        {
+            return null;
+        }
+
+        // The same length first: the compare alone would pass a work file that only starts with the one in place.
+        if (ActualSize(record.Work) is not { } length || length != ActualSize(record.Final) || !IsPartOf(record.Final, record.Work, orAll: true))
+        {
+            return $"The optimized file at {record.Final} isn't the same all the way through as Lumen's own copy of it at {record.Work}, or one of them couldn't be read. That can happen after a power cut, so both are kept. Delete whichever one doesn't play through, and this is put right at the next run. {(record.Original is null ? "If you can't tell which, keep both until you can." : $"If you can't tell which, delete the one at {record.Final}: the original is then put back, so nothing is lost that way.")}";
+        }
+
+        return Flush(record.Final)
+            ? null
+            : $"The optimized file is at {record.Final} but couldn't be written through to the disk yet, so its copy at {record.Work} is kept for now.";
     }
 
     /// <summary>An interrupted job, settled with the original in the library: tried again at a later run.</summary>

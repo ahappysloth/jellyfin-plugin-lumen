@@ -567,9 +567,7 @@ describe('OptimizeSettings activity', () => {
       deleteOptimizeOriginals: vi.fn(async () => ({
         Deleted: 2,
         Freed: 60 * GB,
-        Problems: [
-          'Ronin (1998): The optimized file is missing, changed or no smaller, so its original was kept.',
-        ],
+        Problems: ['Ronin (1998): The optimized file is changed or no smaller, so its original was kept.'],
       })),
     });
     const confirm = vi.fn(() => false);
@@ -584,7 +582,7 @@ describe('OptimizeSettings activity', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete kept originals…' }));
 
     expect(await screen.findByText('Deleted 2 originals, freeing 60 GB.')).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Ronin (1998): The optimized file is missing');
+    expect(screen.getByRole('alert')).toHaveTextContent('Ronin (1998): The optimized file is changed');
     // Which originals the admin agreed to goes with the request.
     expect(api.deleteOptimizeOriginals).toHaveBeenCalledWith('A1B2', 0);
   });
@@ -845,7 +843,7 @@ describe('OptimizeSettings activity', () => {
       Id: 'r3',
       Name: 'Thief (1981)',
       State: 'Failed',
-      Reason: 'The run stopped before this file was finished. It’s tried again after the others.',
+      Reason: 'The run stopped before this file was finished.',
       CanUndo: false,
       OriginalKept: false,
       Retry: true,

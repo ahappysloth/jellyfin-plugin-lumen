@@ -50,7 +50,7 @@ public sealed class OptimizeController : ControllerBase
         var settings = OptimizeSettings.From(_config.Current);
         var (status, files) = await _storage.GetScanAsync(false, cancellationToken).ConfigureAwait(false);
         var preview = status.Report is { } report && files is not null
-            ? OptimizePreview.Build(files, report.Libraries, codec ?? settings.Codec, report.ComputedAt, _journal.History(codec ?? settings.Codec))
+            ? OptimizePreview.Build(files, report.Libraries, codec ?? settings.Codec, report.ComputedAt, _journal.History(codec ?? settings.Codec, DateTimeOffset.UtcNow))
             : null;
         return new OptimizePreviewStatusDto(status.State, preview, status.Error);
     }

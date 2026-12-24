@@ -103,10 +103,12 @@ public static class OptimizeVerifier
             Video(output, codec),
             Picture(source, output),
             Duration(source, output),
+
+            // Before the frames it counted are gone by: a decode that didn't reach the end is what's said of the file.
+            Decode(decodeErrors),
             Coverage(source, output, decodedFrames),
             Audio(source, output),
             Subtitles(source, output),
-            Decode(decodeErrors),
         ];
     }
 
@@ -153,8 +155,15 @@ public static class OptimizeVerifier
     private static VerifyCheck Coverage(MediaFacts source, MediaFacts output, long? decodedFrames)
     {
         var counted = false;
-        if (source.VideoFrames is { } frames && decodedFrames is { } decoded)
+        if (source.VideoFrames is { } frames)
         {
+            // The original's frames are known and the new file's aren't: the lengths alone don't show frames missing
+            // from the middle, so they aren't gone by.
+            if (decodedFrames is not { } decoded)
+            {
+                return new("Video length", false, "The new file's video frames couldn't be counted against the original's, so it can't be shown to hold all of them.");
+            }
+
             counted = !source.VideoFramesShort;
             if (frames - decoded > Math.Clamp(frames * FrameTolerancePercent / 100, FrameSlack, FrameCap))
             {
