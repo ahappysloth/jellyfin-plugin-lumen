@@ -220,6 +220,7 @@ export interface SessionInfo {
   Id: string;
   DeviceId: string;
   UserId?: string;
+  NowPlayingItem?: { Id: string };
   /** What the server is doing for this session's playback (Playback info). */
   TranscodingInfo?: TranscodingInfo;
 }

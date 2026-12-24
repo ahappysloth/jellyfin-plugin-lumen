@@ -50,7 +50,7 @@ describe('PlaybackTab', () => {
     expect(row).toHaveTextContent('alice, Chrome 143, Windows');
     expect(row).toHaveTextContent("The device's decoder failed (PIPELINE_ERROR_DECODE)");
     expect(row).toHaveTextContent('DirectPlay: mkv / hevc 10-bit HDR10 3840x2160 / eac3 6 ch');
-    expect(row).toHaveTextContent('Did not play: no further stream was tried');
+    expect(row).toHaveTextContent('Did not play: no further stream started');
     expect(row).toHaveTextContent('The device says it plays hevc, but its decoder failed.');
     expect(within(row).getByText('0:00 (before the first frame)')).toBeInTheDocument();
   });

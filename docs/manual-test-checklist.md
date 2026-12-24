@@ -294,8 +294,12 @@ real phone shows what the installer and the launch do.
 
 ## Playback problems
 
-- [ ] On a device whose decoder fails on a file it claims to support (HEVC on an affected Windows PC), press Play. A
-      **Playback problem** window names the decoder error. Copy details holds no title, address, path or token. Close
+- [ ] On a device whose decoder fails on a file it claims to support (HEVC on an affected Windows PC), press Play. The
+      loading screen stays a few seconds longer, then a converted video plays from the right place with the same audio
+      and subtitles. Dashboard → Plugins → Lumen → Playback lists it as fixed by another stream. Also try a title whose
+      sound the browser can't play, and Safari and a TV.
+- [ ] The same with an account that may not convert video, or in a Watch together group. A **Playback problem** window
+      names the decoder error. Copy details holds no title, address, path or token. Close
       returns to the title.
 - [ ] A slow start on a working device shows no problem window. A stream stuck for 45 seconds is called a stall.
 - [ ] Native TV: a file no stream can play lists what was tried on "Playback unavailable", with Back and Retry in view.

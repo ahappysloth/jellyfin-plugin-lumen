@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeClient } from '../../../test/fakeClient';
 import { makeContext } from '../../../test/viewContext';
 import * as compat from '../../compat/playbackManager';
+import * as retries from '../../compat/streamRetries';
 import * as session from '../play';
 import { WEB_PLUGIN_KEY } from '../../compat/webPlugin';
 import { ToastHost } from '../../components/Toast';
@@ -11,7 +12,7 @@ import { watchPlayback } from './lazyDiagnostics';
 import { ProblemRows, watch } from './PlaybackDiagnostics';
 import * as page from '../../util/reloadPage';
 import { resetSessionCaches } from '../../util/sessionCaches';
-import { currentReport, forget, resetWatch, RETRY_WAIT_MS, STALL_MS } from './watch';
+import { currentReport, forget, HANDED_WAIT_MS, resetWatch, RETRY_WAIT_MS, STALL_MS } from './watch';
 
 const direct = {
   PlayState: { PlayMethod: 'DirectPlay', PlaySessionId: 'one', AudioStreamIndex: 1, SubtitleStreamIndex: -1 },
@@ -160,7 +161,7 @@ describe('playback diagnostics', () => {
     await pass(RETRY_WAIT_MS + 1000);
     const dialog = screen.getByRole('alertdialog', { name: 'Playback problem' });
     expect(dialog).toHaveTextContent('before the first frame');
-    expect(dialog).toHaveTextContent('no further stream was tried');
+    expect(dialog).toHaveTextContent('no further stream started');
     expect(dialog).toHaveTextContent('have the server convert the video');
     expect(dialog.textContent).not.toMatch(/Private|item1|TOKEN|http|nas/);
     await act(() => void fireEvent.click(screen.getByRole('button', { name: 'Close' })));
@@ -668,5 +669,253 @@ describe('playback diagnostics', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(pm.stop).not.toHaveBeenCalled(); // asked for, not a dead start
     vi.unstubAllGlobals();
+  });
+});
+
+describe('an error jellyfin-web missed', () => {
+  const trigger = vi.fn();
+  const ownSession = (info: object | undefined) =>
+    vi.spyOn(session, 'findOwnSession').mockResolvedValue({ TranscodingInfo: info } as never);
+
+  beforeEach(() => {
+    trigger.mockReset();
+    // As jellyfin-web's events do: everyone listening hears it, Lumen too.
+    trigger.mockImplementation((_t: unknown, name: string, args: unknown[]) =>
+      handlers.get(name)?.({ type: name }, args[0]),
+    );
+    const slot = (window as unknown as Record<string, { deps: { events: Record<string, unknown> } }>)[
+      WEB_PLUGIN_KEY
+    ]!;
+    slot.deps.events.trigger = trigger;
+    location.hash = '#/details?id=item1';
+  });
+  // A dialog left open would be the next test's.
+  afterEach(() => act(() => resetSessionCaches()));
+
+  it('is handed to it once, and its retry plays with nothing shown', async () => {
+    pm.getCurrentPlayer.mockReturnValue(null);
+    fail();
+    await pass(1000);
+    expect(trigger).not.toHaveBeenCalled();
+    pm.getCurrentPlayer.mockReturnValue(player); // play() has answered
+    await pass(3000);
+    expect(trigger.mock.calls).toEqual([[player, 'error', [{ type: 'MEDIA_DECODE_ERROR' }]]]);
+    expect(currentReport('item1')).toMatchObject({ outcome: 'retrying', problems: [{ count: 1 }] });
+    // A server that's slow to convert.
+    await pass(RETRY_WAIT_MS);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    state = converted;
+    await play(3);
+    expect(currentReport('item1')?.outcome).toBe('recovered');
+    expect(trigger).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it("isn't handed over twice when the retry never comes: it's explained", async () => {
+    fail();
+    await pass(HANDED_WAIT_MS + 4000);
+    expect(trigger).toHaveBeenCalledTimes(1);
+    expect(currentReport('item1')?.outcome).toBe('notRetried');
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    await pass(HANDED_WAIT_MS);
+    expect(trigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("isn't handed over again when the converted stream fails too", async () => {
+    ownSession({ VideoCodec: 'hevc', IsVideoDirect: false });
+    fail();
+    await pass(2000);
+    state = converted;
+    fail();
+    await pass(RETRY_WAIT_MS + 1000);
+    expect(trigger).toHaveBeenCalledTimes(1);
+    expect(currentReport('item1')).toMatchObject({ outcome: 'notRetried', problems: [{}, {}] });
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+  });
+
+  it('is handed over again the next time Play is clicked', async () => {
+    showStarting({ title: 'x', backdrop: null });
+    fail();
+    await pass(2000);
+    showStarting({ title: 'x', backdrop: null });
+    await pass(1000);
+    fail();
+    await pass(2000);
+    expect(trigger).toHaveBeenCalledTimes(2);
+    clearStarting();
+  });
+
+  it('is handed over for the next episode too, whose error comes before anything else is seen of it', async () => {
+    fail();
+    await pass(2000);
+    state = converted;
+    await play(3);
+    expect(currentReport('item1')?.outcome).toBe('recovered');
+    state = { ...direct, NowPlayingItem: { Id: 'item2' } };
+    fail();
+    await pass(2000);
+    expect(trigger).toHaveBeenCalledTimes(2);
+    expect(currentReport('item2')?.outcome).toBe('retrying');
+  });
+
+  it('is handed over however late the player gets its name', async () => {
+    pm.getCurrentPlayer.mockReturnValue(null);
+    fail();
+    await pass(RETRY_WAIT_MS - 1000);
+    pm.getCurrentPlayer.mockReturnValue(player);
+    await pass(2000);
+    expect(trigger).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it("doesn't go by what another tab is playing", async () => {
+    state = converted;
+    vi.spyOn(session, 'findOwnSession').mockResolvedValue({
+      NowPlayingItem: { Id: 'other' },
+      TranscodingInfo: { IsVideoDirect: true },
+    } as never);
+    fail();
+    await pass(RETRY_WAIT_MS * 2);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  describe('and the request for another stream', () => {
+    /** jellyfin-web asks; what comes back says whether the answer, once here, is still wanted. */
+    let ask: () => () => boolean;
+    beforeEach(() => {
+      const watched = vi.spyOn(retries, 'watchRetries');
+      watch(makeContext(client));
+      ask = watched.mock.calls[0]![1];
+    });
+
+    it("isn't doubled: a retry of jellyfin-web's own, which no event tells of, is left to it", async () => {
+      fail();
+      ask();
+      await pass(RETRY_WAIT_MS * 2);
+      expect(trigger).not.toHaveBeenCalled();
+    });
+
+    it("isn't doubled when jellyfin-web asks before the failure is seen here", async () => {
+      pm.getCurrentPlayer.mockReturnValue(null);
+      fail();
+      pm.getCurrentPlayer.mockReturnValue(player);
+      ask();
+      await pass(RETRY_WAIT_MS * 2);
+      expect(currentReport('item1')?.problems).toHaveLength(1);
+      expect(trigger).not.toHaveBeenCalled();
+    });
+
+    it('is answered while the failure is still what is playing', async () => {
+      fail();
+      const wanted = ask();
+      await pass(3000);
+      expect(wanted()).toBe(true);
+    });
+
+    it.each<[string, () => void]>([
+      ['playback was stopped', () => pm.getCurrentPlayer.mockReturnValue(null)],
+      ['Play was clicked', () => showStarting({ title: 'x', backdrop: null })],
+      ['another title started', () => (state = { ...direct, NowPlayingItem: { Id: 'item2' } })],
+      ['another answer came first', () => (state = converted)],
+    ])("isn't answered once %s", (_why, moveOn) => {
+      fail();
+      const wanted = ask();
+      moveOn();
+      expect(wanted()).toBe(false);
+      clearStarting();
+    });
+
+    it("isn't judged after sign-out, or when nothing was playing here", () => {
+      pm.getCurrentPlayer.mockReturnValue(null);
+      expect(ask()()).toBe(true);
+      pm.getCurrentPlayer.mockReturnValue(player);
+      const wanted = ask();
+      resetSessionCaches();
+      pm.getCurrentPlayer.mockReturnValue(null);
+      expect(wanted()).toBe(true);
+    });
+  });
+
+  it.each([0, 3000])('is given up when the user goes back (%s ms after it)', async (ms) => {
+    showStarting({ title: 'x', backdrop: null });
+    fail();
+    await pass(ms);
+    const asked = trigger.mock.calls.length;
+    location.hash = '#/home';
+    await pass(1000);
+    expect(pm.stop).toHaveBeenCalledWith(player);
+    expect(startingInfo()).toBeNull();
+    await pass(RETRY_WAIT_MS * 3);
+    expect(trigger).toHaveBeenCalledTimes(asked);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it("isn't given up when the player opens, or in a group", async () => {
+    fail();
+    location.hash = '#/video';
+    await pass(2000);
+    expect(trigger).toHaveBeenCalledTimes(1);
+    pm.syncPlayEnabled = true;
+    location.hash = '#/home';
+    await pass(2000);
+    expect(pm.stop).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => void]>([
+    ['jellyfin-web heard it itself', () => handlers.get('error')!({}, { type: 'MEDIA_DECODE_ERROR' })],
+    ['another stream is on its way', () => (state = converted)],
+    ['the video loads again', () => (media.error = null)],
+    ['a group is watching', () => (pm.syncPlayEnabled = true)],
+    ['Play was clicked again', () => showStarting({ title: 'x', backdrop: null })],
+    ['the server may not convert it', () => (currentReport('item1')!.problems[0]!.stream.canConvert = false)],
+  ])('is left alone when %s', async (_why, before) => {
+    ownSession({ IsVideoDirect: false });
+    await pass(1000);
+    fail();
+    before();
+    await pass(RETRY_WAIT_MS * 2);
+    expect(trigger).not.toHaveBeenCalled();
+    clearStarting();
+  });
+
+  it.each([2, 4])("isn't handed over when it isn't the decoder's (MediaError %s)", async (code) => {
+    fail(code, '');
+    await pass(RETRY_WAIT_MS * 2);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it('never takes a stall for one', async () => {
+    await pass(STALL_MS * 2);
+    expect(currentReport('item1')?.problems[0]?.kind).toBe('stall');
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])(
+    'counts a stream with only its sound converted as one to retry (video copied: %s)',
+    async (copied, times) => {
+      state = converted;
+      const find = ownSession(undefined); // the server doesn't say at first
+      fail();
+      await pass(2000);
+      expect(trigger).not.toHaveBeenCalled();
+      find.mockResolvedValue({ TranscodingInfo: { VideoCodec: 'hevc', IsVideoDirect: copied } } as never);
+      await pass(2000);
+      expect(trigger).toHaveBeenCalledTimes(times);
+    },
+  );
+
+  it("isn't handed over when things move on while the server is asked", async () => {
+    state = converted;
+    let answer: (s: unknown) => void = () => undefined;
+    vi.spyOn(session, 'findOwnSession').mockReturnValue(new Promise((r) => (answer = r)) as never);
+    fail();
+    await pass(2000);
+    media.error = null;
+    answer({ TranscodingInfo: { IsVideoDirect: true } });
+    await pass(1000);
+    expect(trigger).not.toHaveBeenCalled();
   });
 });

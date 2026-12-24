@@ -1,17 +1,20 @@
 /**
  * Watches jellyfin-web's player for playback that fails, and for what jellyfin-web does about it, and tells the server
- * (send.ts), where admins read it. It leaves playback alone: the
- * retry with a server conversion is jellyfin-web's own (docs/playback-diagnostics.md).
+ * (send.ts), where admins read it. The retry with a server conversion is jellyfin-web's own
+ * (docs/playback-diagnostics.md).
  *
  * jellyfin-web's own error events aren't enough. It listens to its <video> only once play() has settled, so a decoder
  * that fails before the first frame goes unnoticed there: nothing is retried and playback sits at 0:00. The <video>'s
- * error event, seen from the document, and its `error` property don't depend on that.
+ * error event, seen from the document, and its `error` property don't depend on that. Lumen passes such an error on to
+ * jellyfin-web, once, and its retry does the rest (handOver): that's all it does to playback.
  */
+import { watchRetries } from '../../compat/streamRetries';
 import { webPluginDeps } from '../../compat/webPlugin';
 import { getPlaybackManager, type Player, type PlayerState } from '../../compat/playbackManager';
+import { parseRoute } from '../../takeover/routes';
 import type { ViewContext } from '../../views/context';
 import { findOwnSession } from '../play';
-import { starts } from '../starting';
+import { clearStarting, starts } from '../starting';
 import {
   errorName,
   type Outcome,
@@ -29,6 +32,10 @@ import { sendReport } from './send';
 const TICK_MS = 1000;
 /** jellyfin-web asks for another stream at once (100 ms after a refused play()); the server may take a moment. */
 export const RETRY_WAIT_MS = 6000;
+/** jellyfin-web answers an error it hears at once: by now it hasn't heard this one. */
+const HAND_OVER_MS = 1000;
+/** Once asked, the server may take a while to start converting. */
+export const HANDED_WAIT_MS = 15_000;
 /** Long enough for a server that converts slowly: it isn't an error, only worth saying. */
 export const STALL_MS = 45_000;
 /** Ticks without a video before playback is over. Longer after a failure: a slow server leaves a gap before its retry. */
@@ -44,6 +51,7 @@ const MOVED_S = 0.25;
 
 type Events = {
   on(target: unknown, name: string, fn: (event: unknown, arg?: unknown) => void): void;
+  trigger?(target: unknown, name: string, args?: unknown[]): void;
 };
 
 export type Notify = (report: Report) => void;
@@ -77,8 +85,18 @@ let failedStream: string | undefined;
 let failedVideo = 0;
 /** The Play click it came from. */
 let failedStart = 0;
+/** The page it was on, when the player's hadn't opened yet. */
+let failedPage: string | null = null;
 /** Its error then: gone once something else loads there. */
 let failedError: MediaError | null = null;
+/** jellyfin-web's player reported the last failure itself: what to do about it is under way there. */
+let heard = false;
+/** The stream jellyfin-web last asked for another in place of. It may ask before the failure is seen here. */
+let replacing: string | undefined;
+/** This title's error has been handed to jellyfin-web: never twice for one Play. */
+let handed = false;
+/** The error event being heard is Lumen's own. */
+let handing = false;
 /** The last failure's title is a guess: the server isn't told until it's known. */
 let guessed = false;
 
@@ -117,6 +135,8 @@ function videoNumber(video: HTMLVideoElement | null): number {
   videos.set(video, known);
   return known;
 }
+
+const onPlayerPage = (): boolean => parseRoute(location.hash).kind === 'player';
 
 /** Casting: that device's playback, which this browser can't see. */
 const remote = (): boolean => getPlaybackManager()?.getCurrentPlayer()?.isLocalPlayer === false;
@@ -175,7 +195,7 @@ export function forget(): void {
   report = null;
   reportItem = failedStream = undefined;
   settled = true;
-  told = false;
+  told = handed = false;
 }
 
 /** Not util/uuid.ts: shared with the trailer preview's file, it would become a download of its own. */
@@ -223,6 +243,8 @@ function add(
     before.count++;
     return;
   }
+  // The next title in the queue has no Play click of its own.
+  if (play !== failedStart || (item && reportItem && item !== reportItem)) handed = false;
   if (!report || play !== failedStart || reportItem !== item || report.outcome === 'gaveUp') {
     report = { at: new Date(), problems: [], outcome: 'checking' };
     reportItem = item;
@@ -243,12 +265,13 @@ function add(
   report.problems = [...report.problems, problem].slice(-MAX_PROBLEMS);
   report.outcome = 'checking';
   report.now = undefined;
-  settled = told = false;
+  settled = told = heard = false;
   failedAt = Date.now();
   waited = 0;
   failedStream = now?.stream;
   failedVideo = videoNumber(video);
   failedError = video?.error ?? null;
+  failedPage = onPlayerPage() ? null : location.hash;
   guessed = !known;
   send();
   if (now) void addSent(facts, now.stream);
@@ -270,6 +293,8 @@ function mediaError(video: HTMLVideoElement): void {
   const kind = error.code === 2 ? 'network' : error.code === 3 ? 'decoder' : 'unsupported';
   const code = errorName(error.message) ?? `MediaError ${error.code}`;
   const now = read();
+  // Before jellyfin-web's own listener on the <video>, which tells its player's.
+  if (now) listen(now.player);
   // An earlier one that's still waiting goes first.
   settleEarly(video, now);
   if (now) add(kind, code, video, now);
@@ -292,7 +317,8 @@ function settleEarly(video: HTMLVideoElement, now: Playing | null): void {
   } else if (now || ++early.ticks * TICK_MS >= RETRY_WAIT_MS) {
     early = null;
     add(kind, code, video, now, play);
-    waited = ticks * TICK_MS;
+    // jellyfin-web can only have begun on it once it named its player.
+    if (!now) waited = ticks * TICK_MS;
   }
 }
 
@@ -328,7 +354,9 @@ function listen(player: Player | null): void {
   once(player, 'error', (type) => {
     const now = read();
     // Late, from a player that's no longer the one playing.
-    if (now?.player === player && !isMusic(now)) reported(type, now);
+    if (handing || now?.player !== player || isMusic(now)) return;
+    reported(type, now);
+    heard = true;
   });
   once(getPlaybackManager(), 'playbackerror', (type) => {
     // jellyfin-web may have let go of the player by now.
@@ -348,6 +376,75 @@ function nameStream(now: Playing): void {
   const facts = (report!.problems[report!.problems.length - 1]!.stream = streamFacts(now.state));
   send();
   void addSent(facts, now.stream);
+}
+
+/**
+ * jellyfin-web asks the server for another stream after a failure, its own doing or Lumen's. The answer is only good
+ * while that failure is still what's playing: not once it was stopped, another stream came or Play was clicked.
+ */
+function onRetry(): () => boolean {
+  const play = starts;
+  const of = (replacing = read()?.stream);
+  return () => !ctx || of === undefined || (starts === play && read()?.stream === of);
+}
+
+/**
+ * The user has left the page while a title that failed to start was still being retried: they don't want it any more.
+ * In a group, Stop would be everyone's.
+ */
+function leaveFailed(now: Playing | null): boolean {
+  const pm = getPlaybackManager();
+  const kind = report?.problems[report.problems.length - 1]?.kind;
+  if (!report || settled || report.outcome === 'notRetried' || kind !== 'decoder' || failedPage === null)
+    return false;
+  if (location.hash === failedPage || onPlayerPage() || !now || pm?.syncPlayEnabled) return false;
+  clearStarting();
+  forget();
+  pm?.stop?.(now.player);
+  return true;
+}
+
+/**
+ * Tells jellyfin-web about a decoder error it missed, as its player would have: it then asks the server for a converted
+ * stream, from the same position and with the same tracks. Only for a video sent as it is: converting one that was
+ * converted already would give the same again. Not in a group: a new stream would hold up the others.
+ */
+async function handOver(now: Playing): Promise<void> {
+  const about = report;
+  const problem = about?.problems[about.problems.length - 1];
+  const events = webPluginDeps(window)?.events as Events | undefined;
+  const missed = (): boolean =>
+    !!about &&
+    report === about &&
+    about.outcome === 'checking' &&
+    about.problems[about.problems.length - 1] === problem &&
+    !heard &&
+    replacing !== failedStream &&
+    !startedSince() &&
+    theVideo()?.error?.code === 3 &&
+    read()?.stream === failedStream &&
+    !getPlaybackManager()?.syncPlayEnabled;
+  if (handed || problem?.kind !== 'decoder' || !problem.stream.canConvert || !events?.trigger || !missed())
+    return;
+  handed = true;
+  // Converted, it may still be only the sound: the video is what the browser got from the file.
+  if (now.state.PlayState?.PlayMethod === 'Transcode') {
+    const session = ctx && (await findOwnSession(ctx.api, ctx.client).catch(() => null));
+    if (!missed()) return;
+    // Another tab shares the session: it may be about that one's title.
+    const playing = session?.NowPlayingItem?.Id;
+    const info = playing && playing !== now.state.NowPlayingItem?.Id ? undefined : session?.TranscodingInfo;
+    if (!info) handed = false; // Not known yet: asked again on the next tick.
+    if (!info?.IsVideoDirect) return;
+  }
+  handing = true;
+  try {
+    events.trigger(now.player, 'error', [{ type: 'MEDIA_DECODE_ERROR' }]);
+    waited = 0;
+    setOutcome('retrying');
+  } finally {
+    handing = false;
+  }
 }
 
 function tick(): void {
@@ -370,6 +467,7 @@ function tick(): void {
     return;
   }
   idle = 0;
+  if (leaveFailed(now)) return;
   // Another title: what became of the last one's problem won't be known.
   const item = now?.state.NowPlayingItem?.Id ?? itemInAddress(video);
   if (item && reportItem && item !== reportItem) {
@@ -426,10 +524,10 @@ function tick(): void {
     const stalled = report.problems[report.problems.length - 1]?.kind === 'stall';
     if (other) setOutcome('retrying');
     // Not the last word: a slow server's retry may still come.
-    else if (!stalled && waited >= RETRY_WAIT_MS) {
+    else if (!stalled && waited >= (report.outcome === 'retrying' ? HANDED_WAIT_MS : RETRY_WAIT_MS)) {
       setOutcome('notRetried');
       tell();
-    }
+    } else if (now && Date.now() - failedAt >= HAND_OVER_MS) void handOver(now);
   }
   if (!video.error && still >= STALL_MS && (settled || failedStream !== now?.stream)) {
     add('stall', undefined, video, now);
@@ -458,6 +556,7 @@ export function watchPlayer(next: ViewContext, onProblem: Notify): void {
   ctx = next;
   notify = onProblem;
   listen(null);
+  watchRetries(next.client.serverId?.() ?? undefined, onRetry);
   start();
 }
 
@@ -469,8 +568,8 @@ export function endWatch(): void {
   document.removeEventListener('seeking', onSeek, true);
   forget();
   ctx = notify = early = last = seenError = null;
-  stream = undefined;
-  everMoved = seeked = false;
+  stream = replacing = undefined;
+  everMoved = seeked = heard = handing = false;
   anchor = still = failedAt = waited = idle = 0;
 }
 
