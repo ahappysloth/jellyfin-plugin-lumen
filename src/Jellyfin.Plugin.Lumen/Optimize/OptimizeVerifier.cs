@@ -164,7 +164,7 @@ public static class OptimizeVerifier
                 return new("Video length", false, "The new file's video frames couldn't be counted against the original's, so it can't be shown to hold all of them.");
             }
 
-            counted = !source.VideoFramesShort;
+            counted = true;
             if (frames - decoded > Math.Clamp(frames * FrameTolerancePercent / 100, FrameSlack, FrameCap))
             {
                 return new("Video length", false, Invariant($"The original has {frames} frames of video and the new file only {decoded}."));

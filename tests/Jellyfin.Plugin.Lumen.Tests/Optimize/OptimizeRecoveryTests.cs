@@ -615,6 +615,56 @@ public sealed class OptimizeRecoveryTests : IDisposable
     }
 
     [Fact]
+    public void Undo_DoesNotPutAnOriginal_IntoAnEmptyFolder_WhereADriveLooksOffline()
+    {
+        // The same drive, with the film directly in its folder: unmounted, that folder is still there, and empty.
+        var mount = Path.Combine(_library.Root, "4K");
+        var source = Path.Combine(mount, "Heat (1995).mkv");
+        TempLibrary.Write(source, 1000, (byte)'O');
+        var plan = _library.Plan(source, 400);
+        Assert.True(OptimizeFiles.Place(plan, FileStamp.Of(source)!.Value, 400).Placed);
+        var record = OptimizeFilesTests.Record(plan, OptimizeState.Done);
+        File.Delete(plan.Final);
+        var began = false;
+
+        var refused = OptimizeFiles.Undo(record, () => began = true);
+
+        Assert.Contains("is empty", refused.Problem, StringComparison.Ordinal);
+        Assert.Contains(plan.Original!, refused.Problem, StringComparison.Ordinal);
+        Assert.False(refused.Open);
+        Assert.False(began);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.False(File.Exists(source));
+
+        // An Undo that was already begun stays open, to be finished once the drive is back.
+        var open = OptimizeFiles.RecoverUndo(record with { Undoing = true }, TestData.Now);
+        Assert.True(open.Undoing);
+        Assert.Contains("is empty", open.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+
+        // The drive back (another film on it shows it's there): the original goes home.
+        TempLibrary.Write(Path.Combine(mount, "Ronin (1998).mkv"), 10);
+        Assert.Null(OptimizeFiles.Undo(record).Problem);
+        Assert.Equal((byte)'O', TempLibrary.First(source));
+    }
+
+    [Fact]
+    public void AnUndoCutOffWithTheOptimizedFileSetAside_IsFinished_ThoughThatLeftTheFolderEmpty()
+    {
+        // A film alone in its folder: it's the Undo itself that emptied it, so that's no sign of a drive offline.
+        var (record, plan) = Optimized();
+        var aside = OptimizeFiles.UndoAside(record);
+        Directory.CreateDirectory(Path.GetDirectoryName(aside)!);
+        File.Move(plan.Final, aside);
+
+        var settled = OptimizeFiles.RecoverUndo(record with { Undoing = true }, TestData.Now);
+
+        Assert.Equal(OptimizeState.Undone, settled.State);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+        Assert.False(File.Exists(aside));
+    }
+
+    [Fact]
     public void Undo_MakesEveryFolderThatWentWithTheTitle_UnderOneThatIsStillInUse()
     {
         // A show deleted, season folder and all: the library folder itself is there, with Lumen's own folder in it.
@@ -777,6 +827,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
         var gone = OptimizeFiles.Reconcile(record, TestData.Now);
         Assert.NotNull(gone.OriginalDeletedAt);
         File.Delete(plan.Final);
+        TempLibrary.Artwork(plan.Final);
         File.Move(away, plan.Original!);
 
         var back = OptimizeFiles.Reconcile(gone, TestData.Now);

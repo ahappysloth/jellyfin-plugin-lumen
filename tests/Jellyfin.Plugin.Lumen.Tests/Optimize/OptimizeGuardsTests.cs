@@ -272,18 +272,63 @@ public sealed class OptimizeGuardsTests : IDisposable
     }
 
     [Fact]
-    public async Task ACountThatMetErrors_StillShowsFramesMissing()
+    public async Task ACountThatMetErrors_IsNotGoneBy_ThoughBothVideosRunAsLong()
     {
-        // Short of the truth or not, the new file has fewer still; its video running the full length doesn't excuse it.
+        // The count stopped at 2,000 of the original's frames, and the new file has as many, spread over the whole
+        // running time: the lengths agree and the frames seem to, with a third of the video gone from the middle.
         var film = _h.Film();
-        _h.Tools.SourcePackets = 2880;
-        _h.Tools.DecodeFrames = 2700;
+        _h.Tools.SourcePackets = 2000;
+        _h.Tools.DecodeFrames = 2000;
         _h.Tools.CountMeetsErrors = true;
 
         var outcome = await Run(film);
 
-        Assert.Equal(OptimizeState.Failed, outcome.Record!.State);
-        Assert.Contains("2880 frames", outcome.Record.Reason, StringComparison.Ordinal);
+        Assert.Equal((OptimizeState.Failed, false), (outcome.Record!.State, outcome.Record.Retry));
+        Assert.Contains("couldn't be counted", outcome.Record.Reason, StringComparison.Ordinal);
+        AssertOriginalInPlace(film);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEncoderThatNeverGotGoing_HasTheFileTriedAgain(bool hangs)
+    {
+        // FFmpeg that didn't start, or hung, says nothing about the file: it isn't set aside for good, as one an
+        // encoder turned down is.
+        var film = _h.Film();
+        _h.Tools.EncoderStarts = _ => hangs;
+        _h.Tools.EncoderHangs = _ => hangs;
+
+        var outcome = await Run(film);
+
+        Assert.Equal((OptimizeState.Failed, true), (outcome.Record!.State, outcome.Record.Retry));
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
+    public async Task AnEncoderThatTurnedTheFileDown_WithANegativeExitCode_IsNotTakenForOneThatNeverGotGoing()
+    {
+        // As FFmpeg's exit codes are on Windows: it ran, and this is its answer about the file.
+        var film = _h.Film();
+        _h.Tools.EncodeExit = -22;
+
+        var outcome = await Run(film);
+
+        Assert.Equal((OptimizeState.Failed, false), (outcome.Record!.State, outcome.Record.Retry));
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
+    public async Task AGraphicsCardThatNeverGotGoing_HasTheFileTriedAgain_ThoughTheProcessorTurnedItDown()
+    {
+        var film = _h.Film();
+        _h.Tools.EncoderStarts = encoder => encoder != "hevc_nvenc";
+        _h.Tools.EncoderWorks = encoder => encoder != "libx265";
+
+        var outcome = await Run(film, choice: Card);
+
+        Assert.Equal(["hevc_nvenc", "libx265"], _h.Tools.Encodes);
+        Assert.Equal((OptimizeState.Failed, true), (outcome.Record!.State, outcome.Record.Retry));
         AssertOriginalInPlace(film);
     }
 

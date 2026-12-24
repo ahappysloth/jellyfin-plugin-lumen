@@ -1125,6 +1125,84 @@ public sealed class OptimizeIdentityTests : IDisposable
         Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
     }
 
+    [Fact]
+    public void Undo_PutsBackAFileThatTookTheOptimizedFilesPlace_AsItBegan()
+    {
+        // Another program's file, of the same size, put there between Undo's look at the optimized file and its move
+        // aside: what's set aside is deleted at the end of an Undo, and this isn't Lumen's to delete.
+        var (record, plan) = Optimized();
+        var first = true;
+        OptimizeFiles.MoveForTests.Value = (from, to) =>
+        {
+            if (first && OptimizePaths.Same(from, plan.Final))
+            {
+                first = false;
+                TempLibrary.Write(from, 400, (byte)'X');
+            }
+
+            File.Move(from, to);
+        };
+
+        var outcome = OptimizeFiles.Undo(record);
+
+        Assert.Contains("was replaced as the Undo began", outcome.Problem, StringComparison.Ordinal);
+        Assert.False(outcome.Open);
+        Assert.Equal((byte)'X', TempLibrary.First(plan.Final));
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.False(File.Exists(OptimizeFiles.UndoAside(record)));
+    }
+
+    [Fact]
+    public void AFileSetAsideForAnUndo_ThatIsNotTheOptimizedOne_IsKept_UntilSomeoneMovesIt()
+    {
+        // The same file arriving, and the move back failing as well (or Jellyfin stopping before it): it's in Lumen's
+        // folder now, under the name of something Lumen deletes. No later run takes it for that.
+        var (record, plan) = Optimized();
+        var aside = OptimizeFiles.UndoAside(record);
+        var moves = 0;
+        OptimizeFiles.MoveForTests.Value = (from, to) =>
+        {
+            if (++moves == 1)
+            {
+                TempLibrary.Write(from, 400, (byte)'X');
+                File.Move(from, to);
+                return;
+            }
+
+            throw new IOException("The network path was not found.");
+        };
+
+        var outcome = OptimizeFiles.Undo(record);
+
+        Assert.True(outcome.Open);
+        Assert.Contains(aside, outcome.Problem, StringComparison.Ordinal);
+        Assert.Contains("doesn't recognize", outcome.Problem, StringComparison.Ordinal);
+        Assert.Equal((byte)'X', TempLibrary.First(aside));
+
+        // The next run, with moves working again: nothing is put back and nothing deleted while it's there.
+        OptimizeFiles.MoveForTests.Value = null;
+        var open = OptimizeFiles.RecoverUndo(record with { Undoing = true }, TestData.Now);
+
+        Assert.True(open.Undoing);
+        Assert.Contains("doesn't recognize", open.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'X', TempLibrary.First(aside));
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.False(File.Exists(plan.Source));
+
+        // Nor with the original put back by hand meanwhile: it still isn't Lumen's to delete.
+        File.Copy(plan.Original!, plan.Source);
+        Assert.True(OptimizeFiles.RecoverUndo(open, TestData.Now).Undoing);
+        Assert.Equal((byte)'X', TempLibrary.First(aside));
+        File.Delete(plan.Source);
+
+        // Moved as the message says (into the title's folder, under a name of its own), the Undo is finished.
+        Assert.Contains($"into {Path.GetDirectoryName(plan.Source)} under a name other than {Path.GetFileName(plan.Source)}", open.Reason, StringComparison.Ordinal);
+        Assert.Contains($"safe at {plan.Original}", open.Reason, StringComparison.Ordinal);
+        File.Move(aside, Path.Combine(Path.GetDirectoryName(plan.Source)!, "Heat (1995) - 1080p.mkv"));
+        Assert.Equal(OptimizeState.Undone, OptimizeFiles.RecoverUndo(open, TestData.Now).State);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+    }
+
     private static OptimizeRecord Printed(OptimizeRecord record, string original, string optimized) =>
         record with { SourcePrint = OptimizeFiles.Print(original), OptimizedPrint = OptimizeFiles.Print(optimized) };
 

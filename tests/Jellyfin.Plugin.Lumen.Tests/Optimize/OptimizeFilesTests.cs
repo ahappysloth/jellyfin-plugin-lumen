@@ -247,6 +247,7 @@ public sealed class OptimizeFilesTests : IDisposable
     {
         var (record, plan) = Optimized();
         File.Delete(plan.Final);
+        TempLibrary.Artwork(plan.Final);
 
         Assert.Null(OptimizeFiles.Undo(record).Problem);
 

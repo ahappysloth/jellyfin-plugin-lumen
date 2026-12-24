@@ -33,10 +33,6 @@ public sealed record MediaFacts(
     /// <summary>Gets the main video stream's frame count, where the container keeps one; null when it doesn't.</summary>
     public long? VideoFrames { get; init; }
 
-    /// <summary>Gets a value indicating whether that count may fall short of the truth (it was made by reading the
-    /// file, and met errors): enough to show frames are missing from a copy, not to show they're all there.</summary>
-    public bool VideoFramesShort { get; init; }
-
     /// <summary>Gets each subtitle track's codec, in order.</summary>
     public IReadOnlyList<string> SubtitleCodecs { get; init; } = [];
 

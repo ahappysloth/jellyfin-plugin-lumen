@@ -1010,6 +1010,15 @@ public static class OptimizeFiles
         var aside = UndoAside(record);
         try
         {
+            // What's set aside is deleted at the end, so it has to be the optimized file, or the start of it that a copy
+            // cut off left. Another program's file, which took the optimized one's place as an Undo began and was set
+            // aside before that was seen, is neither: it's kept until someone has moved it, wherever the original is
+            // by now.
+            if (File.Exists(aside) && !IsOptimized(record, aside) && !IsPartOf(aside, record.Final, orAll: true))
+            {
+                return new(Unrecognized(record, aside), true);
+            }
+
             if (!IsOriginal(record, record.Source))
             {
                 if (!IsOriginal(record, record.Original!))
@@ -1029,12 +1038,8 @@ public static class OptimizeFiles
                 {
                     if (File.Exists(aside))
                     {
-                        // What an earlier go at this left when its copy was cut off.
-                        if (!IsPartOf(aside, record.Final, orAll: true))
-                        {
-                            return new($"There's a file Lumen doesn't recognize at {aside}. Remove it and the Undo is finished at the next run.", true);
-                        }
-
+                        // What an earlier go at this left when its copy was cut off (anything else was turned away
+                        // above).
                         File.Delete(aside);
                     }
 
@@ -1058,6 +1063,21 @@ public static class OptimizeFiles
                     }
 
                     steppedAside = true;
+
+                    // Another program can have put its own file there between the look and the move. What was set
+                    // aside is discarded at the end, so it has to be the optimized file: anything else goes back.
+                    if (File.Exists(aside) && !IsOptimized(record, aside))
+                    {
+                        try
+                        {
+                            Move(aside, record.Final);
+                            return new($"The file at {record.Final} was replaced as the Undo began, so nothing was changed.");
+                        }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                        {
+                            return new($"{Unrecognized(record, aside)} (It couldn't be moved back: {e.Message})", true);
+                        }
+                    }
                 }
 
                 if (File.Exists(record.Source))
@@ -1075,7 +1095,7 @@ public static class OptimizeFiles
 
                 // Looked at before the move, like a file in the way: an original isn't taken from where it's kept to a
                 // folder that may be an offline drive's empty stand-in.
-                if (NoFolder(record) is { } missing)
+                if (NoFolder(record, emptied: steppedAside || File.Exists(aside)) is { } missing)
                 {
                     return new(missing, true);
                 }
@@ -1258,18 +1278,30 @@ public static class OptimizeFiles
         return Fail(record, now, "Jellyfin stopped while this file was being optimized. The original was put back.");
     }
 
+    // Said of a file set aside for an Undo that isn't the optimized one. It isn't Lumen's to delete, nor to put back
+    // over whatever may be at the path it came from by now. The way out it gives is one that works: the original's
+    // own path left free, and its folder not left empty, which would read as a drive that's offline. Where the
+    // original is, is said only when it was looked for and found.
+    private static string Unrecognized(OptimizeRecord record, string aside) =>
+        $"There's a file Lumen doesn't recognize at {aside}: it may be one another program put at {record.Final} just as an Undo began. Move it into {Path.GetDirectoryName(record.Source)} under a name other than {Path.GetFileName(record.Source)}, which is the original's, and the Undo carries on at the next run."
+        + (File.Exists(record.Original) ? $" The original is safe at {record.Original}." : string.Empty);
+
     /// <summary>
     /// Why an original can't go back for want of its folder, or null when the folder is there or can safely be made.
     /// A title's folder that has gone (the title deleted, or renamed by an upgrade) is made again. But a drive that
     /// isn't mounted leaves an empty folder where it was, and a folder made in that would be on the wrong disk, hidden
-    /// once the drive is back with the original in it: so nothing is made under a folder with nothing else in it.
+    /// once the drive is back with the original in it: so nothing is made under a folder with nothing else in it. The
+    /// title's own folder with nothing in it is no different (a file that sat directly in the drive's folder), unless
+    /// it's this Undo that emptied it, by setting the optimized file aside.
     /// </summary>
-    private static string? NoFolder(OptimizeRecord record)
+    private static string? NoFolder(OptimizeRecord record, bool emptied = false)
     {
         var folder = Path.GetDirectoryName(record.Source)!;
         if (Directory.Exists(folder))
         {
-            return null;
+            return emptied || Directory.EnumerateFileSystemEntries(folder).Any()
+                ? null
+                : $"The folder {folder} is empty, as it is when a drive is offline, so the original wasn't moved there. It's safe at {record.Original}. If a drive is offline, try again once it's back; otherwise put any file in that folder, so that it isn't empty, and try again.";
         }
 
         var above = Path.GetDirectoryName(folder);
@@ -1280,7 +1312,7 @@ public static class OptimizeFiles
 
         return above is not null && Directory.EnumerateFileSystemEntries(above).Any()
             ? null
-            : $"The folder {folder} is gone and {above ?? "everything above it"} is empty, as it is when a drive is offline, so the original wasn't moved there. It's safe at {record.Original}. If a drive is offline, try again once it's back; otherwise make that folder and try again.";
+            : $"The folder {folder} is gone and {above ?? "everything above it"} is empty, as it is when a drive is offline, so the original wasn't moved there. It's safe at {record.Original}. If a drive is offline, try again once it's back; otherwise make that folder, put any file in it so that it isn't empty, and try again.";
     }
 
     /// <summary>

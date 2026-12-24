@@ -17,14 +17,22 @@ public interface IOptimizeTools
 }
 
 /// <summary>How a run of FFmpeg or ffprobe ended.</summary>
-/// <param name="ExitCode">The program's exit code; -1 when it didn't start or was stopped.</param>
+/// <param name="ExitCode">The program's exit code; <see cref="NotRun"/> when it didn't start or was stopped.</param>
 /// <param name="Output">What it printed (empty when the lines went to a reader instead).</param>
 /// <param name="Errors">The last of what it printed as errors.</param>
 /// <param name="ErrorLines">How many lines of errors it printed.</param>
 /// <param name="Stalled">Whether it was stopped for printing nothing for too long.</param>
 public sealed record ToolResult(int ExitCode, string Output, string Errors, int ErrorLines, bool Stalled)
 {
+    /// <summary>What stands for an exit code where the program gave none. Not just any negative number: on Windows
+    /// FFmpeg's own exit codes for a file it turned down are negative.</summary>
+    public const int NotRun = int.MinValue;
+
     public bool Ok => ExitCode == 0 && !Stalled;
+
+    /// <summary>Gets a value indicating whether it never got to do its work: it didn't start, hung, or what it printed
+    /// couldn't be read to the end. That says nothing about the file it was given.</summary>
+    public bool Unrun => ExitCode == NotRun || Stalled;
 
     /// <summary>Gets the last line of errors: FFmpeg's own account of what went wrong.</summary>
     public string LastError
@@ -69,7 +77,7 @@ public sealed class OptimizeTools : IOptimizeTools
         }
         catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException)
         {
-            return new ToolResult(-1, string.Empty, $"{Path.GetFileName(program)} couldn't be started: {e.Message}", 0, false);
+            return new ToolResult(ToolResult.NotRun, string.Empty, $"{Path.GetFileName(program)} couldn't be started: {e.Message}", 0, false);
         }
 
         try
@@ -150,12 +158,12 @@ public sealed class OptimizeTools : IOptimizeTools
 
         if (stopped)
         {
-            return new ToolResult(-1, string.Empty, tail, counted, true);
+            return new ToolResult(ToolResult.NotRun, string.Empty, tail, counted, true);
         }
 
         // An error it printed may be in the part that wasn't read: not a result to pass a check on.
         return incomplete
-            ? new ToolResult(-1, string.Empty, $"{tail}\nWhat {Path.GetFileName(program)} printed couldn't be read to the end.", counted, false)
+            ? new ToolResult(ToolResult.NotRun, string.Empty, $"{tail}\nWhat {Path.GetFileName(program)} printed couldn't be read to the end.", counted, false)
             : new ToolResult(process.ExitCode, output.ToString(), tail, counted, false);
 
         async Task Pump(StreamReader reader, Action<string> onLine)
