@@ -11,6 +11,9 @@ public sealed class OptimizeJournalTests : IDisposable
     public OptimizeJournalTests()
     {
         _path = Path.Combine(_folder, "lumen", "optimize.json");
+
+        // Jellyfin's data folder is there before Lumen writes anything into it.
+        Directory.CreateDirectory(_folder);
     }
 
     public void Dispose()
@@ -64,6 +67,47 @@ public sealed class OptimizeJournalTests : IDisposable
 
         Assert.True(journal.Usable);
         Assert.Empty(journal.All());
+    }
+
+    [Fact]
+    public void AJournalThatOnlyLookedMissingAtFirst_IsNeverOverwritten_AndTheOptimizerStops()
+    {
+        var journal = Journal();
+        Assert.True(journal.Usable);
+        Journal().Save(Record("kept", OptimizeState.Done) with { Original = "/media/.lumen/originals/a.mkv" });
+        var before = File.ReadAllText(_path);
+
+        Assert.Throws<IOException>(() => journal.Save(Record("a", OptimizeState.Swapping)));
+
+        Assert.Equal(before, File.ReadAllText(_path));
+        Assert.False(journal.Usable);
+        Assert.Throws<IOException>(() => journal.Save(Record("a", OptimizeState.Swapping)));
+        Assert.Null(journal.Find("a"));
+        Assert.False(File.Exists(_path + ".tmp"));
+        Assert.NotNull(Journal().Find("kept"));
+    }
+
+    [Fact]
+    public void AJournalBegunFromNothing_KeepsSavingOverItsOwnFile()
+    {
+        var journal = Journal();
+        journal.Save(Record("a", OptimizeState.Swapping));
+        journal.Save(Record("a", OptimizeState.Done));
+        journal.Save(Record("b", OptimizeState.Failed));
+
+        Assert.True(journal.Usable);
+        Assert.Equal([OptimizeState.Done, OptimizeState.Failed], Journal().All().Select(r => r.State));
+    }
+
+    [Fact]
+    public void WithItsDataFolderOutOfReach_TheJournalIsNotTakenForEmpty()
+    {
+        Directory.Delete(_folder, true);
+        var journal = Journal();
+
+        Assert.False(journal.Usable);
+        Assert.Throws<IOException>(() => journal.Save(Record("a", OptimizeState.Done)));
+        Assert.False(Directory.Exists(_folder));
     }
 
     [Fact]

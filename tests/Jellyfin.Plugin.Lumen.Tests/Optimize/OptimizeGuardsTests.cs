@@ -30,14 +30,17 @@ public sealed class OptimizeGuardsTests : IDisposable
         _h.Dispose();
     }
 
-    // The picture must run as long as it did.
+    // The picture must run as long as it did: to within a couple of seconds, however long the film.
     [Theory]
     [InlineData(7200.0, 7200.0, true)]
-    [InlineData(7200.0, 7150.0, true)]
+    [InlineData(7200.0, 7198.5, true)]
+    [InlineData(7200.0, 7197.0, false)]
+    [InlineData(7200.0, 7150.0, false)]
     [InlineData(7200.0, 3600.0, false)]
     [InlineData(7200.0, 7300.0, true)]
-    [InlineData(null, 7100.0, true)]
-    [InlineData(null, 6900.0, false)]
+    [InlineData(null, 7196.0, true)]
+    [InlineData(null, 7190.0, false)]
+    [InlineData(null, 7100.0, false)]
     public void VideoThatStopsEarly_FailsEvenWhenTheFileRunsItsFullTime(double? was, double now, bool passes)
     {
         // Copied audio keeps the whole file's running time up, so that check alone passes here.
@@ -49,14 +52,216 @@ public sealed class OptimizeGuardsTests : IDisposable
 
     [Theory]
     [InlineData(172800L, true)]
-    [InlineData(172700L, true)]
+    [InlineData(172760L, true)]
+    [InlineData(172700L, false)]
     [InlineData(170000L, false)]
-    [InlineData(null, true)]
-    public void MissingFrames_Fail(long? decoded, bool passes)
+    [InlineData(180000L, true)]
+    public void MissingFrames_Fail(long decoded, bool passes)
     {
+        // About two seconds' worth at most, though a tenth of a percent of this film would be 172 frames.
         var checks = OptimizeVerifier.Check(Source with { VideoFrames = 172800 }, Good, "hevc", 0, decoded);
 
         Assert.Equal(passes, checks.Single(c => c.Name == "Video length").Passed);
+    }
+
+    [Fact]
+    public void AShortClip_IsAllowedAFewFramesAndHalfASecond_NoMore()
+    {
+        var clip = Source with { Seconds = 10, VideoSeconds = 10, VideoFrames = 240 };
+        bool Passes(double seconds, long frames) =>
+            OptimizeVerifier.Check(clip, Good with { Seconds = 10, VideoSeconds = seconds }, "hevc", 0, frames).Single(c => c.Name == "Video length").Passed;
+
+        Assert.True(Passes(9.6, 235));
+        Assert.False(Passes(9.6, 234));
+        Assert.False(Passes(9.4, 240));
+    }
+
+    [Fact]
+    public void WithNothingToHoldTheVideoAgainst_TheNewFileFails()
+    {
+        // No video length in the new file and no frame count from its decode: nothing shows it holds all the video,
+        // whatever the original says of itself.
+        Assert.All(new[] { Source, Source with { VideoFrames = 172800 }, Source with { VideoSeconds = 7200 } }, original =>
+            Assert.False(OptimizeVerifier.Check(original, Good, "hevc", 0).Single(c => c.Name == "Video length").Passed));
+
+        // The frames alone do show it.
+        Assert.True(OptimizeVerifier.Check(Source with { VideoFrames = 172800 }, Good, "hevc", 0, 172800).Single(c => c.Name == "Video length").Passed);
+    }
+
+    [Fact]
+    public void AudioThatRunsWellPastThePicture_IsNoFailure_WhenTheFramesMatch()
+    {
+        // The original's video stops half a minute before its audio and doesn't say so; counted, the frames agree.
+        var original = Source with { VideoFrames = 172080 };
+        var copy = Good with { VideoSeconds = 7170 };
+
+        Assert.True(OptimizeVerifier.Check(original, copy, "hevc", 0, 172080).Single(c => c.Name == "Video length").Passed);
+        Assert.False(OptimizeVerifier.Check(Source, copy, "hevc", 0).Single(c => c.Name == "Video length").Passed);
+    }
+
+    [Fact]
+    public void FramesThatNearlyMatch_DoNotExcuseVideoThatStopsMinutesEarly()
+    {
+        // A few frames at the end can stand for minutes (a still held to the credits): within the frames allowed to
+        // go missing, and five minutes of picture gone.
+        var original = Source with { VideoFrames = 172800 };
+        var cut = Good with { VideoSeconds = 6900 };
+
+        Assert.False(OptimizeVerifier.Check(original, cut, "hevc", 0, 172760).Single(c => c.Name == "Video length").Passed);
+        Assert.False(OptimizeVerifier.Check(original, cut, "hevc", 0, 172800).Single(c => c.Name == "Video length").Passed);
+        Assert.True(OptimizeVerifier.Check(original, Good with { VideoSeconds = 7060 }, "hevc", 0, 172800).Single(c => c.Name == "Video length").Passed);
+    }
+
+    [Theory]
+    [InlineData("\"field_order\":\"tt\"", "interlaced")]
+    [InlineData("\"color_transfer\":\"smpte2084\"", "HDR")]
+    public async Task AFileThatIsHdrOrInterlacedAfterAll_IsNotEncoded_WhateverJellyfinsRecordSays(string field, string reason)
+    {
+        // Jellyfin's record (which chose it) says ordinary progressive video; the file itself says otherwise.
+        var film = _h.Film();
+        _h.Tools.SourceJson = WithVideo(FakeTools.Json("h264"), field);
+
+        var outcome = await Run(film);
+
+        Assert.Equal(OptimizeState.Failed, outcome.Record!.State);
+        Assert.Contains(reason, outcome.Record.Reason, StringComparison.Ordinal);
+        Assert.Empty(_h.Tools.Encodes);
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
+    public async Task TheOriginalsFramesAreCounted_WhereItsContainerKeepsNoCount_AndMissingOnesFailTheNewFile()
+    {
+        // Both files say their video runs the whole two minutes: frames gone from the middle don't show in that.
+        var film = _h.Film();
+        _h.Tools.SourcePackets = 2880;
+        _h.Tools.DecodeFrames = 2700;
+
+        var outcome = await Run(film);
+
+        Assert.Equal(OptimizeState.Failed, outcome.Record!.State);
+        Assert.Contains("2880 frames", outcome.Record.Reason, StringComparison.Ordinal);
+        AssertOriginalInPlace(film);
+
+        // Counted once the encode had succeeded, from the original, naming its main video stream.
+        var count = Assert.Single(_h.Tools.Calls, c => c.Contains("-count_packets"));
+        Assert.Equal(film.Path, count[^1]);
+        Assert.Equal("v:0", count[count.ToList().IndexOf("-select_streams") + 1]);
+    }
+
+    [Fact]
+    public async Task AllTheOriginalsFramesThere_PassesTheNewFile_AndACountThatFailsLeavesTheLengthsToDecide()
+    {
+        // Neither file says how long its video runs: only the frames can show the new one whole.
+        var film = _h.Film();
+        _h.Tools.SourceJson = WithoutVideoLength(FakeTools.Json("h264"));
+        _h.Tools.OutputJson = WithoutVideoLength(FakeTools.Json("hevc", marked: true));
+        _h.Tools.SourcePackets = 2880;
+        _h.Tools.DecodeFrames = 2880;
+        Assert.Equal(OptimizeState.Done, (await Run(film)).Record!.State);
+        Assert.Single(_h.Tools.Calls, c => c.Contains("-count_packets"));
+
+        // The new file says how long; the count gives nothing.
+        var other = _h.Film("Ronin (1998)");
+        _h.Tools.OutputJson = FakeTools.Json("hevc", marked: true);
+        _h.Tools.SourcePackets = null;
+        Assert.Equal(OptimizeState.Done, (await Run(other)).Record!.State);
+        Assert.Equal(2, _h.Tools.Calls.Count(c => c.Contains("-count_packets")));
+    }
+
+    [Fact]
+    public async Task TheOriginalsFramesAreStillCounted_WhenTheFirstEncodersResultCouldNotBeRead()
+    {
+        // The graphics card's file can't be read; the processor's can, and is short of frames.
+        var film = _h.Film();
+        _h.Tools.SourceJson = WithoutVideoLength(FakeTools.Json("h264"));
+        _h.Tools.SourcePackets = 2880;
+        _h.Tools.DecodeFrames = 2700;
+        _h.Tools.DuringEncode = () => _h.Tools.OutputJson = _h.Tools.Encodes[^1] == "hevc_nvenc" ? null : FakeTools.Json("hevc", marked: true);
+
+        var outcome = await Run(film, choice: Card);
+
+        Assert.Equal(["hevc_nvenc", "libx265"], _h.Tools.Encodes);
+        Assert.Equal(OptimizeState.Failed, outcome.Record!.State);
+        Assert.Contains("2880 frames", outcome.Record.Reason, StringComparison.Ordinal);
+        Assert.Single(_h.Tools.Calls, c => c.Contains("-count_packets"));
+        AssertOriginalInPlace(film);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ACountThatNeverRan_IsTriedAgainAnotherNight_WhereOneThatRanAndGaveNothingIsNot(bool neverStarts, bool again)
+    {
+        // Neither file says how long its video runs, so the count is all there would be to go on.
+        var film = _h.Film();
+        _h.Tools.SourceJson = WithoutVideoLength(FakeTools.Json("h264"));
+        _h.Tools.OutputJson = WithoutVideoLength(FakeTools.Json("hevc", marked: true));
+        _h.Tools.CountNeverStarts = neverStarts;
+        _h.Tools.DecodeFrames = 2880;
+
+        var outcome = await Run(film);
+
+        Assert.Equal((OptimizeState.Failed, again), (outcome.Record!.State, outcome.Record.Retry));
+        Assert.Contains("couldn't be counted", outcome.Record.Reason, StringComparison.Ordinal);
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
+    public async Task ACountThatNeverRanForTheFirstEncoder_IsMadeForTheSecond()
+    {
+        // Neither file says how long its video runs, so the graphics card's result fails for want of a count; by the
+        // time the processor's is checked, ffprobe starts again.
+        var film = _h.Film();
+        _h.Tools.SourceJson = WithoutVideoLength(FakeTools.Json("h264"));
+        _h.Tools.OutputJson = WithoutVideoLength(FakeTools.Json("hevc", marked: true));
+        _h.Tools.SourcePackets = 2880;
+        _h.Tools.DecodeFrames = 2880;
+        _h.Tools.DuringEncode = () => _h.Tools.CountNeverStarts = _h.Tools.Encodes[^1] == "hevc_nvenc";
+
+        var outcome = await Run(film, choice: Card);
+
+        Assert.Equal(["hevc_nvenc", "libx265"], _h.Tools.Encodes);
+        Assert.Equal((OptimizeState.Done, "libx265"), (outcome.Record!.State, outcome.Record.Encoder));
+        Assert.Equal(2, _h.Tools.Calls.Count(c => c.Contains("-count_packets")));
+    }
+
+    [Fact]
+    public async Task ACountThatMetErrors_IsNotTakenForTheOriginalsFrames()
+    {
+        // It may have stopped short of the end: a new file with as few frames would then pass as whole.
+        var film = _h.Film();
+        _h.Tools.SourceJson = WithoutVideoLength(FakeTools.Json("h264"));
+        _h.Tools.OutputJson = WithoutVideoLength(FakeTools.Json("hevc", marked: true));
+        _h.Tools.SourcePackets = 2000;
+        _h.Tools.DecodeFrames = 2000;
+        _h.Tools.CountMeetsErrors = true;
+
+        var outcome = await Run(film);
+
+        Assert.Equal((OptimizeState.Failed, false), (outcome.Record!.State, outcome.Record.Retry));
+        AssertOriginalInPlace(film);
+
+        // The same count, met with no errors, is believed.
+        var other = _h.Film("Ronin (1998)");
+        _h.Tools.CountMeetsErrors = false;
+        Assert.Equal(OptimizeState.Done, (await Run(other)).Record!.State);
+    }
+
+    [Fact]
+    public async Task ACountThatMetErrors_StillShowsFramesMissing()
+    {
+        // Short of the truth or not, the new file has fewer still; its video running the full length doesn't excuse it.
+        var film = _h.Film();
+        _h.Tools.SourcePackets = 2880;
+        _h.Tools.DecodeFrames = 2700;
+        _h.Tools.CountMeetsErrors = true;
+
+        var outcome = await Run(film);
+
+        Assert.Equal(OptimizeState.Failed, outcome.Record!.State);
+        Assert.Contains("2880 frames", outcome.Record.Reason, StringComparison.Ordinal);
+        AssertOriginalInPlace(film);
     }
 
     [Fact]
@@ -262,7 +467,7 @@ public sealed class OptimizeGuardsTests : IDisposable
     {
         // Its drive is offline: neither the library's file nor the original aside can be seen.
         var away = _h.Library.Film(1000, "Ronin (1998)");
-        var plan = _h.Library.Plan(away, 400, id: "open");
+        var plan = _h.Library.Plan(away, 400, id: "0123456789abcdef0123456789abcdef");
         File.Delete(away);
         _h.Journal.Save(OptimizeFilesTests.Record(plan, OptimizeState.Swapping) with { Id = "open" });
         var film = _h.Film();
@@ -377,7 +582,7 @@ public sealed class OptimizeGuardsTests : IDisposable
     {
         var film = _h.Film();
         var elsewhere = Path.Combine(_h.Library.Base, "elsewhere");
-        var theirs = Path.Combine(elsewhere, "work", "theirs.mkv");
+        var theirs = Path.Combine(elsewhere, "work", "0123456789abcdef0123456789abcdef.mkv");
         TempLibrary.Write(theirs, 50);
         Directory.CreateSymbolicLink(Path.Combine(_h.Library.Root, ".lumen"), elsewhere);
 
@@ -386,7 +591,7 @@ public sealed class OptimizeGuardsTests : IDisposable
         Assert.Empty(_h.Tools.Encodes);
         Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
         Assert.True(File.Exists(theirs));
-        Assert.Equal(["theirs.mkv"], Directory.EnumerateFiles(elsewhere, "*", SearchOption.AllDirectories).Select(Path.GetFileName));
+        Assert.Equal(["0123456789abcdef0123456789abcdef.mkv"], Directory.EnumerateFiles(elsewhere, "*", SearchOption.AllDirectories).Select(Path.GetFileName));
         Assert.Empty(_h.Journal.All());
     }
 
@@ -725,15 +930,18 @@ public sealed class OptimizeGuardsTests : IDisposable
     }
 
     [Fact]
-    public async Task ARun_ClearsWorkFilesAnInterruptedRunLeft()
+    public async Task ARun_ClearsWorkFilesAnInterruptedRunLeft_AndNothingElseInThatFolder()
     {
         _h.Film();
-        var leftover = Path.Combine(_h.Library.Root, ".lumen", "work", "crashed.mkv");
+        var leftover = Path.Combine(_h.Library.Root, ".lumen", "work", Guid.NewGuid().ToString("N") + ".mkv");
+        var theirs = Path.Combine(_h.Library.Root, ".lumen", "work", "holiday.mkv");
         TempLibrary.Write(leftover, 900);
+        TempLibrary.Write(theirs, 900);
 
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
         Assert.False(File.Exists(leftover));
+        Assert.True(File.Exists(theirs));
     }
 
     [Fact]
@@ -774,6 +982,14 @@ public sealed class OptimizeGuardsTests : IDisposable
         Assert.Empty(journal.All());
         Assert.Throws<IOException>(() => journal.Save(Result("a", OptimizeState.NoSaving, TestData.Now)));
         Assert.Equal(contents, File.ReadAllText(path));
+    }
+
+    /// <summary>Takes the video stream's own length out of a made-up ffprobe answer.</summary>
+    private static string WithoutVideoLength(string json)
+    {
+        const string Length = "\"duration\":\"120\",\"pix_fmt\"";
+        Assert.Contains(Length, json, StringComparison.Ordinal);
+        return json.Replace(Length, "\"pix_fmt\"", StringComparison.Ordinal);
     }
 
     /// <summary>Adds fields to the video stream of a made-up ffprobe answer.</summary>

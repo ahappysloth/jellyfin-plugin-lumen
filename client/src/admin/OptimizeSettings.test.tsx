@@ -343,6 +343,47 @@ describe('OptimizeSettings choices', () => {
     expect(screen.getByText(/Your library isn’t touched/)).toBeInTheDocument();
   });
 
+  it('says which originals kept from before stay, when optimized files now go to another folder', async () => {
+    const folder = config({
+      OptimizeLocation: 'folder',
+      OptimizeFolder: '/media/optimized',
+      OptimizeOriginalsDays: 30,
+    });
+    const withTotals = (kept: number, held: number) =>
+      fakeApi({
+        getOptimizeStatus: vi.fn(async () =>
+          status({
+            Message: `${kept} kept, ${held} held`,
+            Totals: totals({
+              Files: kept,
+              OriginalsKept: kept,
+              OriginalsSize: kept * 9 * GB,
+              OriginalsHeld: held,
+              OriginalsHeldSize: held * 9 * GB,
+              OriginalsHeldUntil: held ? '2026-12-25T02:00:00Z' : null,
+            }),
+          }),
+        ),
+      });
+    const hint = async (kept: number, held: number) => {
+      const { unmount } = render(<Page api={withTotals(kept, held)} initial={folder} />);
+      await screen.findByText(`${kept} kept, ${held} held`);
+      const text = screen.getByText(/so there’s nothing to delete\./).textContent;
+      expect(screen.getByRole('button', { name: /^Originals/ })).toBeDisabled();
+      unmount();
+      return text;
+    };
+
+    const plain = 'In another folder the originals stay in your library, so there’s nothing to delete.';
+    expect(await hint(0, 0)).toBe(plain);
+    expect(await hint(2, 0)).toBe(`${plain} The ones kept from before stay until you delete them yourself.`);
+    // One that's held is deleted when its day is over, as its own notice says: not one that stays.
+    expect(await hint(1, 1)).toBe(plain);
+    expect(await hint(3, 1)).toBe(
+      `${plain} The ones kept from before stay until you delete them yourself, apart from those already set to be deleted.`,
+    );
+  });
+
   it('keeps a number of days it does not offer itself', async () => {
     render(<Page api={fakeApi()} initial={config({ OptimizeOriginalsDays: 14 })} />);
     await screen.findByText('About 360 GB');
@@ -1063,6 +1104,7 @@ describe('optimizer settings model', () => {
     expect(skipLabel('AlreadyEfficient', 'hevc')).toBe('Already HEVC or better');
     expect(skipLabel('AlreadyEfficient', 'h264')).toBe('Already H.264 or better');
     expect(skipLabel('TriedBefore', 'hevc')).toMatch(/Tried before/);
+    expect(skipLabel('ProgramStream', 'hevc')).toMatch(/DVD-style files/);
     expect(skipLabel('SomethingNew', 'hevc')).toBe('SomethingNew');
   });
 });

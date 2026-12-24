@@ -7,7 +7,8 @@ namespace Jellyfin.Plugin.Lumen.Optimize;
 /// while it was on can still be undone, its kept originals deleted, and an interrupted swap put right.</param>
 /// <param name="Codec">What video is re-encoded to: <see cref="Hevc"/> or <see cref="H264"/>.</param>
 /// <param name="Encoder">How: <see cref="EncoderAuto"/>, <see cref="EncoderHardware"/> or <see cref="EncoderSoftware"/>.</param>
-/// <param name="OriginalsDays">How many days a replaced original is kept; 0 keeps it until an admin deletes it.</param>
+/// <param name="OriginalsDays">How many days a replaced original is kept; 0 keeps it until an admin deletes it. Not
+/// applied while <paramref name="Location"/> is <see cref="InFolder"/>.</param>
 /// <param name="Location"><see cref="InLibrary"/> (the optimized file takes the original's place) or
 /// <see cref="InFolder"/> (it's written under <paramref name="Folder"/> and the library is left alone).</param>
 /// <param name="Folder">Where optimized files go for <see cref="InFolder"/>.</param>

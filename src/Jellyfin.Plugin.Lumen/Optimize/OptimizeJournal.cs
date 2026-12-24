@@ -126,7 +126,8 @@ public sealed record OptimizeRecord(
 
 /// <summary>
 /// Keeps the records in a JSON file in Jellyfin's data folder. It's written before files are moved and again after, so
-/// an interrupted swap is always on record, and it's never overwritten when it can't be read.
+/// an interrupted swap is always on record, and it's never overwritten when it can't be read, nor by a history begun
+/// while it only looked missing.
 /// </summary>
 public sealed class OptimizeJournal : IOptimizeJournal
 {
@@ -136,6 +137,9 @@ public sealed class OptimizeJournal : IOptimizeJournal
     private readonly ILogger<OptimizeJournal> _logger;
     private List<OptimizeRecord>? _records;
     private bool _unreadable;
+
+    // No file was found at the first read, and none has been written since.
+    private bool _absent;
 
     public OptimizeJournal(IApplicationPaths paths, ILogger<OptimizeJournal> logger)
         : this(Path.Combine(paths.DataPath, "lumen", "optimize.json"), logger)
@@ -262,8 +266,8 @@ public sealed class OptimizeJournal : IOptimizeJournal
 
         try
         {
-            _records = File.Exists(_path)
-                ? JsonSerializer.Deserialize<List<OptimizeRecord>>(File.ReadAllText(_path), Json) ?? throw new JsonException("It holds no list of records.")
+            _records = Read() is { } text
+                ? JsonSerializer.Deserialize<List<OptimizeRecord>>(text, Json) ?? throw new JsonException("It holds no list of records.")
                 : [];
 
             // A record without its paths can't be acted on, and dropping it would lose where an original is.
@@ -283,6 +287,31 @@ public sealed class OptimizeJournal : IOptimizeJournal
         return _records;
     }
 
+    /// <summary>
+    /// Reads the file by opening it, which says why when it can't be: asking first whether it exists answers "no" for
+    /// a file that is only out of reach.
+    /// </summary>
+    /// <returns>Its text, or null when there's no history yet.</returns>
+    private string? Read()
+    {
+        try
+        {
+            return File.ReadAllText(_path);
+        }
+        catch (FileNotFoundException)
+        {
+            _absent = true;
+            return null;
+        }
+        catch (DirectoryNotFoundException) when (Directory.Exists(Path.GetDirectoryName(Path.GetDirectoryName(_path))))
+        {
+            // Lumen's own folder not made yet, in a data folder that's there: a first run. With the data folder
+            // itself missing, nothing can be said about what it holds.
+            _absent = true;
+            return null;
+        }
+    }
+
     private void Write(List<OptimizeRecord> records)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
@@ -295,6 +324,26 @@ public sealed class OptimizeJournal : IOptimizeJournal
             stream.Flush(true);
         }
 
-        File.Move(temp, _path, true);
+        if (!_absent)
+        {
+            File.Move(temp, _path, true);
+            return;
+        }
+
+        // The first write of a history begun from nothing never replaces a file: one that's there now was only out of
+        // reach at the first read, and may be the only record of where kept originals are.
+        try
+        {
+            File.Move(temp, _path, false);
+        }
+        catch (IOException) when (File.Exists(_path))
+        {
+            File.Delete(temp);
+            _unreadable = true;
+            _logger.LogError("Lumen's optimizer history at {Path} wasn't there when Lumen first looked and is now, so it isn't being changed and the optimizer won't run. Restart Jellyfin to read it.", _path);
+            throw new IOException($"Lumen's optimizer history at {_path} wasn't there when Lumen first looked and is now, so it isn't being changed. Restart Jellyfin to read it.");
+        }
+
+        _absent = false;
     }
 }

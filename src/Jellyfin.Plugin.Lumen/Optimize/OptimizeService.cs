@@ -494,7 +494,10 @@ public sealed class OptimizeService
         }
 
         Sweep(settings);
-        if (settings.OriginalsDays > 0)
+
+        // Only while optimized files replace their originals: with them going to another folder the page offers no
+        // days to choose and says nothing is deleted, so days chosen before that don't go on deleting what was kept.
+        if (settings.OriginalsDays > 0 && settings.Location == OptimizeSettings.InLibrary)
         {
             var now = _time.GetUtcNow();
             var cutoff = now.AddDays(-settings.OriginalsDays);

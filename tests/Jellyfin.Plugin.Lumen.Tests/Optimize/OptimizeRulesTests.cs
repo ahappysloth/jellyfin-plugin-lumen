@@ -62,6 +62,33 @@ public class OptimizeRulesTests
         Assert.Equal(OptimizeSkip.Interlaced, OptimizeRules.Decide(File(codec: "mpeg2video", interlaced: true), OptimizeSettings.Hevc).Skip);
     }
 
+    [Theory]
+    [InlineData("/m/Film/VTS_01_1.VOB", true)]
+    [InlineData("/m/Film/film.mpg", true)]
+    [InlineData("/m/Film/film.mpeg", true)]
+    [InlineData("/m/Film/film.iso", true)]
+    [InlineData("/m/Film/film.ts", false)]
+    [InlineData("/m/Film/film.mkv", false)]
+    [InlineData("/m/Film/film.avi", false)]
+    public void DvdStyleFilesAndDiscImages_AreLeftAlone(string path, bool left)
+    {
+        // FFmpeg can miss a track that starts late in one, and no check would show the new file lacks it.
+        var decision = OptimizeRules.Decide(File(codec: "mpeg2video", path: path), OptimizeSettings.Hevc);
+
+        Assert.Equal(left ? OptimizeSkip.ProgramStream : OptimizeSkip.None, decision.Skip);
+    }
+
+    [Fact]
+    public void WhatAFreshProbeFinds_StopsAFileJellyfinsRecordLetThrough()
+    {
+        var fine = new MediaFacts(7200, "h264", 1920, 1080, 8, ["aac"], 0, false);
+
+        Assert.Null(OptimizeRules.Unfit(fine));
+        Assert.Contains("interlaced", OptimizeRules.Unfit(fine with { Interlaced = true }), StringComparison.Ordinal);
+        Assert.Contains("HDR", OptimizeRules.Unfit(fine with { Hdr = true }), StringComparison.Ordinal);
+        Assert.Contains("DVD-style", OptimizeRules.Unfit(fine with { ProgramStream = true }), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SmallFiles_AreNotWorthIt()
     {

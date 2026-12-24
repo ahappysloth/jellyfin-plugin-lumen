@@ -52,6 +52,9 @@ public static class OptimizeFiles
     /// <summary>The file Jellyfin reads as "don't scan this folder".</summary>
     public const string IgnoreFile = ".ignore";
 
+    // Before a work file's name, for the optimized file an Undo sets aside.
+    private const string UndoPrefix = "undo-";
+
     /// <summary>
     /// Gets the one lock every change to a media file is made under, held from reading a job's record, through its
     /// moves, to saving the record again: a run's swap, an Undo and a delete can't then interleave.
@@ -86,6 +89,50 @@ public static class OptimizeFiles
 
         folders.Add(hidden);
         return folders.FirstOrDefault(IsLink);
+    }
+
+    /// <summary>
+    /// A path with every link on the way to it followed, the folders and the file itself; null when that can't be
+    /// found out. Two paths that come to the same thing here are one file, however they are spelled.
+    /// </summary>
+    /// <param name="path">A full path; the file needn't exist.</param>
+    /// <param name="depth">How many links deep this already is: a link that leads back into itself ends as null.</param>
+    public static string? RealPath(string path, int depth = 0)
+    {
+        const int MaxDepth = 40;
+        if (depth > MaxDepth)
+        {
+            return null;
+        }
+
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var real = Path.GetPathRoot(full) ?? string.Empty;
+            foreach (var part in full[real.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+            {
+                real = Path.Combine(real, part);
+                FileSystemInfo info = Directory.Exists(real) ? new DirectoryInfo(real) : new FileInfo(real);
+                if (info.LinkTarget is null)
+                {
+                    continue;
+                }
+
+                // Where it leads may itself lie behind a link.
+                if (info.ResolveLinkTarget(true) is not { } target || RealPath(target.FullName, depth + 1) is not { } followed)
+                {
+                    return null;
+                }
+
+                real = followed;
+            }
+
+            return real;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -147,7 +194,10 @@ public static class OptimizeFiles
     public static bool IsPartOf(string part, string whole, bool orAll = false)
     {
         const int Chunk = 1024 * 1024;
-        if (OptimizePaths.Same(part, whole))
+
+        // One file under two names (a folder or file on the way that is a link) reads as a perfect copy of itself,
+        // and deleting "the copy" would delete the only one. Where that can't be ruled out, it's not a leftover.
+        if (OptimizePaths.Same(part, whole) || RealPath(part) is not { } partReal || RealPath(whole) is not { } wholeReal || OptimizePaths.Same(partReal, wholeReal))
         {
             return false;
         }
@@ -186,7 +236,7 @@ public static class OptimizeFiles
 
     /// <summary>Where an Undo sets a job's optimized file aside while the original goes back.</summary>
     public static string UndoAside(OptimizeRecord record) =>
-        Path.Combine(Path.GetDirectoryName(record.Work)!, "undo-" + Path.GetFileName(record.Work));
+        Path.Combine(Path.GetDirectoryName(record.Work)!, UndoPrefix + Path.GetFileName(record.Work));
 
     /// <summary>Makes Lumen's folder and marks it so Jellyfin leaves what's in it out of the library.</summary>
     public static void Hide(string hidden)
@@ -255,8 +305,9 @@ public static class OptimizeFiles
     }
 
     /// <summary>
-    /// Clears what an interrupted run or Undo left in a work folder. Nothing in there is anyone's only copy of
-    /// anything, except the work files of jobs still open, which are kept.
+    /// Clears what an interrupted run or Undo left in a work folder: the files named the way Lumen names its own,
+    /// except the work files of jobs still open, which are kept. A file of any other name was put there by someone
+    /// else, and may be their only copy of it.
     /// </summary>
     /// <param name="hidden">Lumen's folder.</param>
     /// <param name="keep">The work files of jobs that aren't settled.</param>
@@ -274,7 +325,7 @@ public static class OptimizeFiles
 
             foreach (var file in Directory.EnumerateFiles(work))
             {
-                if (!keep.Contains(file))
+                if (!keep.Contains(file) && IsWorkName(file))
                 {
                     File.Delete(file);
                     gone++;
@@ -472,6 +523,11 @@ public static class OptimizeFiles
             if (Linked(record) is { } link)
             {
                 return new($"{link} is a link to another folder, so Lumen didn't move anything through it.");
+            }
+
+            if (Aliased(record) is { } alias)
+            {
+                return new(alias);
             }
 
             if (record.OriginalDeletedAt is not null || !File.Exists(record.Original))
@@ -723,6 +779,11 @@ public static class OptimizeFiles
                 return record with { Reason = $"{link} is a link to another folder, so Lumen didn't move anything through it. Make it a real folder again and this file is put right at the next run." };
             }
 
+            if (Aliased(record) is { } alias)
+            {
+                return record with { Reason = $"{alias} Make the one in the library a real folder or file again and this file is put right at the next run." };
+            }
+
             return record.Original is null ? RecoverCopy(record, now) : RecoverSwap(record, now);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -748,6 +809,11 @@ public static class OptimizeFiles
         if (Linked(record) is { } link)
         {
             return record with { Reason = $"{link} is a link to another folder, so Lumen didn't move anything through it. Make it a real folder again and this file is put right at the next run." };
+        }
+
+        if (Aliased(record) is { } alias)
+        {
+            return record with { Reason = $"{alias} Make the one in the library a real folder or file again and this file is put right at the next run." };
         }
 
         var outcome = FinishUndo(record);
@@ -851,9 +917,16 @@ public static class OptimizeFiles
                     }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                     {
-                        // Both files are where they were: an Undo that changed nothing isn't left waiting to happen
-                        // by itself some later night.
-                        return new($"The optimized file couldn't be set aside, so nothing was changed: {e.Message}");
+                        // A share can report an error for a move that went through: with the optimized file aside
+                        // after all, the Undo carries on.
+                        if (File.Exists(record.Final) || !IsOptimized(record, aside))
+                        {
+                            // Both files where they were: an Undo that changed nothing isn't left waiting to happen
+                            // by itself some later night. Anything else stays open, for the next run to look again.
+                            return IsOptimized(record, record.Final)
+                                ? new($"The optimized file couldn't be set aside, so nothing was changed: {e.Message}")
+                                : new($"Lumen couldn't tell whether the optimized file was set aside ({e.Message}). The original is safe at {record.Original}, and the Undo is finished at the next run.", true);
+                        }
                     }
 
                     steppedAside = true;
@@ -1028,6 +1101,21 @@ public static class OptimizeFiles
         return record with { State = OptimizeState.Failed, Reason = why, At = now, Retry = true };
     }
 
+    /// <summary>Whether a file is named as Lumen names a work file: a job's id, or that after the prefix of an
+    /// optimized file an Undo set aside, as one of the kinds of file an encode writes.</summary>
+    private static bool IsWorkName(string path)
+    {
+        // The two kinds of file an encode writes; as the original spelled it, so in either case.
+        if (Path.GetExtension(path).ToLowerInvariant() is not (".mkv" or ".mp4"))
+        {
+            return false;
+        }
+
+        var name = Path.GetFileNameWithoutExtension(path);
+        var id = name.StartsWith(UndoPrefix, StringComparison.Ordinal) ? name[UndoPrefix.Length..] : name;
+        return id.Length == 32 && id.All(char.IsAsciiHexDigitLower);
+    }
+
     private static bool Is(string path, long size, string? print) =>
         size > 0 && ActualSize(path) == size && (print is null || string.Equals(Print(path), print, StringComparison.Ordinal));
 
@@ -1102,6 +1190,69 @@ public static class OptimizeFiles
         var hidden = Path.GetDirectoryName(Path.GetDirectoryName(record.Work)!)!;
         return Link(hidden, record.Work) ?? (record.Original is null ? null : Link(hidden, record.Original));
     }
+
+    /// <summary>
+    /// Says so when a path of this job's in the library leads into a folder of Lumen's, or onto one of this job's own
+    /// files: the title's folder (or the file) has been made a link to where Lumen keeps its side. On one of the job's
+    /// own files, the two look like a file and its perfect copy, and settling the job would delete "one of them";
+    /// anywhere else in there, a file put "back in the library" would land among Lumen's own, where nothing plays it
+    /// and leftovers are cleared. Also said when it can't be found out where the path leads.
+    /// </summary>
+    private static string? Aliased(OptimizeRecord record)
+    {
+        // The folder the job's files are under: the library's folder, or the one optimized copies go in.
+        var root = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(record.Work)!)!)!;
+        foreach (var library in OptimizePaths.Same(record.Final, record.Source) ? new[] { record.Source } : [record.Source, record.Final])
+        {
+            // Where the path leads, and where a file put at it would land: a link for the file itself can lead back
+            // out of a folder that is Lumen's.
+            if (RealPath(library) is not { } there || RealPath(Path.GetDirectoryName(library)!) is not { } folder)
+            {
+                return $"Lumen couldn't find out where {library} really is, so it left it alone.";
+            }
+
+            // Held against where that folder itself really is, not against the path as written: a folder named like
+            // Lumen's above the library, on either side of a link, is then neither missed nor mistaken for one. Not
+            // asked of the library's file when optimized copies go to another folder: nothing is moved to it.
+            if (OptimizePaths.Under(library, root))
+            {
+                if (RealPath(root) is not { } whole)
+                {
+                    return $"Lumen couldn't find out where {root} really is, so it left {library} alone.";
+                }
+
+                var given = HiddenParts(whole);
+                if (HiddenParts(there) > given || HiddenParts(folder) > given)
+                {
+                    return $"{library} leads into one of Lumen's own folders through a link, so Lumen left it alone.";
+                }
+            }
+
+            foreach (var own in new[] { record.Original, record.Work, UndoAside(record) })
+            {
+                if (own is null || OptimizePaths.Same(library, own))
+                {
+                    continue;
+                }
+
+                if (RealPath(own) is not { } here)
+                {
+                    return $"Lumen couldn't find out where {own} really is, so it left it alone.";
+                }
+
+                if (OptimizePaths.Same(there, here))
+                {
+                    return $"{library} and {own} are one and the same file, reached through a link, so Lumen left it alone.";
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>How many of a path's parts are a folder of Lumen's.</summary>
+    private static int HiddenParts(string path) =>
+        path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Count(part => string.Equals(part, OptimizePaths.HiddenFolder, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsLink(string folder)
     {

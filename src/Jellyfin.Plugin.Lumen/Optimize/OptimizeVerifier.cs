@@ -32,7 +32,9 @@ public sealed record VerifyCheck(string Name, bool Passed, string Detail);
 /// The checks follow the structural gates of Optimisarr's <c>VerificationEvaluator</c> (GPL-3.0; see
 /// LICENSES/optimisarr.txt): the output is readable, has the video asked for, keeps the picture's shape, the running
 /// time (within 1 %), every audio and subtitle track, and decodes without errors. Optimisarr can also score the picture
-/// against the original (VMAF); Jellyfin's FFmpeg can't, so Lumen doesn't.
+/// against the original (VMAF); Jellyfin's FFmpeg can't, so Lumen doesn't. Lumen is stricter about the video itself:
+/// no more than a couple of seconds, or a few dozen frames, of it may be missing, and where neither file says how much
+/// video it holds the new one fails.
 /// </para>
 /// </summary>
 public static class OptimizeVerifier
@@ -43,19 +45,28 @@ public static class OptimizeVerifier
     /// <summary>A difference in running time this small is never a failure: container rounding on a short clip.</summary>
     public const double DurationSlackSeconds = 0.5;
 
-    /// <summary>How far short of the whole file's running time the video alone may stop, in percent, when the original's
-    /// own video length isn't known: audio often runs a little past the picture.</summary>
-    public const double VideoTolerancePercent = 2.0;
+    /// <summary>The most the video's own length may fall short of the original's, however long the film: the percentage
+    /// above is for short clips, and a second or two is all that rounding ever accounts for.</summary>
+    public const double VideoShortfallSeconds = 2;
 
-    /// <summary>The seconds that go with <see cref="VideoTolerancePercent"/>.</summary>
+    /// <summary>How far short of the whole file's running time the video alone may stop when neither the original's own
+    /// video length nor the two frame counts are known: audio often runs a little past the picture.</summary>
     public const double VideoSlackSeconds = 5;
 
+    /// <summary>How far short of it the video may stop, in percent, when the frame counts did match: audio can run
+    /// well past the picture, but a few frames at the end of a film can stand for minutes, so matching counts alone
+    /// don't show that the video runs as long.</summary>
+    public const double VideoCountedTolerancePercent = 2.0;
+
     /// <summary>How many frames may go missing, in percent of the original's: none should, and this allows only for a
-    /// container's count being off by a few.</summary>
+    /// count being off by a few.</summary>
     public const double FrameTolerancePercent = 0.1;
 
-    /// <summary>The frames that go with <see cref="FrameTolerancePercent"/>.</summary>
+    /// <summary>The fewest frames that allowance comes to.</summary>
     public const long FrameSlack = 5;
+
+    /// <summary>The most it comes to, however long the film: about two seconds of video.</summary>
+    public const long FrameCap = 48;
 
     /// <summary>
     /// Compares two sizes in bytes. Only a new file that is known to be smaller than a known original is
@@ -73,7 +84,7 @@ public static class OptimizeVerifier
     }
 
     /// <summary>Every check on a re-encoded file, passed or not, in the order they're shown.</summary>
-    /// <param name="source">The original, as probed before the encode.</param>
+    /// <param name="source">The original, as probed before the encode; its frame count may have been counted since.</param>
     /// <param name="output">The new file as probed; null when ffprobe couldn't read it.</param>
     /// <param name="codec">The codec that was asked for.</param>
     /// <param name="decodeErrors">How many errors a full decode of the new file printed; null when the decode didn't run
@@ -135,28 +146,38 @@ public static class OptimizeVerifier
 
     /// <summary>
     /// The picture runs as long as it did. The running time above is the whole file's, which copied audio keeps up even
-    /// when part of the video didn't come through; so the video's own length and frame count are compared wherever the
-    /// two files say what they are.
+    /// when part of the video didn't come through; so the video's own length and frame count are compared, and the new
+    /// file fails where there is nothing to compare: a file that can't be shown to hold all of the video isn't taken
+    /// to.
     /// </summary>
     private static VerifyCheck Coverage(MediaFacts source, MediaFacts output, long? decodedFrames)
     {
-        if (output.VideoSeconds is { } now)
+        var counted = false;
+        if (source.VideoFrames is { } frames && decodedFrames is { } decoded)
         {
-            var (was, allowed) = source.VideoSeconds is { } own
-                ? (own, Math.Max(DurationSlackSeconds, own * DurationTolerancePercent / 100))
-                : (source.Seconds ?? 0, Math.Max(VideoSlackSeconds, (source.Seconds ?? 0) * VideoTolerancePercent / 100));
-            if (was - now > allowed)
+            counted = !source.VideoFramesShort;
+            if (frames - decoded > Math.Clamp(frames * FrameTolerancePercent / 100, FrameSlack, FrameCap))
             {
-                return new("Video length", false, Invariant($"The original's video runs {was:0.#} s and the new file's only {now:0.#} s."));
+                return new("Video length", false, Invariant($"The original has {frames} frames of video and the new file only {decoded}."));
             }
         }
 
-        if (source.VideoFrames is { } frames && decodedFrames is { } decoded && frames - decoded > Math.Max(FrameSlack, frames * FrameTolerancePercent / 100))
+        if (output.VideoSeconds is not { } now)
         {
-            return new("Video length", false, Invariant($"The original has {frames} frames of video and the new file only {decoded}."));
+            return counted
+                ? new("Video length", true, "The video has as many frames as the original's.")
+                : new("Video length", false, "The new file doesn't say how long its video runs, and its frames couldn't be counted against the original's, so it can't be shown to hold all of it.");
         }
 
-        return new("Video length", true, "The video runs as long as the original's.");
+        // The original's own video length where it says; else the whole file's, which audio can run past: by a little
+        // when that's all there is to go on, by more when the frames have matched as well.
+        var whole = source.Seconds ?? 0;
+        var (was, allowed) = source.VideoSeconds is { } own
+            ? (own, Math.Clamp(own * DurationTolerancePercent / 100, DurationSlackSeconds, VideoShortfallSeconds))
+            : (whole, counted ? Math.Max(VideoSlackSeconds, whole * VideoCountedTolerancePercent / 100) : VideoSlackSeconds);
+        return was - now > allowed
+            ? new("Video length", false, Invariant($"The original's video runs {was:0.#} s and the new file's only {now:0.#} s."))
+            : new("Video length", true, "The video runs as long as the original's.");
     }
 
     private static VerifyCheck Audio(MediaFacts source, MediaFacts output) =>

@@ -206,6 +206,18 @@ public static class OptimizeCommand
         "-f", "null", "-",
     ];
 
+    /// <summary>
+    /// Counts one video stream's packets, which reads the file through without decoding it. A Matroska file keeps no
+    /// frame count, and without one there is nothing to hold the new file's frames against.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="videoOrdinal">Which of its video streams, cover art counted.</param>
+    public static IReadOnlyList<string> CountFrames(string path, int videoOrdinal) =>
+    [
+        "-v", "error", "-select_streams", "v:" + videoOrdinal.ToString(CultureInfo.InvariantCulture),
+        "-count_packets", "-show_entries", "stream=nb_read_packets", "-print_format", "json", path,
+    ];
+
     /// <summary>What ffprobe is asked for: the container and every stream, as JSON.</summary>
     public static IReadOnlyList<string> Probe(string path) =>
         ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", path];

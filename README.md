@@ -50,8 +50,10 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
 - Turned on and saved, a run starts every night at 2:00 as Jellyfin's "Optimize library" scheduled task (change the
   time there), or from **Start now**. It takes one file at a time with Jellyfin's own FFmpeg at low priority, and
   starts no new file while anyone is watching. Only the video is re-encoded: audio, subtitles and chapters are kept
-  (data tracks such as camera timecode are dropped). HDR, Dolby Vision and interlaced video are never touched, and
-  neither is an MP4 with subtitles a re-encoded MP4 couldn't keep (Blu-ray picture subtitles; DVD ones are kept).
+  (data tracks such as camera timecode are dropped). HDR, Dolby Vision and interlaced video are never touched (checked
+  again on the file itself just before it's encoded, in case Jellyfin's record of it is out of date), and neither is
+  an MP4 with subtitles a re-encoded MP4 couldn't keep (Blu-ray picture subtitles; DVD ones are kept), nor a DVD-style
+  file (VOB, MPG) or disc image, in which FFmpeg can miss a track that starts late.
 - Each new file is written out of Jellyfin's sight, then checked: it must be readable, have the same picture size and
   running time, video that runs as long as the original's, and every audio and subtitle track, and decode from start
   to end without errors. Then its size on disk is compared with the original's. **Only a file that passes every check
@@ -74,7 +76,8 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   Where `.lumen` is on a different disk from the file, a move is a copy, and the first file is removed only once the
   copy is whole and safely on that disk (on Linux and macOS; on Windows, keep a library folder on one volume).
 - **Optimized files go** in place of the originals, or in another folder: then your library isn't touched at all, and
-  the copies are counted apart from space saved, since nothing is freed until you use them instead.
+  the copies are counted apart from space saved, since nothing is freed until you use them instead. While they go to
+  another folder, no original is deleted after a number of days: ones kept from before stay until you delete them.
 - **Activity** lists what became of each file. A file that failed or saved nothing isn't tried again unless you press
   **Try again**; one a run was stopped on is tried again by itself, after the files not yet tried. **Undo** and
   **Delete kept originals…** keep working with the optimizer turned off. Turning it off and saving ends a run: an
