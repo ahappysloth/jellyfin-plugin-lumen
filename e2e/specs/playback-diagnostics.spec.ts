@@ -4,6 +4,13 @@ import { login } from '../support/login';
 import { accountButton, accountMenu } from '../support/nav';
 import { forgetPlayback } from '../support/playback';
 
+declare global {
+  interface Window {
+    /** Everything play() was called on. */
+    played: HTMLMediaElement[];
+  }
+}
+
 // Each browser gets past different damage and words its errors its own way: Chromium's are the ones played out here.
 test.skip(({ browserName }) => browserName !== 'chromium', "Chromium's decoder errors");
 test.afterEach(async ({ page }) => {
@@ -74,6 +81,27 @@ async function play(page: Page, title = 'Lumen Beta'): Promise<void> {
     .click();
 }
 
+/** The same failure on a stream with only its sound converted: the video is still the file's own. */
+async function breakCopied(page: Page): Promise<void> {
+  let first = true;
+  await page.route(/\/PlaybackInfo/, async (route) => {
+    if (!first) return route.continue();
+    first = false;
+    const body = { ...route.request().postDataJSON(), EnableDirectPlay: false, EnableDirectStream: false };
+    await route.continue({ postData: JSON.stringify(body) });
+  });
+  let copied = true;
+  await page.route(/\/hls1?\/[^?]+\.(mp4|m4s|ts)/, async (route) => {
+    if (/AllowVideoStreamCopy=false/i.test(route.request().url())) copied = false;
+    const response = await route.fetch();
+    const body = await response.body();
+    // The samples: everything in the file's `mdat` box.
+    const at = copied ? body.indexOf('mdat') : -1;
+    if (at > 0) body.fill(0xff, at + 4);
+    await route.fulfill({ response, body });
+  });
+}
+
 /** An account the server won't convert video for: there's nothing to retry with. */
 async function refuseConversion(page: Page): Promise<void> {
   await page.route(/\/PlaybackInfo/, async (route) => {
@@ -134,6 +162,9 @@ test('a decoder that fails before the first frame gets a converted video, from t
     SubtitleStreamIndex: subtitles,
   });
   await expect.poll(() => videoTime(page), { timeout: 40_000 }).toBeGreaterThan(2);
+  // Resumed 8 seconds in: it has to move on from there too.
+  const reached = await videoTime(page);
+  await expect.poll(() => videoTime(page), { timeout: 15_000 }).toBeGreaterThan(reached + 1);
   await expect(page.getByRole('alertdialog')).toHaveCount(0);
   // Once: neither Lumen nor jellyfin-web asks again.
   await page.waitForTimeout(4000);
@@ -160,13 +191,79 @@ test('going back while the retry is being prepared cancels it', async ({ page })
   await play(page);
   await expect.poll(() => asked.length, { timeout: 15_000 }).toBe(2);
   await page.evaluate(() => (location.hash = '#/home'));
-  await expect(page.locator('.lmn-starting')).toHaveCount(0, { timeout: 5000 });
+  // At once, before the watch next looks at the player.
   release();
+  await expect(page.locator('.lmn-starting')).toHaveCount(0, { timeout: 5000 });
   await page.waitForTimeout(4000);
   await expect(page.locator('video.htmlvideoplayer')).toHaveCount(0);
   await expect(page.getByRole('alertdialog')).toHaveCount(0);
   expect(new URL(page.url()).hash).toContain('home');
 });
+
+/** What's left of playback here: jellyfin-web's player, its <video>, and the last thing it told the server. */
+async function expectStopped(page: Page, told: string[]): Promise<void> {
+  await expect(page.locator('video.htmlvideoplayer')).toHaveCount(0, { timeout: 15_000 });
+  const named = () =>
+    page.evaluate(() => {
+      const slot = (window as unknown as Record<string, { deps: { playbackManager: { getCurrentPlayer(): unknown } } }>)
+        .__lmnWebPlugin!;
+      return !!slot.deps.playbackManager.getCurrentPlayer();
+    });
+  await expect.poll(named).toBe(false);
+  await expect.poll(() => told[told.length - 1]).toBe('Stopped');
+  // jellyfin-web reports progress every 10 seconds.
+  await page.waitForTimeout(12_000);
+  expect(told[told.length - 1]).toBe('Stopped');
+  await expect(page.locator('video.htmlvideoplayer')).toHaveCount(0);
+  // Nor one that's off the page, which would still be heard.
+  expect(await page.evaluate(() => window.played.filter((v) => !v.paused).length)).toBe(0);
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  expect(new URL(page.url()).hash).toContain('home');
+}
+
+for (const [when, fail, held] of [
+  ['the converted stream is starting', (page: Page) => breakDecoder(page, 0), /\/hls1?\/[^?]+\.(mp4|m4s|ts)|\.m3u8/],
+  // The first converted stream in a page: jellyfin-web still has to fetch its HLS player.
+  ['the HLS player is being fetched', (page: Page) => breakDecoder(page, 0), /hls\.js[^/]*\.js/],
+  // jellyfin-web first has the server stop the conversion that failed.
+  ['the converted stream is about to load', breakCopied, /\/ActiveEncodings/],
+] as const)
+  test(`going back while ${when} stops it for good`, async ({ page }) => {
+    await page.addInitScript(() => {
+      const play = HTMLMediaElement.prototype.play;
+      window.played = [];
+      HTMLMediaElement.prototype.play = function () {
+        window.played.push(this);
+        return play.call(this);
+      };
+    });
+    const told: string[] = [];
+    page.on('request', (r) => {
+      const what = /\/Sessions\/Playing(?:\/(Progress|Stopped))?(?:\?|$)/.exec(r.url());
+      if (what) told.push(what[1] ?? 'Playing');
+    });
+    await fail(page);
+    let release = (): void => undefined;
+    const go = new Promise<void>((resolve) => (release = resolve));
+    let waiting = false;
+    await page.route(held, async (route) => {
+      waiting = true;
+      await go;
+      await route.continue();
+    });
+    await play(page);
+    await expect.poll(() => waiting, { timeout: 25_000 }).toBe(true);
+    await page.evaluate(() => (location.hash = '#/home'));
+    await expect(page.locator('.lmn-starting')).toHaveCount(0, { timeout: 5000 });
+    // The page is there to use in the meantime, not under the dead video.
+    const covered = () =>
+      page.evaluate(() => !document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('#lmn-root'));
+    await expect.poll(covered).toBe(false);
+    // Slow, but within the minute Lumen waits: nothing plays after it.
+    await page.waitForTimeout(6000);
+    release();
+    await expectStopped(page, told);
+  });
 
 test('a title played while the last one is being retried is the one that plays', async ({ page }) => {
   const { items } = loadState();
@@ -221,23 +318,7 @@ test('a decoder that fails on a video sent as it is, with only its sound convert
   const { admin } = loadState();
   await api('/Lumen/Admin/PlaybackProblems', { method: 'DELETE', token: admin.token });
   const asked = streamRequests(page);
-  let first = true;
-  await page.route(/\/PlaybackInfo/, async (route) => {
-    if (!first) return route.continue();
-    first = false;
-    const body = { ...route.request().postDataJSON(), EnableDirectPlay: false, EnableDirectStream: false };
-    await route.continue({ postData: JSON.stringify(body) });
-  });
-  let copied = true;
-  await page.route(/\/hls1?\/[^?]+\.(mp4|m4s|ts)/, async (route) => {
-    if (/AllowVideoStreamCopy=false/i.test(route.request().url())) copied = false;
-    const response = await route.fetch();
-    const body = await response.body();
-    // The samples: everything in the file's `mdat` box.
-    const at = copied ? body.indexOf('mdat') : -1;
-    if (at > 0) body.fill(0xff, at + 4);
-    await route.fulfill({ response, body });
-  });
+  await breakCopied(page);
   await play(page);
   await expect.poll(() => asked.length, { timeout: 25_000 }).toBe(2);
   expect(asked[1]).toMatchObject({ EnableDirectPlay: false, AllowVideoStreamCopy: false });

@@ -96,6 +96,11 @@ export interface Player {
   name?: string;
   id?: string;
   isLocalPlayer?: boolean;
+  /**
+   * jellyfin-web keeps its playback state on the player. True from when it accepts another stream for the title until
+   * that one's play() settles; all the while it ignores the player stopping: nothing is cleaned up or reported.
+   */
+  isChangingStream?: boolean;
   /** Its position in ms, as of its media element's last `timeupdate` (jellyfin-web's HTML players); no stream offset. */
   currentTime?(): number;
 }
