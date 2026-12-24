@@ -56,6 +56,12 @@ internal sealed class FakeTools : IOptimizeTools
 
     public Func<string, bool> EncoderWorks { get; set; } = _ => true;
 
+    /// <summary>Whether FFmpeg, asked for an encoder, starts at all (as opposed to starting and turning the file down).</summary>
+    public Func<string, bool> EncoderStarts { get; set; } = _ => true;
+
+    /// <summary>Whether an encode with an encoder hangs and is stopped for it.</summary>
+    public Func<string, bool> EncoderHangs { get; set; } = _ => false;
+
     public string? SourceJson { get; set; } = Json("h264");
 
     /// <summary>What ffprobe says of the new file; null when it can't read it.</summary>
@@ -119,7 +125,7 @@ internal sealed class FakeTools : IOptimizeTools
         {
             if (CountNeverStarts)
             {
-                return new ToolResult(-1, string.Empty, "ffprobe couldn't be started", 0, false);
+                return new ToolResult(ToolResult.NotRun, string.Empty, "ffprobe couldn't be started", 0, false);
             }
 
             return SourcePackets is { } packets
@@ -132,7 +138,7 @@ internal sealed class FakeTools : IOptimizeTools
             var ofWork = args[^1].Contains(OptimizePaths.HiddenFolder, StringComparison.Ordinal);
             if (ofWork ? OutputProbeNeverStarts : ProbeNeverStarts)
             {
-                return new ToolResult(-1, string.Empty, "ffprobe couldn't be started", 0, false);
+                return new ToolResult(ToolResult.NotRun, string.Empty, "ffprobe couldn't be started", 0, false);
             }
 
             var json = ofWork ? OutputJson : SourceJson;
@@ -149,7 +155,7 @@ internal sealed class FakeTools : IOptimizeTools
             DuringDecode?.Invoke();
             if (DecodeStalls)
             {
-                return new ToolResult(-1, string.Empty, string.Empty, 0, true);
+                return new ToolResult(ToolResult.NotRun, string.Empty, string.Empty, 0, true);
             }
 
             if (DecodeFrames is { } frames)
@@ -166,6 +172,16 @@ internal sealed class FakeTools : IOptimizeTools
 
         var encoder = args[args.FindIndex(a => a.StartsWith("-c:v:", StringComparison.Ordinal)) + 1];
         Encodes.Add(encoder);
+        if (!EncoderStarts(encoder))
+        {
+            return new ToolResult(ToolResult.NotRun, string.Empty, "ffmpeg couldn't be started: No such file or directory", 0, false);
+        }
+
+        if (EncoderHangs(encoder))
+        {
+            return new ToolResult(ToolResult.NotRun, string.Empty, string.Empty, 0, true);
+        }
+
         if (!EncoderWorks(encoder))
         {
             return new ToolResult(1, string.Empty, "noise\nError while opening encoder for output stream #0:0", 2, false);

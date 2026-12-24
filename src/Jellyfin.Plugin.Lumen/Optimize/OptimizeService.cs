@@ -236,7 +236,10 @@ public sealed class OptimizeService
             var seen = OptimizeFiles.Reconcile(record, now);
             if (record.State == OptimizeState.Done && seen.State == OptimizeState.Undone)
             {
-                return (true, Save(seen, "The original is back"));
+                // Where that can't be written, the history still holds an agreement to delete this original: asking
+                // for it back takes that back, as on every other way out of here.
+                var unwritten = Save(seen, "The original is back");
+                return (true, unwritten is not null && record.ReplacedSeen is not null ? $"{unwritten} {Unhold(record)}".TrimEnd() : unwritten);
             }
 
             // On record before a file moves, like a swap: an Undo that Jellyfin stopping, or a move failing, cut off

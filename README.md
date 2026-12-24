@@ -69,8 +69,8 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   of the same size, is left alone.
   If an optimized file is no longer where Lumen put it (the title was deleted, or renamed by an upgrade), Lumen never
   deletes its original, which may be the only copy: **Undo** puts it back in the library, making the title's folder
-  again if it has gone too (but not inside a folder with nothing else in it, which is how a drive that's offline
-  looks: Undo says so, and works once the drive is back or you make the folder).
+  again if it has gone too (but not inside, or into, a folder with nothing else in it, which is how a drive that's
+  offline looks: Undo says so, and works once the drive is back, or once the folder is there with any file in it).
   If something else replaces an optimized file (an upgrade by Radarr or Sonarr, or an edit), Undo no longer applies
   (pressing it does take back an agreement to delete that original)
   and Lumen never deletes that original by itself; **Delete kept originals** names those titles and their files (ten at
@@ -91,9 +91,13 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   and Radarr see the old file gone and another beside it, so Jellyfin lists it as a new item, and what was tied to
   the old one (its place in a playlist or collection, the date it was added) may not come with it. **Undo** puts the
   original back under its own name.
+- **A file with a hard link elsewhere frees nothing yet.** Where a library file is a hard link to a download client's
+  copy (the usual Sonarr and Radarr setup while a download is seeding), the original's data stays on the disk through
+  that other link even after its kept original is deleted, so the optimized file is extra space until the download's
+  copy goes too. Lumen doesn't look for such links: the savings it shows go by the files' sizes.
 - **Activity** lists what became of each file. A file that failed or saved nothing isn't tried again unless you press
-  **Try again**; one a run was stopped on, or whose checks couldn't be run, is tried again by itself, after the files
-  not yet tried. After three such tries in a row Lumen waits a week before trying that file again (**Try again**
+  **Try again**; one a run was stopped on, or where FFmpeg didn't start or hung, or whose checks couldn't be run, is
+  tried again by itself, after the files not yet tried. After three such tries in a row Lumen waits a week before trying that file again (**Try again**
   ends the wait). **Undo**
   and **Delete kept originals…** keep working with the optimizer turned off. Turning it off and saving ends a run: an
   encode is stopped at once, and the file it was on is left as it is unless its swap had already begun. Saving

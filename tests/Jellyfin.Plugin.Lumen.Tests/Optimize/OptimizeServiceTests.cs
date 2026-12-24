@@ -441,6 +441,7 @@ public sealed class OptimizeServiceTests : IDisposable
         // What holding it is for: the import that put the other file there fell through, and took that file with it.
         var (ronin, record, _) = await HeldAsync();
         File.Delete(ronin.Path!);
+        TempLibrary.Artwork(ronin.Path!);
 
         _h.Time.Advance(afterTheDay ? TimeSpan.FromDays(2) : TimeSpan.FromHours(1));
         _h.Config = new PluginConfiguration { OptimizeEnabled = false };
@@ -944,6 +945,7 @@ public sealed class OptimizeServiceTests : IDisposable
         _h.Journal.Fails = null;
         Assert.True(File.Exists(OptimizeFiles.KeepNote(record)));
         File.Delete(ronin.Path!);
+        TempLibrary.Artwork(ronin.Path!);
 
         Assert.Null(_h.Service.Undo(record.Id).Problem);
 
@@ -1121,6 +1123,7 @@ public sealed class OptimizeServiceTests : IDisposable
         // The file the admin agreed for then returns. The old agreement stays off.
         var (ronin, record, _) = await HeldAsync();
         File.Delete(ronin.Path!);
+        TempLibrary.Artwork(ronin.Path!);
         _h.Scanner.Files.Clear();
         OptimizeFiles.MoveForTests.Value = (_, _) => throw new IOException("The network path was not found.");
         try
@@ -1330,6 +1333,33 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.Equal((byte)'U', TempLibrary.First(ronin.Path!));
     }
 
+    [Fact]
+    public async Task UndoOfAHeldOriginal_FoundAlreadyBack_KeepsIt_ThoughTheHistoryCannotTakeThatDown()
+    {
+        // The original put back by hand over the file that replaced it, and Undo pressed to have that on record: the
+        // history can't be written, and so still holds the agreement to delete. Later the original is moved aside
+        // again and the file the admin agreed for returns.
+        var (ronin, record, _) = await HeldAsync();
+        var replacement = File.ReadAllBytes(ronin.Path!);
+        File.Move(record.Original!, ronin.Path!, true);
+        _h.Journal.Fails = _ => true;
+
+        var (_, problem) = _h.Service.Undo(record.Id);
+
+        Assert.Contains("couldn't update its history", problem, StringComparison.Ordinal);
+        Assert.Contains("left a note", problem, StringComparison.Ordinal);
+        _h.Journal.Fails = null;
+        Assert.True(_h.Journal.Find(record.Id)!.Held);
+        File.Move(ronin.Path!, record.Original!);
+        File.WriteAllBytes(ronin.Path!, replacement);
+
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1447,6 +1477,7 @@ public sealed class OptimizeServiceTests : IDisposable
     {
         var (ronin, record, _) = await HeldAsync();
         File.Delete(ronin.Path!);
+        TempLibrary.Artwork(ronin.Path!);
 
         Assert.Equal((true, null), _h.Service.Undo(record.Id));
 

@@ -146,7 +146,7 @@ public sealed class OptimizeRunner
         if (source is null)
         {
             // ffprobe that didn't start, or hung, says nothing about the file: it's tried again.
-            return Save(Record(OptimizeState.Failed, "ffprobe couldn't read the file.", retry: probed.ExitCode < 0));
+            return Save(Record(OptimizeState.Failed, "ffprobe couldn't read the file.", retry: probed.Unrun));
         }
 
         if (source.Marked || OptimizeRules.Rank(source.VideoCodec) >= OptimizeRules.Rank(settings.Codec))
@@ -259,7 +259,11 @@ public sealed class OptimizeRunner
 
                 if (!encoded.Ok)
                 {
-                    failed = Record(OptimizeState.Failed, encoded.Stalled ? "FFmpeg stopped responding." : $"FFmpeg couldn't encode the file: {encoded.LastError}", used: with.Name);
+                    // An encoder that turned the file down isn't asked again. One that didn't start, or hung, says
+                    // nothing about the file, as with every tool after it: a server where FFmpeg can't run for a
+                    // while would otherwise have each file it came to set aside for good.
+                    failed = Record(OptimizeState.Failed, encoded.Stalled ? "FFmpeg stopped responding." : $"FFmpeg couldn't encode the file: {encoded.LastError}", used: with.Name, retry: encoded.Unrun);
+                    passing |= failed.Retry;
                     Log(with, plan, failed.Reason!);
                     continue;
                 }
@@ -273,13 +277,13 @@ public sealed class OptimizeRunner
                 // length alone doesn't show frames missing from the middle.
                 if (!countSettled && output is not null)
                 {
-                    var (packets, perhapsShort, uncounted) = await CountAsync(ffprobe, plan.Source, source.VideoOrdinal, stamp.Size, cancellationToken).ConfigureAwait(false);
+                    var (packets, uncounted) = await CountAsync(ffprobe, plan.Source, source.VideoOrdinal, stamp.Size, cancellationToken).ConfigureAwait(false);
                     if (packets is null)
                     {
                         // With no count there'd be only the lengths to go by, and a new file isn't taken on those. A
                         // count that never ran (ffprobe didn't start, or hung) says nothing about the file: it's made
-                        // again for the next encoder, and another night. One that ran and gave nothing would give
-                        // nothing whatever encodes the file.
+                        // again for the next encoder, and another night. One that ran and gave nothing, or met errors
+                        // and so may have stopped short, would do the same whatever encodes the file.
                         failed = Record(OptimizeState.Failed, "The original's video frames couldn't be counted, so a new file can't be shown to hold all of them. The original was kept.", used: with.Name, retry: uncounted);
                         Log(with, plan, failed.Reason!);
                         if (uncounted)
@@ -291,7 +295,7 @@ public sealed class OptimizeRunner
                         return Save(failed);
                     }
 
-                    whole = source with { VideoFrames = packets, VideoFramesShort = perhapsShort };
+                    whole = source with { VideoFrames = packets };
                     countSettled = true;
                 }
 
@@ -508,7 +512,7 @@ public sealed class OptimizeRunner
         }
         catch (OperationCanceledException) when ((grown || off) && !cancellationToken.IsCancellationRequested)
         {
-            return (new ToolResult(-1, string.Empty, string.Empty, 0, false), grown, off);
+            return (new ToolResult(ToolResult.NotRun, string.Empty, string.Empty, 0, false), grown, off);
         }
     }
 
@@ -517,18 +521,19 @@ public sealed class OptimizeRunner
     private async Task<(MediaFacts? Facts, bool Unrun)> ProbeAsync(string ffprobe, string path, CancellationToken cancellationToken)
     {
         var result = await _tools.RunAsync(ffprobe, OptimizeCommand.Probe(path), null, ProbeLimit, cancellationToken).ConfigureAwait(false);
-        return (result.Ok ? OptimizeProbe.Parse(result.Output) : null, result.ExitCode < 0 || result.Stalled);
+        return (result.Ok ? OptimizeProbe.Parse(result.Output) : null, result.Unrun);
     }
 
-    /// <summary>How many packets a file's video has (null when ffprobe couldn't say), whether it met errors on the
-    /// way, so that the count may be short, and whether it never got to say: it didn't start, or hung. It prints
-    /// nothing until it has read the whole file, so the wait allowed grows with the file.</summary>
-    private async Task<(long? Packets, bool PerhapsShort, bool Unrun)> CountAsync(string ffprobe, string path, int videoOrdinal, long size, CancellationToken cancellationToken)
+    /// <summary>How many packets a file's video has, and whether ffprobe never got to say: it didn't start, or hung.
+    /// Null when it couldn't say, and also when it met errors on the way: such a count may have stopped short of the
+    /// end, and a new file missing the same frames would then pass as whole. It prints nothing until it has read the
+    /// whole file, so the wait allowed grows with the file.</summary>
+    private async Task<(long? Packets, bool Unrun)> CountAsync(string ffprobe, string path, int videoOrdinal, long size, CancellationToken cancellationToken)
     {
         const double SlowestBytesPerSecond = 20d * 1024 * 1024;
         var limit = ProbeLimit + TimeSpan.FromSeconds(size / SlowestBytesPerSecond);
         var result = await _tools.RunAsync(ffprobe, OptimizeCommand.CountFrames(path, videoOrdinal), null, limit, cancellationToken).ConfigureAwait(false);
-        return (result.Ok ? OptimizeProbe.Packets(result.Output) : null, result.ErrorLines > 0, result.ExitCode < 0 || result.Stalled);
+        return (result.Ok && result.ErrorLines == 0 ? OptimizeProbe.Packets(result.Output) : null, result.Unrun);
     }
 
     /// <summary>What a full decode found: how many errors it printed (null when it didn't run to the end), how many
@@ -548,7 +553,7 @@ public sealed class OptimizeRunner
             },
             EncodeQuietLimit,
             cancellationToken).ConfigureAwait(false);
-        return (result.Ok ? result.ErrorLines : null, reader.Frames, result.ExitCode < 0 || result.Stalled);
+        return (result.Ok ? result.ErrorLines : null, reader.Frames, result.Unrun);
     }
 
     private FileOutcome Save(OptimizeRecord record)

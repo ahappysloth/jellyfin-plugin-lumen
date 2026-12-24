@@ -32,6 +32,9 @@ internal sealed class TempLibrary : IDisposable
 
     public static byte First(string path) => File.ReadAllBytes(path)[0];
 
+    /// <summary>Artwork beside a film, as a library's folders usually have: the folder isn't empty without the film.</summary>
+    public static void Artwork(string film) => Write(Path.Combine(Path.GetDirectoryName(film)!, "poster.jpg"), 10);
+
     /// <summary>A film in the library, "original" bytes throughout.</summary>
     public string Film(int size = 1000, string name = "Heat (1995)", string extension = ".mkv")
     {
