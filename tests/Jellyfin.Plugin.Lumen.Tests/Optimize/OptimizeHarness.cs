@@ -71,10 +71,10 @@ internal sealed class FakeTools : IOptimizeTools
     public int EncodeExit { get; set; }
 
     /// <summary>How many video frames the decode check counts; null when it doesn't say.</summary>
-    public long? DecodeFrames { get; set; }
+    public long? DecodeFrames { get; set; } = 2880;
 
     /// <summary>How many video packets ffprobe counts in a source; null when it can't say.</summary>
-    public long? SourcePackets { get; set; }
+    public long? SourcePackets { get; set; } = 2880;
 
     /// <summary>Whether the packet count never starts (as opposed to running and giving no count).</summary>
     public bool CountNeverStarts { get; set; }
@@ -215,7 +215,7 @@ internal sealed class RecordingJournal : IOptimizeJournal
 
     public OptimizeRecord? Find(string id) => _inner.Find(id);
 
-    public Func<StorageFile, OptimizeSkip> History(string codec) => _inner.History(codec);
+    public Func<StorageFile, OptimizeSkip> History(string codec, DateTimeOffset? now = null) => _inner.History(codec, now);
 
     public void Save(OptimizeRecord record)
     {

@@ -374,6 +374,41 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.Equal((0, 0), (_h.Service.Status().Totals.OriginalsKept, _h.Service.Status().Totals.OriginalsHeld));
     }
 
+    [Fact]
+    public async Task AHeldOriginalWhoseDayRunsOut_WhileARunIsPuttingAnotherFileRight_IsLeftForTheNextRun()
+    {
+        // Putting a file right can take minutes with the files locked, and a "keep after all" pressed in those minutes
+        // waits for the lock: the day is measured to when the run began, so that press still counts.
+        var (_, record, _) = await HeldAsync();
+        var heat = _h.Film("Heat (1995)");
+        var plan = _h.Library.Plan(heat.Path!, 400);
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Original!)!);
+        File.Move(plan.Source, plan.Original!);
+        File.Copy(plan.Work, plan.Final);
+        _h.Journal.Save(OptimizeFilesTests.Record(plan, OptimizeState.Swapping));
+        _h.Time.Advance(OptimizeService.HoldFor - TimeSpan.FromMinutes(1));
+        OptimizeFiles.FlushForTests.Value = _ =>
+        {
+            _h.Time.Advance(TimeSpan.FromMinutes(10));
+            return true;
+        };
+
+        try
+        {
+            await _h.Service.RunAsync(_progress, CancellationToken.None);
+        }
+        finally
+        {
+            OptimizeFiles.FlushForTests.Value = null;
+        }
+
+        Assert.Equal(OptimizeState.Done, _h.Journal.Find("job1")!.State);
+        Assert.True(File.Exists(record.Original));
+        Assert.True(_h.Journal.Find(record.Id)!.Held);
+        Assert.Null(_h.Service.KeepHeld());
+        Assert.False(_h.Journal.Find(record.Id)!.Held);
+    }
+
     // The ways back from agreeing, in the day the original is held.
     [Fact]
     public async Task AHeldOriginal_CanBeKeptAfterAll_AndIsThenAsIfNeverAgreedTo()
@@ -1269,6 +1304,142 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.False(File.Exists(record.Original));
         Assert.NotNull(_h.Journal.Find(record.Id)!.OriginalDeletedAt);
         Assert.Equal((byte)'U', TempLibrary.First(ronin.Path!));
+    }
+
+    [Fact]
+    public async Task UndoOfAHeldOriginal_ThatIsRefused_StillTakesBackTheAgreementToDeleteIt()
+    {
+        // The file that replaced Lumen's is still in the library, so the original can't go back over it. Asking for
+        // it back is still no way of saying "delete it tomorrow".
+        var (ronin, record, _) = await HeldAsync();
+
+        var (found, problem) = _h.Service.Undo(record.Id);
+
+        Assert.True(found);
+        Assert.Contains("no longer the one Lumen wrote", problem, StringComparison.Ordinal);
+        Assert.Contains("no longer held to be deleted", problem, StringComparison.Ordinal);
+        var kept = _h.Journal.Find(record.Id)!;
+        Assert.Equal((true, false, null), (kept.OriginalKept, kept.Held, kept.ReplacedSeen));
+        Assert.Equal(0, _h.Service.Status().Totals.OriginalsHeld);
+
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
+        Assert.Equal((byte)'U', TempLibrary.First(ronin.Path!));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UndoOfAHeldOriginal_ThatIsRefused_KeepsIt_ThoughTheHistoryCannotTakeThatDown(bool noted)
+    {
+        var (_, record, _) = await HeldAsync();
+        _h.Journal.Fails = _ => true;
+        if (!noted)
+        {
+            // Something that isn't a file at the note's path, which a note can't be written over.
+            Directory.CreateDirectory(Path.Combine(OptimizeFiles.KeepNote(record), "in the way"));
+        }
+
+        var (_, problem) = _h.Service.Undo(record.Id);
+
+        Assert.Contains("no longer the one Lumen wrote", problem, StringComparison.Ordinal);
+        Assert.Contains(noted ? "left a note" : "only until Jellyfin restarts", problem, StringComparison.Ordinal);
+        Assert.DoesNotContain("no longer held", problem, StringComparison.Ordinal);
+        Assert.True(OptimizeFiles.KeptByNote(record));
+        if (!noted)
+        {
+            // With nothing at the note's path any more, only this Jellyfin's memory keeps it.
+            Directory.Delete(OptimizeFiles.KeepNote(record), true);
+            Assert.False(OptimizeFiles.KeptByNote(record));
+        }
+
+        // Past its day, the history taking writes again: not deleted, by this Jellyfin or (with a note) the next.
+        _h.Journal.Fails = null;
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        await (noted ? _h.Restarted() : _h.Service).RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
+        Assert.False(_h.Journal.Find(record.Id)!.Held);
+    }
+
+    [Fact]
+    public async Task UndoOfAHeldOriginal_RefusedWhileTheOriginalIsOutOfReach_StillTakesTheAgreementBackOnRecord()
+    {
+        // Out of reach for a moment, the original reads as gone; the history still says it's held, and would be acted
+        // on once it's back.
+        var (_, record, _) = await HeldAsync();
+        var away = Path.Combine(_h.Library.Base, "away.mkv");
+        File.Move(record.Original!, away);
+
+        var (found, problem) = _h.Service.Undo(record.Id);
+
+        Assert.True(found);
+        Assert.NotNull(problem);
+        var onRecord = _h.Journal.Find(record.Id)!;
+        Assert.Equal((null, null), (onRecord.ReplacedSeen, onRecord.OriginalDeletedAt));
+
+        File.Move(away, record.Original!);
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
+    }
+
+    [Fact]
+    public async Task UndoOfAHeldOriginal_RefusedBecauseARunIsGoing_StillTakesTheAgreementBack()
+    {
+        var (ronin, record, _) = await HeldAsync();
+        Assert.True(_h.Activity.TryBegin());
+
+        var (_, problem) = _h.Service.Undo(record.Id);
+
+        Assert.Contains("Stop the optimizer first", problem, StringComparison.Ordinal);
+        Assert.Contains("no longer held to be deleted", problem, StringComparison.Ordinal);
+        Assert.False(_h.Journal.Find(record.Id)!.Held);
+        Assert.Equal((byte)'U', TempLibrary.First(ronin.Path!));
+        _h.Activity.End(null);
+
+        _h.Time.Advance(TimeSpan.FromDays(2));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
+    }
+
+    [Fact]
+    public async Task Undo_PutsTheOriginalBack_WhenTheTitleWasDeletedFromTheLibrary_FolderAndAll()
+    {
+        var film = _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        Directory.Delete(Path.GetDirectoryName(film.Path!)!, true);
+        Assert.Contains("Undo puts the original back", Assert.Single(_h.Service.DeleteOriginals(null)!.Problems), StringComparison.Ordinal);
+
+        Assert.Equal((true, null), _h.Service.Undo(record.Id));
+
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.Equal(OptimizeState.Undone, _h.Journal.Find(record.Id)!.State);
+    }
+
+    [Fact]
+    public async Task UndoOfAHeldOriginal_ThatIsRefused_TakesAwayANoteAnEarlierKeepLeft_OnceTheHistorySaysIt()
+    {
+        var (_, record, _) = await HeldAsync();
+        _h.Journal.Fails = _ => true;
+        Assert.NotNull(_h.Service.KeepHeld());
+        Assert.True(File.Exists(OptimizeFiles.KeepNote(record)));
+        _h.Journal.Fails = null;
+
+        var (_, problem) = _h.Service.Undo(record.Id);
+
+        Assert.Contains("no longer held to be deleted", problem, StringComparison.Ordinal);
+        Assert.False(File.Exists(OptimizeFiles.KeepNote(record)));
+        Assert.False(_h.Journal.Find(record.Id)!.Held);
     }
 
     [Fact]

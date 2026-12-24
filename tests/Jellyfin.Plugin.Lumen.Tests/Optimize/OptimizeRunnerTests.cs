@@ -240,6 +240,33 @@ public sealed class OptimizeRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task WhenTheJournalRefusesTheWrite_NothingIsMoved_AndTheRunStopsTheSameWay()
+    {
+        // A history file or folder Jellyfin may not write to, where the test above has a full disk.
+        var film = _h.Film();
+        _h.Journal.Fails = _ => true;
+        _h.Journal.Refused = true;
+
+        await Assert.ThrowsAsync<OptimizeStopException>(() => Run(film));
+
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
+    public async Task AStop_IsStillAStop_WhenTheJournalRefusesTheNoteOfIt()
+    {
+        var film = _h.Film();
+        using var cancel = new CancellationTokenSource();
+        _h.Tools.DuringEncode = cancel.Cancel;
+        _h.Journal.Fails = _ => true;
+        _h.Journal.Refused = true;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(film, token: cancel.Token));
+
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
     public async Task WhenTheLastJournalWriteFails_TheSwapIsStillOnRecord_AndRecoveryFinishesIt()
     {
         var film = _h.Film();

@@ -16,6 +16,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
     public void Dispose()
     {
         OptimizeFiles.MoveForTests.Value = null;
+        OptimizeFiles.FlushForTests.Value = null;
         _library.Dispose();
     }
 
@@ -345,6 +346,322 @@ public sealed class OptimizeRecoveryTests : IDisposable
         Assert.False(File.Exists(plan.Final));
         Assert.False(File.Exists(plan.Work));
         Assert.Equal((byte)'O', TempLibrary.First(source));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Recover_KeepsTheWorkFile_UntilTheCopyOfItInPlaceIsOnTheDisk(bool replacing)
+    {
+        // As a move between two disks leaves things when Jellyfin stops just as the copy ends: the new file whole in
+        // its place, perhaps only in memory, and the work file not yet taken away.
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400, replacing ? null : _library.InFolder);
+        if (replacing)
+        {
+            Aside(plan);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Final)!);
+        File.Copy(plan.Work, plan.Final);
+        var open = OptimizeFilesTests.Record(plan, OptimizeState.Swapping);
+        var asked = new List<string>();
+        OptimizeFiles.FlushForTests.Value = path =>
+        {
+            asked.Add(path);
+            return false;
+        };
+
+        var waiting = OptimizeFiles.Recover(open, TestData.Now);
+
+        Assert.Equal(OptimizeState.Swapping, waiting.State);
+        Assert.Contains(plan.Work, waiting.Reason, StringComparison.Ordinal);
+        Assert.Equal([plan.Final], asked);
+        Assert.Equal((byte)'N', TempLibrary.First(plan.Work));
+        Assert.Equal((byte)'N', TempLibrary.First(plan.Final));
+
+        OptimizeFiles.FlushForTests.Value = _ => true;
+        var settled = OptimizeFiles.Recover(waiting, TestData.Now);
+
+        Assert.Equal((OptimizeState.Done, null), (settled.State, settled.Reason));
+        Assert.False(File.Exists(plan.Work));
+        Assert.Equal((byte)'N', TempLibrary.First(plan.Final));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Recover_KeepsBothFiles_WhenTheOneInPlaceIsNotTheWorkFileAllTheWayThrough(bool replacing, bool keepTheOneInPlace)
+    {
+        // As a power cut can leave a copy between two disks: its full length, with a stretch that never reached the
+        // disk, between the blocks a fingerprint samples.
+        const int Size = 3 * 1024 * 1024;
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, Size, replacing ? null : _library.InFolder);
+        if (replacing)
+        {
+            Aside(plan);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Final)!);
+        File.Copy(plan.Work, plan.Final);
+        using (var damaged = new FileStream(plan.Final, FileMode.Open, FileAccess.Write))
+        {
+            damaged.Position = 80_000;
+            damaged.WriteByte(0);
+        }
+
+        Assert.Equal(OptimizeFiles.Print(plan.Work), OptimizeFiles.Print(plan.Final));
+        var open = OptimizeFilesTests.Record(plan, OptimizeState.Swapping, optimizedSize: Size) with { OptimizedPrint = OptimizeFiles.Print(plan.Work) };
+        OptimizeFiles.FlushForTests.Value = _ => true;
+
+        var waiting = OptimizeFiles.Recover(open, TestData.Now);
+
+        Assert.Equal(OptimizeState.Swapping, waiting.State);
+        Assert.Contains("isn't the same all the way through", waiting.Reason, StringComparison.Ordinal);
+
+        // Which to delete in doubt is said only where it's safe: a file replaced in the library has its original kept.
+        Assert.Equal(replacing, waiting.Reason!.Contains($"delete the one at {plan.Final}", StringComparison.Ordinal));
+        Assert.Equal(!replacing, waiting.Reason.Contains("keep both until you can", StringComparison.Ordinal));
+        Assert.True(File.Exists(plan.Work));
+        Assert.True(File.Exists(plan.Final));
+        Assert.Equal(waiting, OptimizeFiles.Recover(waiting, TestData.Now));
+
+        // The admin takes one away, and the next run settles it.
+        File.Delete(keepTheOneInPlace ? plan.Work : plan.Final);
+        var settled = OptimizeFiles.Recover(waiting, TestData.Now);
+
+        if (keepTheOneInPlace)
+        {
+            Assert.Equal((OptimizeState.Done, null), (settled.State, settled.Reason));
+            Assert.True(File.Exists(plan.Final));
+        }
+        else
+        {
+            Assert.Equal((OptimizeState.Failed, true), (settled.State, settled.Retry));
+            Assert.False(File.Exists(plan.Work));
+            Assert.Equal((byte)'O', TempLibrary.First(source));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Recover_KeepsBothFiles_WhenTheWorkFileOnlyStartsWithTheOneInPlace(bool replacing)
+    {
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 401, replacing ? null : _library.InFolder);
+        if (replacing)
+        {
+            Aside(plan);
+        }
+
+        TempLibrary.Write(plan.Final, 400, (byte)'N');
+        OptimizeFiles.FlushForTests.Value = _ => true;
+
+        var waiting = OptimizeFiles.Recover(OptimizeFilesTests.Record(plan, OptimizeState.Swapping), TestData.Now);
+
+        Assert.Equal(OptimizeState.Swapping, waiting.State);
+        Assert.Contains("isn't the same all the way through", waiting.Reason, StringComparison.Ordinal);
+        Assert.Equal(401, new FileInfo(plan.Work).Length);
+        Assert.Equal(400, new FileInfo(plan.Final).Length);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Recover_WithNoWorkFileLeft_HasNothingToWaitFor(bool replacing)
+    {
+        // A rename, or a copy that got as far as taking the work file away: the file in place is the only one.
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400, replacing ? null : _library.InFolder);
+        if (replacing)
+        {
+            Aside(plan);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Final)!);
+        File.Move(plan.Work, plan.Final);
+        OptimizeFiles.FlushForTests.Value = _ => false;
+
+        Assert.Equal(OptimizeState.Done, OptimizeFiles.Recover(OptimizeFilesTests.Record(plan, OptimizeState.Swapping), TestData.Now).State);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Recover_IntoAnotherFolder_KeepsTheWorkFile_WhenTheLibrarysOwnFileIsNoLongerThere(bool another)
+    {
+        // The library's file went (or became another) between Jellyfin stopping and starting: what Lumen made from it
+        // may be all there is of the title.
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400, _library.InFolder);
+        TempLibrary.Write(plan.Final, 150, (byte)'N');
+        File.Delete(source);
+        if (another)
+        {
+            TempLibrary.Write(source, 700, (byte)'X');
+        }
+
+        var open = OptimizeFiles.Recover(OptimizeFilesTests.Record(plan, OptimizeState.Swapping), TestData.Now);
+
+        Assert.Equal(OptimizeState.Swapping, open.State);
+        Assert.Contains(plan.Work, open.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'N', TempLibrary.First(plan.Work));
+        Assert.Equal(400, new FileInfo(plan.Work).Length);
+        Assert.Equal(150, new FileInfo(plan.Final).Length);
+
+        // The library's file put back: the job is closed as any other that was cut off, to be tried again.
+        TempLibrary.Write(source, 1000, (byte)'O');
+        var settled = OptimizeFiles.Recover(open, TestData.Now);
+
+        Assert.Equal((OptimizeState.Failed, true), (settled.State, settled.Retry));
+        Assert.False(File.Exists(plan.Work));
+        Assert.False(File.Exists(plan.Final));
+    }
+
+    [Fact]
+    public void Recover_IntoAnotherFolder_IsClosed_OnceTheAdminHasTakenTheKeptWorkFileAway()
+    {
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400, _library.InFolder);
+        File.Delete(source);
+        var open = OptimizeFiles.Recover(OptimizeFilesTests.Record(plan, OptimizeState.Swapping), TestData.Now);
+        Assert.Equal(OptimizeState.Swapping, open.State);
+
+        File.Move(plan.Work, Path.Combine(_library.Base, "rescued.mkv"));
+
+        Assert.Equal(OptimizeState.Failed, OptimizeFiles.Recover(open, TestData.Now).State);
+    }
+
+    [Fact]
+    public void Recover_IntoAnotherFolder_DoesNotTakeTheWorkFileForGone_WhileItsFolderIsOutOfReach()
+    {
+        // The drive optimized files go to is offline, an empty folder in its place; the library's file is gone too.
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400, _library.InFolder);
+        File.Delete(source);
+        var away = Path.Combine(_library.Base, "offline");
+        Directory.Move(plan.Hidden, away);
+        var open = OptimizeFilesTests.Record(plan, OptimizeState.Swapping);
+
+        var waiting = OptimizeFiles.Recover(open, TestData.Now);
+
+        // Closed here, its work file would be cleared as a leftover once the drive is back. It doesn't say the file
+        // is there, which it can't see.
+        Assert.Equal(OptimizeState.Swapping, waiting.State);
+        Assert.Contains("can't be seen now", waiting.Reason, StringComparison.Ordinal);
+
+        Directory.Move(away, plan.Hidden);
+        var back = OptimizeFiles.Recover(waiting, TestData.Now);
+        Assert.Equal(OptimizeState.Swapping, back.State);
+        Assert.Contains("is kept at", back.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'N', TempLibrary.First(plan.Work));
+    }
+
+    [Fact]
+    public void Recover_IntoAnotherFolder_IsCleared_OnceAWorkFolderTheAdminRemovedIsMadeAgain()
+    {
+        // Not a drive offline: the folder was deleted, work file and all. The job says how it's cleared.
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400, _library.InFolder);
+        File.Delete(source);
+        Directory.Delete(plan.Hidden, true);
+        var waiting = OptimizeFiles.Recover(OptimizeFilesTests.Record(plan, OptimizeState.Swapping), TestData.Now);
+        Assert.Equal(OptimizeState.Swapping, waiting.State);
+        Assert.Contains($"make an empty folder at {Path.GetDirectoryName(plan.Work)} again", waiting.Reason, StringComparison.Ordinal);
+        Assert.Contains("not while a drive is offline", waiting.Reason, StringComparison.Ordinal);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Work)!);
+
+        Assert.Equal(OptimizeState.Failed, OptimizeFiles.Recover(waiting, TestData.Now).State);
+    }
+
+    [Fact]
+    public void Undo_DoesNotMakeATitlesFolder_WhereADriveLooksOffline()
+    {
+        // A library folder with a drive of its own mounted inside it. Unmounted, the drive leaves an empty folder: a
+        // title's folder made in that would be on the wrong disk, and hidden with the original once the drive is back.
+        var mount = Path.Combine(_library.Root, "4K");
+        var source = Path.Combine(mount, "Heat (1995)", "Heat (1995).mkv");
+        TempLibrary.Write(source, 1000, (byte)'O');
+        var plan = _library.Plan(source, 400);
+        Assert.True(OptimizeFiles.Place(plan, FileStamp.Of(source)!.Value, 400).Placed);
+        var record = OptimizeFilesTests.Record(plan, OptimizeState.Done);
+        Directory.Delete(Path.GetDirectoryName(source)!, true);
+        var began = false;
+
+        var refused = OptimizeFiles.Undo(record, () => began = true);
+
+        Assert.Contains("is empty", refused.Problem, StringComparison.Ordinal);
+        Assert.Contains(plan.Original!, refused.Problem, StringComparison.Ordinal);
+        Assert.False(refused.Open);
+        Assert.False(began);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(source)));
+
+        // An Undo that was already begun stays open, to be finished once the drive is back.
+        var open = OptimizeFiles.RecoverUndo(record with { Undoing = true }, TestData.Now);
+        Assert.True(open.Undoing);
+        Assert.Contains("is empty", open.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+
+        // The drive back (another title on it shows it's there): the folder is made and the original goes home.
+        Directory.CreateDirectory(Path.Combine(mount, "Ronin (1998)"));
+        Assert.Null(OptimizeFiles.Undo(record).Problem);
+        Assert.Equal((byte)'O', TempLibrary.First(source));
+    }
+
+    [Fact]
+    public void Undo_MakesEveryFolderThatWentWithTheTitle_UnderOneThatIsStillInUse()
+    {
+        // A show deleted, season folder and all: the library folder itself is there, with Lumen's own folder in it.
+        var source = Path.Combine(_library.Root, "The Wire", "Season 1", "S01E01.mkv");
+        TempLibrary.Write(source, 1000, (byte)'O');
+        var plan = _library.Plan(source, 400);
+        Assert.True(OptimizeFiles.Place(plan, FileStamp.Of(source)!.Value, 400).Placed);
+        Directory.Delete(Path.Combine(_library.Root, "The Wire"), true);
+
+        Assert.Null(OptimizeFiles.Undo(OptimizeFilesTests.Record(plan, OptimizeState.Done)).Problem);
+
+        Assert.Equal((byte)'O', TempLibrary.First(source));
+    }
+
+    [Fact]
+    public void Undo_PutsTheOriginalBack_WhenItsTitlesFolderWentWithTheOptimizedFile()
+    {
+        // The title deleted in Jellyfin, or its folder renamed by an upgrade: the kept original is all that's left.
+        var (record, plan) = Optimized();
+        Directory.Delete(Path.GetDirectoryName(plan.Final)!, true);
+
+        var outcome = OptimizeFiles.Undo(record);
+
+        Assert.Null(outcome.Problem);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+        Assert.Equal(1000, new FileInfo(plan.Source).Length);
+        Assert.False(File.Exists(plan.Original));
+    }
+
+    [Fact]
+    public void DeleteOriginal_OfAFileNoLongerWhereLumenPutIt_KeepsIt_AndSaysUndoIsTheWayOn()
+    {
+        var (record, plan) = Optimized();
+        File.Delete(plan.Final);
+
+        var gone = OptimizeFiles.DeleteOriginal(record);
+
+        Assert.Contains(plan.Final, gone, StringComparison.Ordinal);
+        Assert.Contains("Undo puts the original back", gone, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+
+        // Another file there is not that: Undo wouldn't put the original back over it.
+        TempLibrary.Write(plan.Final, 300, (byte)'X');
+        var changed = OptimizeFiles.DeleteOriginal(record);
+
+        Assert.DoesNotContain("Undo", changed, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
     }
 
     [Fact]
@@ -781,6 +1098,28 @@ public sealed class OptimizeRecoveryTests : IDisposable
         Assert.Equal([open], Directory.EnumerateFiles(Path.Combine(hidden, "work")));
         Assert.True(File.Exists(Path.Combine(hidden, "originals", "Heat (1995)", "Heat (1995).mkv")));
         Assert.Equal(0, OptimizeFiles.Sweep(Path.Combine(_library.Base, "nowhere"), new HashSet<string>()));
+    }
+
+    [Fact]
+    public void Sweep_KeepsAnOpenJobsWorkFile_WhenItsFolderIsReachedByAnotherPath()
+    {
+        // One folder under two names: a library folder added twice, or the folder for optimized files now set
+        // through a link. The job's record names the file by the path it was made under.
+        var hidden = Path.Combine(_library.Root, ".lumen");
+        var open = Path.Combine(hidden, "work", "0123456789abcdef0123456789abcdef.mkv");
+        var aside = Path.Combine(hidden, "work", "undo-00112233445566778899aabbccddeeff.mkv");
+        TempLibrary.Write(open, 400);
+        TempLibrary.Write(aside, 400);
+        TempLibrary.Write(Path.Combine(hidden, "work", "fedcba9876543210fedcba9876543210.mkv"), 300);
+        var recorded = new HashSet<string>
+        {
+            Path.Combine(_library.Base, "another-name", ".lumen", "work", Path.GetFileName(open)),
+            Path.Combine(_library.Base, "another-name", ".lumen", "work", Path.GetFileName(aside)),
+        };
+
+        Assert.Equal(1, OptimizeFiles.Sweep(hidden, recorded));
+
+        Assert.Equal(new[] { open, aside }.Order(), Directory.EnumerateFiles(Path.Combine(hidden, "work")).Order());
     }
 
     [Fact]

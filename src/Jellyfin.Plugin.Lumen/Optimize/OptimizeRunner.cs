@@ -82,13 +82,14 @@ public sealed class OptimizeRunner
     public Task<FileOutcome> RunAsync(StorageFile file, OptimizeSettings settings, EncoderChoice choice, Action<double> progress, CancellationToken cancellationToken) =>
         RunAsync(file, settings, choice, progress, () => true, cancellationToken);
 
-    /// <summary>Optimizes a file the rules chose, for as long as the optimizer stays turned on.</summary>
+    /// <summary>Optimizes a file the rules chose, for as long as the optimizer stays turned on and set as it was.</summary>
     /// <param name="file">The file, as the storage scan saw it.</param>
     /// <param name="settings">The admin's choices.</param>
     /// <param name="choice">The encoder for this run.</param>
     /// <param name="progress">Told how far through the file, 0–100.</param>
-    /// <param name="stillOn">Whether the optimizer is still turned on in the saved settings. Asked before each encode,
-    /// during it, and last of all before the swap: once it says no, the file is left exactly as it is.</param>
+    /// <param name="stillOn">Whether the optimizer is still turned on in the saved settings, and those are still the
+    /// ones this file is being optimized by. Asked before each encode, during it, and last of all before the swap:
+    /// once it says no, the file is left exactly as it is.</param>
     /// <param name="cancellationToken">Stops the encode and its checks; the original is untouched.</param>
     /// <exception cref="OptimizeStopException">The run can't go on.</exception>
     public async Task<FileOutcome> RunAsync(StorageFile file, OptimizeSettings settings, EncoderChoice choice, Action<double> progress, Func<bool> stillOn, CancellationToken cancellationToken)
@@ -181,7 +182,17 @@ public sealed class OptimizeRunner
             return new FileOutcome(null, $"{link} is a link to another folder, so Lumen won't work in it.");
         }
 
+        // A file interrupted on its way to another folder is waiting on its work file in this folder, and the folder
+        // can't be seen: a drive that's offline leaves an empty folder in its place. Made again here it would be on
+        // the wrong disk, and recovery would take the folder being there for that work file being gone. (A file
+        // replaced in the library isn't settled by whether this folder is there, and holds nothing up.) The folder is
+        // the same one however it's reached; where that can't be found out, it's taken to be.
         var workFolder = Path.GetDirectoryName(plan.Work)!;
+        if (!Directory.Exists(workFolder) && _journal.All().Any(r => r is { State: OptimizeState.Swapping, Original: null } && OptimizeFiles.SameFolder(Path.GetDirectoryName(r.Work)!, workFolder)))
+        {
+            return new FileOutcome(null, $"Lumen's folder at {workFolder} can't be seen, as when a drive is offline, and an interrupted file is waiting on it.");
+        }
+
         try
         {
             OptimizeFiles.Hide(plan.Hidden);
@@ -205,6 +216,10 @@ public sealed class OptimizeRunner
             // picture size or format) and gets right what the card got wrong (a result that fails its checks).
             OptimizeEncoder[] attempts = choice.Fallback is { } fallback ? [encoder, fallback] : [encoder];
             OptimizeRecord? failed = null;
+
+            // Whether any attempt ended on something that says nothing about the file (a tool that didn't start, or
+            // hung): the file is then tried again whatever became of the attempt after it.
+            var passing = false;
             var whole = source;
             var countSettled = source.VideoFrames is not null;
             foreach (var with in attempts)
@@ -229,7 +244,11 @@ public sealed class OptimizeRunner
 
                 if (tooBig)
                 {
-                    return Save(Record(OptimizeState.NoSaving, "The optimized file was coming out no smaller than the original, so the original was kept.", used: with.Name));
+                    // One encoder's size says nothing of what another made: a file an earlier one got smaller, and
+                    // that was stopped by a check that never ran, keeps its other night.
+                    return Save(passing
+                        ? failed! with { Retry = true }
+                        : Record(OptimizeState.NoSaving, "The optimized file was coming out no smaller than the original, so the original was kept.", used: with.Name));
                 }
 
                 if (encoded.ExitCode == OptimizeCommand.DamagedSourceExit)
@@ -252,12 +271,28 @@ public sealed class OptimizeRunner
                 // The original's frames, counted once where its container keeps no count, so the new file's can be held
                 // against them. Only now: there's no call for it when the encode didn't get this far. The video's
                 // length alone doesn't show frames missing from the middle.
-                var uncounted = false;
                 if (!countSettled && output is not null)
                 {
-                    (var packets, var perhapsShort, uncounted) = await CountAsync(ffprobe, plan.Source, source.VideoOrdinal, stamp.Size, cancellationToken).ConfigureAwait(false);
+                    var (packets, perhapsShort, uncounted) = await CountAsync(ffprobe, plan.Source, source.VideoOrdinal, stamp.Size, cancellationToken).ConfigureAwait(false);
+                    if (packets is null)
+                    {
+                        // With no count there'd be only the lengths to go by, and a new file isn't taken on those. A
+                        // count that never ran (ffprobe didn't start, or hung) says nothing about the file: it's made
+                        // again for the next encoder, and another night. One that ran and gave nothing would give
+                        // nothing whatever encodes the file.
+                        failed = Record(OptimizeState.Failed, "The original's video frames couldn't be counted, so a new file can't be shown to hold all of them. The original was kept.", used: with.Name, retry: uncounted);
+                        Log(with, plan, failed.Reason!);
+                        if (uncounted)
+                        {
+                            passing = true;
+                            continue;
+                        }
+
+                        return Save(failed);
+                    }
+
                     whole = source with { VideoFrames = packets, VideoFramesShort = perhapsShort };
-                    countSettled = !uncounted;
+                    countSettled = true;
                 }
 
                 var decoded = output is null ? default : await DecodeAsync(ffmpeg, plan.Work, source.Seconds, progress, cancellationToken).ConfigureAwait(false);
@@ -265,15 +300,18 @@ public sealed class OptimizeRunner
                 {
                     // A check that couldn't be run (the tool didn't start, or hung) says nothing about the file: it's
                     // tried again, where one that ran and failed is not.
-                    failed = Record(OptimizeState.Failed, $"The optimized file didn't pass its checks, so the original was kept. {failure}", used: with.Name, retry: unprobed || decoded.Unrun || uncounted);
+                    failed = Record(OptimizeState.Failed, $"The optimized file didn't pass its checks, so the original was kept. {failure}", used: with.Name, retry: unprobed || decoded.Unrun);
+                    passing |= failed.Retry;
                     Log(with, plan, failed.Reason!);
                     continue;
                 }
 
-                return Swap(with, written);
+                // As for a file coming out no smaller part-way: this encoder's size, found only once its file was
+                // whole, says nothing of the one an earlier encoder made and no check got to run on.
+                return Swap(with, written, passing ? failed! with { Retry = true } : null);
             }
 
-            return Save(failed!);
+            return Save(passing ? failed! with { Retry = true } : failed!);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -281,9 +319,9 @@ public sealed class OptimizeRunner
             // a file too long for one night would otherwise be started again every night, ahead of everything else.
             try
             {
-                _journal.Save(Record(OptimizeState.Failed, "The run stopped before this file was finished. It's tried again after the others.", retry: true));
+                _journal.Save(Paced(Record(OptimizeState.Failed, "The run stopped before this file was finished.", retry: true)));
             }
-            catch (IOException e)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 _logger.LogWarning("Lumen couldn't note that {Name} was interrupted: {Message}", file.Name, e.Message);
             }
@@ -303,11 +341,12 @@ public sealed class OptimizeRunner
         FileOutcome TurnedOff()
         {
             // Noted like a stop: it's tried again, after the files no run has got to yet.
-            Save(Record(OptimizeState.Failed, "The optimizer was turned off before this file was finished, so it was left as it is.", retry: true));
-            return new FileOutcome(null, "The optimizer was turned off.");
+            Save(Record(OptimizeState.Failed, "The optimizer was turned off, or its settings were changed, before this file was finished, so it was left as it is.", retry: true));
+            return new FileOutcome(null, "The optimizer was turned off, or its settings were changed.");
         }
 
-        FileOutcome Swap(OptimizeEncoder used, (long? Size, string? Print) written)
+        // noSaving: what to record in place of "no saving", when an earlier encoder's file is owed another try.
+        FileOutcome Swap(OptimizeEncoder used, (long? Size, string? Print) written, OptimizeRecord? noSaving)
         {
             // On the disk before anything is judged by it.
             if (!OptimizeFiles.Flush(plan.Work) && File.Exists(plan.Work))
@@ -320,7 +359,7 @@ public sealed class OptimizeRunner
             var verdict = OptimizeVerifier.CompareSizes(OptimizeFiles.ActualSize(plan.Source), measured);
             if (verdict != SizeVerdict.Smaller)
             {
-                return Save(Record(OptimizeState.NoSaving, NoSaving(verdict), measured ?? 0, used.Name));
+                return Save(noSaving ?? Record(OptimizeState.NoSaving, NoSaving(verdict), measured ?? 0, used.Name));
             }
 
             if (OptimizeFiles.Print(plan.Source) is not { } sourcePrint || OptimizeFiles.Print(plan.Work) is not { } optimizedPrint)
@@ -367,7 +406,7 @@ public sealed class OptimizeRunner
                     {
                         _journal.Save(Record(OptimizeState.Swapping, placed.Problem, measured.Value, used.Name));
                     }
-                    catch (IOException)
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                     {
                         // The record already there says the same without the reason.
                     }
@@ -379,8 +418,10 @@ public sealed class OptimizeRunner
                     ? Record(OptimizeState.Done, null, placed.OptimizedSize!.Value, used.Name)
                     : placed.Problem is not null
                         ? Record(OptimizeState.Failed, placed.Problem, placed.OptimizedSize ?? 0, used.Name)
-                        : Record(OptimizeState.NoSaving, NoSaving(placed.Verdict), placed.OptimizedSize ?? 0, used.Name);
-                Save(done);
+                        : noSaving ?? Record(OptimizeState.NoSaving, NoSaving(placed.Verdict), placed.OptimizedSize ?? 0, used.Name);
+
+                // As it was saved: a try that is to be made again may have been given its wait.
+                done = Save(done).Record!;
             }
 
             if (placed.Placed)
@@ -451,7 +492,7 @@ public sealed class OptimizeRunner
                     looked = _time.GetTimestamp();
                     if (!stillOn())
                     {
-                        // Turned off and saved: the encode ends now rather than hours from now.
+                        // Turned off, or set another way, and saved: the encode ends now rather than hours from now.
                         off = true;
                         stop.Cancel();
                     }
@@ -514,16 +555,20 @@ public sealed class OptimizeRunner
     {
         try
         {
+            record = Paced(record);
             _journal.Save(record);
             return new FileOutcome(record);
         }
-        catch (IOException e)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // Without the journal nothing may be moved, and what was moved is found again from the record already
             // written when Jellyfin next starts.
             throw new OptimizeStopException($"Lumen couldn't write its optimizer history, so it stopped: {e.Message}", e);
         }
     }
+
+    // A file that keeps ending in a failure that has it tried again is, after a few in a row, left a while.
+    private OptimizeRecord Paced(OptimizeRecord record) => OptimizeRules.Paced(record, _journal.All());
 
     private void Notify(OptimizePlan plan)
     {

@@ -55,8 +55,9 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   an MP4 with subtitles a re-encoded MP4 couldn't keep (Blu-ray picture subtitles; DVD ones are kept), nor a DVD-style
   file (VOB, MPG) or disc image, in which FFmpeg can miss a track that starts late.
 - Each new file is written out of Jellyfin's sight, then checked: it must be readable, have the same picture size and
-  running time, video that runs as long as the original's, and every audio and subtitle track, and decode from start
-  to end without errors. Then its size on disk is compared with the original's. **Only a file that passes every check
+  running time, video that runs as long as the original's (by its length, and by a count of its frames against the
+  original's: an original whose frames can't be counted is left as it is), and every audio and subtitle track, and
+  decode from start to end without errors. Then its size on disk is compared with the original's. **Only a file that passes every check
   and is smaller takes the original's place.** One that is bigger, the same size, or whose size can't be read is
   discarded and the original left exactly as it was. So is an original with video FFmpeg can't fully read: a new file
   would be missing those frames.
@@ -66,7 +67,12 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   fingerprint of both files (their size and samples taken from start to end, not every byte) when it swaps them,
   and afterwards moves or deletes either one only if it still matches: a different file at the same path, even one
   of the same size, is left alone.
+  If an optimized file is no longer where Lumen put it (the title was deleted, or renamed by an upgrade), Lumen never
+  deletes its original, which may be the only copy: **Undo** puts it back in the library, making the title's folder
+  again if it has gone too (but not inside a folder with nothing else in it, which is how a drive that's offline
+  looks: Undo says so, and works once the drive is back or you make the folder).
   If something else replaces an optimized file (an upgrade by Radarr or Sonarr, or an edit), Undo no longer applies
+  (pressing it does take back an agreement to delete that original)
   and Lumen never deletes that original by itself; **Delete kept originals** names those titles and their files (ten at
   a time) and asks about them separately, since Lumen hasn't checked the file that's there now. Only the ones named
   are deleted, and not at once: Lumen keeps each one more day, then deletes it at its next nightly run only if the
@@ -80,10 +86,20 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
 - **Optimized files go** in place of the originals, or in another folder: then your library isn't touched at all, and
   the copies are counted apart from space saved, since nothing is freed until you use them instead. While they go to
   another folder, no original is deleted after a number of days: ones kept from before stay until you delete them.
+- **A file that isn't MKV or MP4 gets a new name.** M4V and MOV come back as `.mp4`, and anything else (AVI, WMV,
+  MPEG-TS) as `.mkv`, which can hold what those can't. In place of the original, that is a new path: Jellyfin, Sonarr
+  and Radarr see the old file gone and another beside it, so Jellyfin lists it as a new item, and what was tied to
+  the old one (its place in a playlist or collection, the date it was added) may not come with it. **Undo** puts the
+  original back under its own name.
 - **Activity** lists what became of each file. A file that failed or saved nothing isn't tried again unless you press
-  **Try again**; one a run was stopped on is tried again by itself, after the files not yet tried. **Undo** and
-  **Delete kept originals…** keep working with the optimizer turned off. Turning it off and saving ends a run: an
-  encode is stopped at once, and the file it was on is left as it is unless its swap had already begun. If Jellyfin
+  **Try again**; one a run was stopped on, or whose checks couldn't be run, is tried again by itself, after the files
+  not yet tried. After three such tries in a row Lumen waits a week before trying that file again (**Try again**
+  ends the wait). **Undo**
+  and **Delete kept originals…** keep working with the optimizer turned off. Turning it off and saving ends a run: an
+  encode is stopped at once, and the file it was on is left as it is unless its swap had already begun. Saving
+  another format, encoding method or place for optimized files ends a run the same way, and the next run goes by the
+  new settings; a change to the days originals are kept applies from the next original on, and so does turning the
+  optimizer off. If Jellyfin
   stops while a file is being swapped, the next run settles it before doing anything else, even with the optimizer
   off: the swap is finished if the new file had arrived whole, and the original is put back if it hadn't. An **Undo**
   that was cut off is finished the same way. Only a leftover Lumen can show to be its own (byte for byte the start of
@@ -96,7 +112,7 @@ Under it, the **Optimize** card can do the re-encoding itself. It is off until y
   folder: make it a real folder, or choose another folder for the optimized files.
 
 Have a backup before turning it on for a whole library, as with anything that rewrites media. If Sonarr or Radarr
-manage the same files, they may see a re-encoded file as changed.
+manage the same files, they may see a re-encoded file as changed, or as a new file where its name changed.
 
 ## Where Lumen appears
 
