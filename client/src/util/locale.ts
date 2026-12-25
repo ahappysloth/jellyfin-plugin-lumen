@@ -115,3 +115,19 @@ export function formatTime(date: Date, options: Intl.DateTimeFormatOptions, win:
 export function formatDateTime(date: Date, win: Window = window): string {
   return date.toLocaleString(dateTimeLocale(win));
 }
+
+/** "< 1 min left", "13 min left", "3 hr 10 min left", "2 days left": how long something still has, from its seconds. */
+export function formatTimeLeft(s: number, win: Window = window): string {
+  // Whole minutes first, then split: rounding each part on its own said "60 min left" and "1 hr 60 min left".
+  const min = Math.round(s / 60);
+  const days = Math.round(min / 1440);
+  return s < 60
+    ? '< 1 min left'
+    : min < 60
+      ? `${formatNumber(min, win)} min left`
+      : min < 1440
+        ? `${formatNumber(Math.floor(min / 60), win)} hr ${formatNumber(min % 60, win)} min left`
+        : days === 1
+          ? '1 day left'
+          : `${formatNumber(days, win)} days left`;
+}

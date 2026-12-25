@@ -713,8 +713,33 @@ describe('OptimizeSettings activity', () => {
       'aria-valuenow',
       '42',
     );
+    // No pace to go on yet (the server then leaves the field out): no guess at the time left.
+    expect(screen.queryByText(/left for this file/)).not.toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).not.toHaveAttribute('aria-valuetext');
     // Asked again while it runs.
     await waitFor(() => expect(getStatus.mock.calls.length).toBeGreaterThan(2));
+
+    getStatus.mockResolvedValue({ ...running, Percent: 50, SecondsLeft: 4200 });
+    // Out of what's read aloud as it changes: the bar's own value carries it for whoever asks.
+    expect(await screen.findByText('about 1 hr 10 min left for this file')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    );
+    expect(screen.getByRole('progressbar')).toHaveAttribute(
+      'aria-valuetext',
+      '50%, about 1 hr 10 min left for this file',
+    );
+    getStatus.mockResolvedValue({ ...running, Percent: 84, SecondsLeft: 0 });
+    expect(await screen.findByText('< 1 min left for this file')).toBeInTheDocument();
+    // Between files there's no file for it to be about.
+    getStatus.mockResolvedValue({ ...running, Current: null, SecondsLeft: 4200 });
+    await waitFor(() => expect(screen.queryByText(/left for this file/)).not.toBeInTheDocument());
+    getStatus.mockResolvedValue({ ...running, Percent: 50, SecondsLeft: 4200 });
+    expect(await screen.findByText(/left for this file/)).toBeInTheDocument();
+    // Waiting for playback isn't the file's pace: nothing to say.
+    getStatus.mockResolvedValue({ ...running, Paused: true, SecondsLeft: 4200 });
+    await waitFor(() => expect(screen.queryByText(/left for this file/)).not.toBeInTheDocument());
+    getStatus.mockResolvedValue(running);
 
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(

@@ -102,6 +102,7 @@ public sealed class OptimizeService
             now.Paused,
             now.Current,
             now.Percent,
+            now.SecondsLeft,
             now.Done,
             now.Total,
             message,

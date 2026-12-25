@@ -59,6 +59,7 @@ public sealed record OptimizeCandidateDto(
 /// <param name="Paused">Whether it's waiting for playback to end before the next file.</param>
 /// <param name="Current">The file being optimized.</param>
 /// <param name="Percent">How far through that file, 0–100.</param>
+/// <param name="SecondsLeft">About how long that file still has; null when that can't be said yet.</param>
 /// <param name="Done">Files finished this run.</param>
 /// <param name="Total">Files this run set out to do.</param>
 /// <param name="Message">How the last run ended, or what's stopping the optimizer.</param>
@@ -69,6 +70,7 @@ public sealed record OptimizeStatusDto(
     bool Paused,
     string? Current,
     double? Percent,
+    double? SecondsLeft,
     int Done,
     int Total,
     string? Message,

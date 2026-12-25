@@ -33,6 +33,22 @@ public sealed class OptimizeFfmpegTests : IDisposable
 
     public void Dispose() => _library.Dispose();
 
+    [Fact]
+    public async Task AProgramTheSystemKills_IsToldApart_FromOneThatFailedOnItsOwn()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // A real process that's killed the way the system kills one for memory, and one that just exits badly.
+        var killed = await _tools.RunAsync("/bin/sh", ["-c", "kill -KILL $$"], null, Limit, CancellationToken.None);
+        var failed = await _tools.RunAsync("/bin/sh", ["-c", "exit 1"], null, Limit, CancellationToken.None);
+
+        Assert.Equal((ToolResult.KilledExit, true, true), (killed.ExitCode, killed.Killed, killed.Unrun));
+        Assert.Equal((1, false, false), (failed.ExitCode, failed.Killed, failed.Unrun));
+    }
+
     [Theory]
     [InlineData(".mkv")]
     [InlineData(".mp4")]

@@ -1507,6 +1507,18 @@ html.layout-tv .lmn-admin .lmna-optimize__more summary:focus {
   font-size: 18px;
   font-weight: 650;
 }
+/* The time left sits at the row's far end, and drops to a line of its own where the name leaves it no room. */
+.lmn-admin .lmna-optimize__now {
+  flex-wrap: wrap;
+}
+.lmn-admin .lmna-optimize__what {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+.lmn-admin .lmna-optimize__left {
+  margin-left: auto;
+  white-space: nowrap;
+}
 .lmn-admin .lmna-optimize__bar {
   height: 6px;
   margin: 0 0 12px;
