@@ -79,6 +79,14 @@ internal sealed class FakeTools : IOptimizeTools
 
     public bool HardwareTestPasses { get; set; } = true;
 
+    /// <summary>What x265 says of itself in a test encode, at warning level.</summary>
+    public string X265Says { get; set; } = string.Empty;
+
+    public bool X265TestPasses { get; set; } = true;
+
+    /// <summary>What an encode reports as it goes.</summary>
+    public IReadOnlyList<string> Reports { get; set; } = ["out_time_us=60000000", "progress=continue", "out_time_us=120000000", "progress=end"];
+
     /// <summary>What an encode exits with once it has written its file; 0 is success.</summary>
     public int EncodeExit { get; set; }
 
@@ -113,9 +121,9 @@ internal sealed class FakeTools : IOptimizeTools
     /// <summary>Runs as the decode check starts.</summary>
     public Action? DuringDecode { get; set; }
 
-    public static string Json(string codec, double seconds = 120, int width = 1920, int height = 1080, bool marked = false, string audio = "aac", string subtitle = "subrip") =>
+    public static string Json(string codec, double seconds = 120, int width = 1920, int height = 1080, bool marked = false, string audio = "aac", string subtitle = "subrip", string rate = "0/0") =>
         "{\"streams\":["
-        + $"{{\"codec_type\":\"video\",\"codec_name\":\"{codec}\",\"width\":{width},\"height\":{height},\"duration\":\"{seconds.ToString(CultureInfo.InvariantCulture)}\",\"pix_fmt\":\"yuv420p\"}},"
+        + $"{{\"codec_type\":\"video\",\"codec_name\":\"{codec}\",\"width\":{width},\"height\":{height},\"duration\":\"{seconds.ToString(CultureInfo.InvariantCulture)}\",\"pix_fmt\":\"yuv420p\",\"avg_frame_rate\":\"{rate}\"}},"
         + $"{{\"codec_type\":\"audio\",\"codec_name\":\"{audio}\"}},"
         + $"{{\"codec_type\":\"subtitle\",\"codec_name\":\"{subtitle}\"}}],"
         + $"\"format\":{{\"duration\":\"{seconds.ToString(CultureInfo.InvariantCulture)}\""
@@ -163,6 +171,12 @@ internal sealed class FakeTools : IOptimizeTools
 
             var json = ofWork ? OutputJson : SourceJson;
             return json is null ? new ToolResult(1, string.Empty, "Invalid data found when processing input", 1, false) : new ToolResult(0, json, string.Empty, 0, false);
+        }
+
+        if (args.Contains("lavfi") && args.Contains("libx265"))
+        {
+            var says = args[args.IndexOf("-v") + 1] == "warning" ? X265Says : string.Empty;
+            return new ToolResult(X265TestPasses ? 0 : 1, string.Empty, says, says.Length > 0 ? 1 : 0, false);
         }
 
         if (args.Contains("lavfi"))
@@ -218,7 +232,7 @@ internal sealed class FakeTools : IOptimizeTools
         }
 
         DuringEncode?.Invoke();
-        foreach (var line in new[] { "out_time_us=60000000", "progress=continue", "out_time_us=120000000", "progress=end" })
+        foreach (var line in Reports)
         {
             cancellationToken.ThrowIfCancellationRequested();
             onOutput?.Invoke(line);

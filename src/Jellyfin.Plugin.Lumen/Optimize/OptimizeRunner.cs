@@ -511,6 +511,7 @@ public sealed class OptimizeRunner
     {
         var job = new OptimizeJob(plan.Source, plan.Work, settings.Codec, with, source.BitDepth, _host.Threads, settings.Codec, source.VideoOrdinal, source.SubtitleCodecs);
         var reader = new OptimizeProgress();
+        var frames = source.VideoFrames ?? ((source.VideoSeconds ?? source.Seconds) * source.FrameRate);
         var grown = false;
         var off = false;
         var looked = _time.GetTimestamp();
@@ -523,9 +524,9 @@ public sealed class OptimizeRunner
                 line =>
                 {
                     // The encode is most of the work; the decode check takes the rest of the bar.
-                    if (reader.Read(line) is { } seconds && source.Seconds is > 0)
+                    if (reader.ReadShare(line, source.Seconds, frames) is { } share)
                     {
-                        progress(Math.Min(OptimizeActivity.EncodeShare, seconds / source.Seconds.Value * OptimizeActivity.EncodeShare));
+                        progress(share * OptimizeActivity.EncodeShare);
                     }
 
                     // Once it's as big as the original it can't save anything: no reason to finish it. Looked at by
