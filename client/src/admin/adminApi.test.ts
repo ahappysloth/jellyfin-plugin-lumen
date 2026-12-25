@@ -64,3 +64,13 @@ describe('getOptimizePreview', () => {
     expect(await asked()).toBeUndefined();
   });
 });
+
+describe('getOriginalsDue', () => {
+  it('asks for the number of days given', async () => {
+    const jellyfin = client(async () => ({ Count: 2, Size: 9 }));
+    const getUrl = vi.spyOn(jellyfin, 'getUrl');
+
+    await expect(createAdminApi(jellyfin).getOriginalsDue(7)).resolves.toEqual({ Count: 2, Size: 9 });
+    expect(getUrl).toHaveBeenCalledWith('Lumen/Admin/Optimize/Originals/Due', { days: 7 });
+  });
+});

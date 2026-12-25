@@ -316,6 +316,62 @@ public sealed class OptimizeFilesTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NothingIsDeleted_WhenAnotherFileTakesTheOptimizedOnesPlaceOrTheOriginals_AfterItWasRead(bool optimized)
+    {
+        var (record, plan) = Optimized();
+        record = record with { OptimizedPrint = OptimizeFiles.Print(plan.Final) };
+
+        // Smaller still, as a copy that has only begun; or bigger than the optimized file, as an original is.
+        var (taken, size) = optimized ? (plan.Final, 1) : (plan.Original!, 800);
+        OptimizeFiles.PrintedForTests.Value = path =>
+        {
+            if (path == plan.Final)
+            {
+                File.WriteAllBytes(taken, new byte[size]);
+            }
+        };
+        try
+        {
+            Assert.Contains("changed", OptimizeFiles.DeleteOriginal(record), StringComparison.Ordinal);
+        }
+        finally
+        {
+            OptimizeFiles.PrintedForTests.Value = null;
+        }
+
+        Assert.Equal(size, new FileInfo(taken).Length);
+        Assert.True(File.Exists(plan.Original));
+    }
+
+    [Fact]
+    public void AnOriginal_IsKeptWhenTheOptimizedFileGoes_WhileTheOriginalIsBeingRead()
+    {
+        // An upgrade or a delete in the library just then: the original is the only copy left.
+        var (record, plan) = Optimized();
+        record = record with { SourcePrint = OptimizeFiles.Print(plan.Original!), OptimizedPrint = OptimizeFiles.Print(plan.Final) };
+        OptimizeFiles.PrintedForTests.Value = path =>
+        {
+            if (path == plan.Original)
+            {
+                File.Delete(plan.Final);
+            }
+        };
+        try
+        {
+            Assert.Contains("only copy", OptimizeFiles.DeleteOriginal(record), StringComparison.Ordinal);
+        }
+        finally
+        {
+            OptimizeFiles.PrintedForTests.Value = null;
+        }
+
+        Assert.False(File.Exists(plan.Final));
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+    }
+
+    [Theory]
     [InlineData(399)]
     [InlineData(1000)]
     [InlineData(1400)]

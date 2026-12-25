@@ -306,6 +306,12 @@ export interface OptimizeStatus {
 /** An optimizer action: the status after it, or why the server refused it. */
 export type OptimizeAction = { ok: true; status: OptimizeStatus } | { ok: false; errors: string[] };
 
+/** Kept originals already past a number of days. */
+export interface OriginalsDue {
+  Count: number;
+  Size: number;
+}
+
 /** What deleting originals did (OptimizeDeletedDto). */
 export interface OptimizeDeleted {
   Deleted: number;
@@ -406,6 +412,8 @@ export interface AdminApi {
   undoOptimize(id: string): Promise<OptimizeAction>;
   /** Marks a file that failed, saved nothing or was put back to be tried again at the next run. */
   retryOptimize(id: string): Promise<OptimizeAction>;
+  /** The kept originals already older than `days`: what the next run would delete with that number saved. */
+  getOriginalsDue(days: number): Promise<OriginalsDue>;
   /**
    * Deletes every kept original, given the status's `OriginalsSet` for the ones the admin was shown and agreed to.
    * Null when those are no longer the ones kept: nothing was deleted, and the admin is to be asked again.
@@ -578,6 +586,7 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
     stopOptimize: () => optimizeAction('Lumen/Admin/Optimize/Stop'),
     undoOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Undo`),
     retryOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Retry`),
+    getOriginalsDue: (days) => getJson('Lumen/Admin/Optimize/Originals/Due', { days }),
     keepHeldOriginals: () => optimizeAction('Lumen/Admin/Optimize/Originals/Keep'),
     holdReplacedOriginals: async (agreed) =>
       (await client.ajax({

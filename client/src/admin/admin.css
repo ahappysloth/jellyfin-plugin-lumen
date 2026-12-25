@@ -85,6 +85,9 @@
   margin-left: 2px;
 }
 .lmn-admin .lmna-tab {
+  /* Holds the badge's words for screen readers, which are positioned: otherwise the strip can't clip them, and they
+     take the page sideways with them on a phone. */
+  position: relative;
   min-width: 0;
   height: 34px;
   margin: 0;
@@ -110,16 +113,20 @@
   color: inherit;
   font-weight: 600;
 }
-/* Five tabs and Health's badge on one line of a phone: tighter, and where even that is too wide (320 px) the strip
-   scrolls sideways rather than squeezing its labels into each other. */
-@media (max-width: 480px) {
+/* Five tabs and Health's badge on one line of a small window: where that's too wide the strip scrolls sideways rather
+   than squeezing its labels into each other, and on a phone they sit tighter. */
+@media (max-width: 600px) {
   .lmn-admin .lmna-tabs {
     overflow-x: auto;
   }
   .lmn-admin .lmna-tab {
     flex: none;
-    padding: 0 7px;
     white-space: nowrap;
+  }
+}
+@media (max-width: 480px) {
+  .lmn-admin .lmna-tab {
+    padding: 0 7px;
   }
 }
 /* Keyboard and D-pad focus: a ring inside the tab, as on the Dashboard's tabs. */

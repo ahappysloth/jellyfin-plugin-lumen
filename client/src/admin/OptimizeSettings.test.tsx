@@ -603,7 +603,9 @@ describe('OptimizeSettings choices', () => {
 
     fireEvent.click(screen.getByRole('switch', { name: /Optimize my library/ }));
     pick('Encoding method', 'Graphics card');
+    expect(screen.queryByText(/covers originals you already keep/)).toBeNull();
     pick('Originals', 'Delete after 30 days');
+    expect(screen.getByText(/covers originals you already keep/)).toBeInTheDocument();
     pick('Optimized files go', 'In another folder');
     fireEvent.input(screen.getByRole('textbox', { name: 'Folder' }), {
       target: { value: '/media/optimized' },

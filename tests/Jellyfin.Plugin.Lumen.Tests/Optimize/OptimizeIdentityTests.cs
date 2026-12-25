@@ -1024,6 +1024,31 @@ public sealed class OptimizeIdentityTests : IDisposable
     }
 
     [Fact]
+    public void AFilePutInTheOriginalsPlace_WhileTheReplacedFileIsBeingRead_IsNotDeleted()
+    {
+        var (record, plan) = Optimized();
+        TempLibrary.Write(plan.Final, 700, (byte)'U');
+        var seen = OptimizeFiles.ReplacedBy(record)!;
+        OptimizeFiles.PrintedForTests.Value = path =>
+        {
+            if (path == plan.Final)
+            {
+                TempLibrary.Write(plan.Original!, 800, (byte)'X');
+            }
+        };
+        try
+        {
+            Assert.Contains("isn't the original", OptimizeFiles.DeleteOriginal(record, seen), StringComparison.Ordinal);
+        }
+        finally
+        {
+            OptimizeFiles.PrintedForTests.Value = null;
+        }
+
+        Assert.Equal((byte)'X', TempLibrary.First(plan.Original!));
+    }
+
+    [Fact]
     public void TheOriginalOfAFileSinceReplaced_GoesOnlyForTheFileTheAdminWasShown_AndOnlyIfItIsStillTheOriginal()
     {
         var (record, plan) = Optimized();

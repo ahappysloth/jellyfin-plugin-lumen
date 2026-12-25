@@ -76,6 +76,10 @@ public static class OptimizeFiles
     /// refuses it does. Never set outside tests.</summary>
     internal static AsyncLocal<Func<string, bool>?> FlushForTests { get; } = new();
 
+    /// <summary>Seam for tests: told of each file once it was read for its fingerprint, so a test can have another
+    /// program change something at that moment.</summary>
+    internal static AsyncLocal<Action<string>?> PrintedForTests { get; } = new();
+
     /// <summary>A file's bytes as the disk has them now; null when it's missing, empty or can't be read.</summary>
     public static long? ActualSize(string path) => FileStamp.Of(path) is { Size: > 0 } stamp ? stamp.Size : null;
 
@@ -184,6 +188,7 @@ public static class OptimizeFiles
                 }
             }
 
+            PrintedForTests.Value?.Invoke(path);
             return Convert.ToHexString(hash.GetHashAndReset());
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -729,19 +734,22 @@ public static class OptimizeFiles
                 return null;
             }
 
-            if (!IsOptimized(record, record.Final) || OptimizeVerifier.CompareSizes(ActualSize(record.Original!), ActualSize(record.Final)) != SizeVerdict.Smaller)
-            {
-                // Gone from where Lumen put it (the title deleted, or renamed by an upgrade): the original may be the
-                // only copy, so it's never deleted on that. Undo is the way on, and says so here.
-                return File.Exists(record.Final)
-                    ? "The optimized file is changed or no smaller, so its original was kept."
-                    : $"Lumen can't find the optimized file at {record.Final}, so its original may be the only copy and was kept. If that file was moved, renamed or deleted, Undo puts the original back in the library.";
-            }
-
             // As for Undo: a file that isn't shown to be the original isn't Lumen's to delete.
             if (!IsOriginal(record, record.Original!))
             {
                 return $"The file kept at {record.Original} isn't the original as it was, so it was left alone.";
+            }
+
+            // The library's file is looked at last, as in ReplacedProblem: something else may take it away while the
+            // original is being read, and the original would then be the only copy. Both sizes are asked again after
+            // that: a file put in either's place meanwhile isn't the one that was read.
+            if (!IsOptimized(record, record.Final) || ActualSize(record.Original!) != record.SourceSize || ActualSize(record.Final) != record.OptimizedSize || OptimizeVerifier.CompareSizes(record.SourceSize, record.OptimizedSize) != SizeVerdict.Smaller)
+            {
+                // Gone from where Lumen put it (the title deleted, or renamed by an upgrade): the original may be the
+                // only copy, so it's never deleted on that. Undo is the way on, and says so here.
+                return File.Exists(record.Final)
+                    ? "The optimized file is changed or no smaller, or the original changed just now, so the original was kept."
+                    : $"Lumen can't find the optimized file at {record.Final}, so its original may be the only copy and was kept. If that file was moved, renamed or deleted, Undo puts the original back in the library.";
             }
 
             File.Delete(record.Original!);
@@ -791,6 +799,12 @@ public static class OptimizeFiles
             if (ReplacedBy(record) is not { } now)
             {
                 return "There's no other file that can be read where its optimized file was, so its original was kept.";
+            }
+
+            // Reading that file takes a moment, in which another can be put in the original's place.
+            if (ActualSize(record.Original!) != record.SourceSize)
+            {
+                return $"The file kept at {record.Original} isn't the original as it was, so it was left alone.";
             }
 
             return string.Equals(now, seen, StringComparison.Ordinal)

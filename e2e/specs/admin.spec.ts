@@ -90,6 +90,19 @@ test('on a small phone the save bar’s message sits on a line above its buttons
   await expect(devices).toContainText('LG TV (webOS)');
   await devices.getByText('Technical details').first().click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  // The tabs, with Health's badge: wider windows too, where the strip still doesn't fit. The badge stays on one line.
+  const badge = root.locator('.lmna-tab__badge');
+  await expect(badge).toBeVisible();
+  for (const width of [360, 390, 481, 520, 600]) {
+    await page.setViewportSize({ width, height: 640 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    const tab = await badge.evaluate((el) => {
+      const { scrollHeight, clientHeight } = el.closest('[role=tab]')!;
+      return { scrollHeight, clientHeight };
+    });
+    expect(tab.scrollHeight).toBeLessThanOrEqual(tab.clientHeight);
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
   await root.getByRole('tab', { name: 'Settings' }).click();
 
   await moveDown(page, root, 'Continue Watching');

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdminApi, LumenConfig, OptimizeStatus, SectionTypeDef, UpdateStatus } from './adminApi';
 import { AdminApp } from './AdminApp';
@@ -166,6 +166,7 @@ function fakeApi(overrides: Partial<AdminApi> = {}): AdminApi {
     stopOptimize: vi.fn(async () => ({ ok: true as const, status: optimizeIdle })),
     undoOptimize: vi.fn(async () => ({ ok: true as const, status: optimizeIdle })),
     retryOptimize: vi.fn(async () => ({ ok: true as const, status: optimizeIdle })),
+    getOriginalsDue: vi.fn(async () => ({ Count: 0, Size: 0 })),
     deleteOptimizeOriginals: vi.fn(async () => ({ Deleted: 0, Freed: 0, Problems: [] })),
     holdReplacedOriginals: vi.fn(async () => ({ Deleted: 0, Freed: 0, Problems: [] })),
     keepHeldOriginals: vi.fn(async () => ({ ok: false as const, errors: [] })),
@@ -1613,4 +1614,109 @@ it('distinguishes a rejected settings version from a partial update', async () =
   await screen.findByRole('button', { name: 'Subtitles Off' });
   fireEvent.click(screen.getByText('Apply to existing accounts'));
   await screen.findByText(/No accounts were updated/);
+});
+
+describe('AdminApp and the originals a save would have deleted', () => {
+  const GB = 1e9;
+  const on = { OptimizeEnabled: true, OptimizeLibraries: ['lib1'], OptimizeLocation: 'library' };
+  /** The page with these settings saved, one of them changed through the Optimize tab, and Save pressed. */
+  const saveWith = async (
+    saved: Partial<LumenConfig>,
+    change: () => void,
+    overrides: Partial<AdminApi> = {},
+    agree = false,
+  ) => {
+    const api = fakeApi({ getConfig: vi.fn(async () => ({ ...config(), ...saved })), ...overrides });
+    const confirm = vi.fn<(message: string) => boolean>(() => agree);
+    render(<AdminApp api={api} confirm={confirm} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Optimize' }));
+    change();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    return { api, confirm };
+  };
+  const choose = (name: string, option: string) => () => {
+    const panel = screen.getByRole('tabpanel', { name: 'Optimize' });
+    fireEvent.click(within(panel).getByRole('button', { name: new RegExp(`^${name}`) }));
+    fireEvent.click(screen.getByRole('option', { name: option }));
+  };
+  const due = (Count: number) => ({ getOriginalsDue: vi.fn(async () => ({ Count, Size: Count * 9 * GB })) });
+
+  it('says how many already are past the days chosen, and saves nothing unless that is agreed to', async () => {
+    const { api, confirm } = await saveWith(on, choose('Originals', 'Delete after 7 days'), due(3));
+
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(confirm.mock.calls[0]?.[0]).toBe(
+      '3 kept originals are already older than 7 days (27 GB). The next run deletes them, and that can’t be undone: Undo stops working for those files. Save anyway?',
+    );
+    expect(api.getOriginalsDue).toHaveBeenCalledWith(7);
+    // Still there to be saved or discarded.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled();
+    expect(api.saveConfig).not.toHaveBeenCalled();
+  });
+
+  it('saves once agreed to', async () => {
+    const { api } = await saveWith(on, choose('Originals', 'Delete after 7 days'), due(1), true);
+
+    await waitFor(() =>
+      expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({ OptimizeOriginalsDays: 7 })),
+    );
+  });
+
+  it('asks nothing when none is that old', async () => {
+    const { api, confirm } = await saveWith(on, choose('Originals', 'Delete after 7 days'), due(0));
+
+    await waitFor(() => expect(api.saveConfig).toHaveBeenCalled());
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('asks for fewer days, for turning the optimizer on, and for files going back in place of the originals', async () => {
+    const cases: [Partial<LumenConfig>, () => void][] = [
+      [{ ...on, OptimizeOriginalsDays: 30 }, choose('Originals', 'Delete after 7 days')],
+      [
+        { ...on, OptimizeEnabled: false, OptimizeOriginalsDays: 7 },
+        () => fireEvent.click(screen.getByRole('switch', { name: /Optimize my library/ })),
+      ],
+      [
+        { ...on, OptimizeLocation: 'folder', OptimizeFolder: '/media/optimized', OptimizeOriginalsDays: 7 },
+        choose('Optimized files go', 'In place of the originals'),
+      ],
+    ];
+    for (const [saved, change] of cases) {
+      const { api, confirm } = await saveWith(saved, change, due(2));
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+      expect(api.getOriginalsDue).toHaveBeenCalledWith(7);
+      expect(api.saveConfig).not.toHaveBeenCalled();
+      cleanup();
+      sessionStorage.clear();
+    }
+  });
+
+  it('doesn’t ask for more days, for keeping them, or for another setting', async () => {
+    const saved = { ...on, OptimizeOriginalsDays: 30 };
+    for (const change of [
+      choose('Originals', 'Delete after 90 days'),
+      choose('Originals', 'Keep until I delete them'),
+      choose('Encoding method', 'Processor'),
+    ]) {
+      const { api, confirm } = await saveWith(saved, change, due(2));
+      await waitFor(() => expect(api.saveConfig).toHaveBeenCalled());
+      expect(api.getOriginalsDue).not.toHaveBeenCalled();
+      expect(confirm).not.toHaveBeenCalled();
+      cleanup();
+      sessionStorage.clear();
+    }
+  });
+
+  it('still asks when Jellyfin doesn’t say how many there are', async () => {
+    const { api, confirm } = await saveWith(on, choose('Originals', 'Delete after 7 days'), {
+      getOriginalsDue: vi.fn(async () => Promise.reject(new Error('offline'))),
+    });
+
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(confirm.mock.calls[0]?.[0]).toMatch(
+      /couldn’t check which kept originals are already older than 7 days/,
+    );
+    expect(api.saveConfig).not.toHaveBeenCalled();
+  });
 });

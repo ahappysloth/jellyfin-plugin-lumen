@@ -327,6 +327,34 @@ public sealed class OptimizeGuardsTests : IDisposable
     }
 
     [Theory]
+    [InlineData(255, "Input #0, matroska, from 'in.mkv':\nExiting normally, received signal 15.", true)]
+    [InlineData(183, "Error opening input files: Invalid data found when processing input\nExiting normally, received signal 15.", true)]
+    [InlineData(255, "", true)]
+    [InlineData(183, "Error opening input files: Invalid data found when processing input", false)]
+    [InlineData(255, "Input #0, matroska, from 'in.mkv':\nError while decoding stream #0:0", false)]
+    [InlineData(255, "Exiting normally, received signal 15.mkv: Invalid data found when processing input", false)]
+    [InlineData(255, "    title : Exiting normally, received signal 15.\nError while decoding stream #0:0", false)]
+    public async Task AnEncodeCutOffByARestart_HasTheFileTriedAgain_UnlessFfmpegSaysWhatWasWrong(int exit, string printed, bool again)
+    {
+        // Restarting the service asks FFmpeg to stop too, and it can be gone before Jellyfin cancels the run. The same
+        // numbers with only an error are FFmpeg turning the file down.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var film = _h.Film();
+        _h.Tools.EncodeExit = exit;
+        _h.Tools.EncodeErrors = printed;
+
+        var outcome = await Run(film);
+
+        Assert.Equal((OptimizeState.Failed, again), (outcome.Record!.State, outcome.Record.Retry));
+        Assert.Contains(again ? "restarting" : "FFmpeg couldn't encode", outcome.Record.Reason, StringComparison.Ordinal);
+        AssertOriginalInPlace(film);
+    }
+
+    [Theory]
     [InlineData("probe")]
     [InlineData("output probe")]
     [InlineData("count")]

@@ -11,7 +11,7 @@ import { HealthTab } from './health/HealthTab';
 import { useHealth } from './health/useHealth';
 import { HeroSettings } from './HeroSettings';
 import { HomeSectionsSettings } from './HomeSectionsSettings';
-import { optimizeDirty, OptimizeSettings } from './OptimizeSettings';
+import { agreesToDelete, optimizeDirty, OptimizeSettings } from './OptimizeSettings';
 import { OptimizeSummary } from './OptimizeSummary';
 import { PlaybackTab } from './playback/PlaybackTab';
 import { RequestsSettings } from './RequestsSettings';
@@ -61,7 +61,7 @@ export function AdminApp({
   reload,
   savedFor = 2000,
 }: AdminAppProps) {
-  const admin = useAdminConfig(api);
+  const admin = useAdminConfig(api, (next, saved) => agreesToDelete(api, confirm, next, saved));
   // Run when the page opens, so the Health tab can show a badge for problems before it's opened.
   const health = useHealth(api, () => ({
     fetch: api.fetch,

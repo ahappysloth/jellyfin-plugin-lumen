@@ -55,6 +55,42 @@ export function optimizeDirty(config: LumenConfig, saved: LumenConfig | null): b
   return !saved || JSON.stringify(optimizeSettings(config)) !== JSON.stringify(optimizeSettings(saved));
 }
 
+/** After how many days a run deletes originals by itself; Infinity when it never does. */
+function deletesAfter(config: LumenConfig): number {
+  const { enabled, location, days } = optimizeSettings(config);
+  return enabled && location === 'library' && days > 0 ? days : Infinity;
+}
+
+/**
+ * Asked before a save: whether the admin agrees to what it would have the next run delete. The days count from when
+ * each file was optimized, so choosing them, fewer of them, or turning on what makes them count (the optimizer,
+ * optimized files in place of the originals) takes in the originals already kept that long.
+ */
+export async function agreesToDelete(
+  api: AdminApi,
+  confirm: (message: string) => boolean,
+  config: LumenConfig,
+  saved: LumenConfig | null,
+): Promise<boolean> {
+  const days = deletesAfter(config);
+  if (!saved || days >= deletesAfter(saved)) return true;
+  const than = `older than ${formatNumber(days)} ${days === 1 ? 'day' : 'days'}`;
+  let due;
+  try {
+    due = await api.getOriginalsDue(days);
+  } catch {
+    return confirm(
+      `Lumen couldn’t check which kept originals are already ${than}. The next run deletes any that are, and that can’t be undone: Undo stops working for those files. Save anyway?`,
+    );
+  }
+  if (due.Count === 0) return true;
+  const one = due.Count === 1;
+  return confirm(
+    `${formatNumber(due.Count)} kept ${one ? 'original is' : 'originals are'} already ${than} (${formatBytes(due.Size)}). ` +
+      `The next run deletes ${one ? 'it' : 'them'}, and that can’t be undone: Undo stops working for ${one ? 'that file' : 'those files'}. Save anyway?`,
+  );
+}
+
 const CODEC_OPTIONS: { value: Codec; label: string }[] = [
   { value: 'hevc', label: 'HEVC (H.265): smallest files' },
   { value: 'h264', label: 'H.264: plays on everything' },
@@ -458,7 +494,7 @@ export function OptimizeSettings({
   return (
     <Card
       title="Optimize"
-      intro="Re-encodes the videos that would be much smaller, and uses a new file only if it passes its checks and really is smaller. Re-encoding loses some picture quality. Originals are kept until you delete them."
+      intro="Re-encodes the videos that would be much smaller, and uses a new file only if it passes its checks and really is smaller. Re-encoding loses some picture quality. Originals are kept until you delete them, or for the days you choose."
     >
       <div ref={rootRef} class="lmna-optimize">
         <Preview status={preview.value} failed={preview.failed} codec={settings.codec} chosen={chosen} />
@@ -572,7 +608,7 @@ export function OptimizeSettings({
               label="Originals"
               hint={
                 settings.location !== 'folder'
-                  ? 'The original is what Undo puts back. Space is only freed once it’s deleted.'
+                  ? `The original is what Undo puts back. Space is only freed once it’s deleted.${settings.days > 0 ? ' The days count from when each file was optimized, so this covers originals you already keep.' : ''}`
                   : (status?.Totals.OriginalsKept ?? 0) - heldCount > 0
                     ? `In another folder the originals stay in your library, so there’s nothing to delete. The ones kept from before stay until you delete them yourself${heldCount > 0 ? ', apart from those already set to be deleted' : ''}.`
                     : 'In another folder the originals stay in your library, so there’s nothing to delete.'

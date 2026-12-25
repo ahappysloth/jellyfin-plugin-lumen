@@ -481,7 +481,7 @@ public sealed class OptimizeRunner
     }
 
     // Killed outright, the tool gave no account of itself, and what it last printed is only where it had got to.
-    private static string SystemStopped(string what) => $"The system stopped {what}, most often because the server ran short of memory.";
+    private static string SystemStopped(string what) => $"The system stopped {what}, most often because the server ran short of memory or was restarting.";
 
     private static string NoSaving(SizeVerdict verdict) => verdict switch
     {

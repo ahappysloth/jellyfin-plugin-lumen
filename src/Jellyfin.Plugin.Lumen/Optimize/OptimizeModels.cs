@@ -137,6 +137,11 @@ public sealed record OptimizeResultDto(
     bool Retry,
     bool CanRetry);
 
+/// <summary>The kept originals already past a number of days.</summary>
+/// <param name="Count">How many.</param>
+/// <param name="Size">Their bytes.</param>
+public sealed record OptimizeDueDto(int Count, long Size);
+
 /// <summary>What deleting originals did.</summary>
 /// <param name="Deleted">How many were deleted.</param>
 /// <param name="Freed">The bytes that freed.</param>

@@ -68,7 +68,11 @@ export interface AdminConfigState {
  * Loads, edits, saves and resets the plugin configuration. Only the configuration and the section types are needed
  * to show the form; the picker lists are optional, so one failing lookup leaves the rest usable.
  */
-export function useAdminConfig(api: AdminApi) {
+export function useAdminConfig(
+  api: AdminApi,
+  /** Asked before a save is sent, with what would be saved and what is: false leaves the changes unsaved. */
+  agrees: (config: LumenConfig, saved: LumenConfig | null) => Promise<boolean> = async () => true,
+) {
   const [state, setState] = useState<AdminConfigState>({
     config: null,
     savedUrl: null,
@@ -157,6 +161,10 @@ export function useAdminConfig(api: AdminApi) {
     const { config } = state;
     if (!config) return;
     patch({ status: 'saving' });
+    if (!(await agrees(config, state.saved))) {
+      patch({ status: 'ready' });
+      return;
+    }
     let result;
     try {
       result = await api.saveConfig(config);
