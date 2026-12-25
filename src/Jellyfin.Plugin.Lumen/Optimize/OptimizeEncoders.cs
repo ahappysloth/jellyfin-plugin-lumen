@@ -14,7 +14,8 @@ public enum EncoderFamily
 /// <summary>An FFmpeg video encoder, and the render device it needs (VA-API only).</summary>
 /// <param name="Name">FFmpeg's name for it (<c>libx265</c>, <c>hevc_nvenc</c>).</param>
 /// <param name="Device">The render node for VA-API; null for the others.</param>
-public sealed record OptimizeEncoder(string Name, string? Device = null)
+/// <param name="Pool">The most worker threads to tell x265 to start; 0 leaves it to x265.</param>
+public sealed record OptimizeEncoder(string Name, string? Device = null, int Pool = 0)
 {
     public EncoderFamily Family => OptimizeEncoders.FamilyOf(Name);
 
@@ -42,7 +43,13 @@ public static class OptimizeEncoders
     /// <summary>The render node VA-API uses when Jellyfin names none.</summary>
     public const string DefaultRenderDevice = "/dev/dri/renderD128";
 
-    public static OptimizeEncoder Software(string codec) => new(codec == OptimizeSettings.H264 ? "libx264" : "libx265");
+    /// <summary>x265's name in FFmpeg.</summary>
+    public const string X265 = "libx265";
+
+    // x265's own words (at warning level) for having started no worker threads.
+    private const string NoPool = "No thread pool allocated";
+
+    public static OptimizeEncoder Software(string codec) => new(codec == OptimizeSettings.H264 ? "libx264" : X265);
 
     /// <summary>The hardware encoder for a codec under Jellyfin's hardware acceleration setting; null when it has none
     /// Lumen can drive (off, V4L2, Rockchip).</summary>
@@ -110,9 +117,11 @@ public static class OptimizeEncoders
     /// A tiny throwaway encode that shows a hardware encoder really works here, not merely that FFmpeg lists it: a few
     /// frames of black to the null muxer, with the same device set-up a real job uses.
     /// </summary>
-    public static IReadOnlyList<string> ProbeCommand(OptimizeEncoder encoder)
+    /// <param name="encoder">The encoder to try.</param>
+    /// <param name="level">How much FFmpeg says of it: <c>error</c>, or <c>warning</c> for <see cref="LacksPool"/>.</param>
+    public static IReadOnlyList<string> ProbeCommand(OptimizeEncoder encoder, string level = "error")
     {
-        var args = new List<string> { "-hide_banner", "-nostdin", "-v", "error" };
+        var args = new List<string> { "-hide_banner", "-nostdin", "-v", level };
         AppendDeviceInit(args, encoder);
 
         // 320x240 clears every encoder's minimum picture size (NVENC rejects very small frames).
@@ -125,6 +134,13 @@ public static class OptimizeEncoders
         args.AddRange(["-c:v", encoder.Name, "-f", "null", "-"]);
         return args;
     }
+
+    /// <summary>
+    /// Whether a test encode shows x265 working without its pool of worker threads. It sizes the pool by the
+    /// processor layout the system describes, and in a container that describes none it starts no pool at all: the
+    /// encode still works, on two or so cores however many there are. Told a number, it starts the pool.
+    /// </summary>
+    public static bool LacksPool(ToolResult test) => test.Ok && test.Errors.Contains(NoPool, StringComparison.Ordinal);
 
     /// <summary>What a hardware encoder needs before the input: its device.</summary>
     internal static void AppendDeviceInit(List<string> args, OptimizeEncoder encoder)

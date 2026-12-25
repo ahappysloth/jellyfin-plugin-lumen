@@ -67,7 +67,7 @@ public sealed class OptimizeServiceTests : IDisposable
 
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
-        Assert.Empty(_h.Tools.Calls);
+        Assert.DoesNotContain(_h.Tools.Calls, c => c.Any(a => a.Contains(_h.Library.Root, StringComparison.Ordinal)));
         Assert.Empty(_h.Journal.All());
         Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
         Assert.False(Directory.Exists(Path.Combine(_h.Library.Root, ".lumen")));
@@ -317,6 +317,87 @@ public sealed class OptimizeServiceTests : IDisposable
         var choice = await _h.Service.ChooseEncoderAsync(TempLibrary.InLibrary with { Encoder = OptimizeSettings.EncoderSoftware }, CancellationToken.None);
 
         Assert.Equal("libx265", choice.Encoder!.Name);
+        Assert.DoesNotContain(_h.Tools.Calls, c => c.Contains("hevc_nvenc"));
+    }
+
+    // Jellyfin's own limit on encoding threads (0 is none) holds, and so does the number of processors there are.
+    [Theory]
+    [InlineData(0, null, 18)]
+    [InlineData(6, "6", 6)]
+    [InlineData(64, "16", 18)]
+    public async Task X265_WithoutItsWorkerThreads_IsToldHowManyToStart(int limit, string? threads, int pool)
+    {
+        _h.Film();
+        _h.Service.Processors = 18;
+        _h.Host.Threads = limit;
+        _h.Tools.X265Says = "x265 [warning]: No thread pool allocated, --wpp disabled\nx265 [warning]: No thread pool allocated, --lookahead-slices disabled";
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        var encode = _h.Tools.Calls.Single(c => c.Contains("-progress") && c.Contains("libx265")).ToList();
+        Assert.Equal($"pools={pool}", encode[encode.IndexOf("-x265-params") + 1]);
+        Assert.Equal(threads, encode.Contains("-threads") ? encode[encode.IndexOf("-threads") + 1] : null);
+    }
+
+    // Lowered, raised and taken away.
+    [Theory]
+    [InlineData(0, 4, null, 18, "4", 4)]
+    [InlineData(4, 8, "4", 4, "8", 8)]
+    [InlineData(4, 0, "4", 4, null, 18)]
+    public async Task ALimitOnThreadsChangedDuringARun_HoldsFromTheNextFile(int first, int then, string? firstThreads, int firstPool, string? thenThreads, int thenPool)
+    {
+        _h.Film("One");
+        _h.Film("Two");
+        _h.Service.Processors = 18;
+        _h.Host.Threads = first;
+        _h.Tools.X265Says = "x265 [warning]: No thread pool allocated, --wpp disabled";
+        _h.Tools.DuringEncode = () => _h.Host.Threads = then;
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        var encodes = _h.Tools.Calls.Where(c => c.Contains("-x265-params")).Select(c => (After(c, "-threads"), After(c, "-x265-params")));
+        Assert.Equal([(firstThreads, $"pools={firstPool}"), (thenThreads, $"pools={thenPool}")], encodes);
+
+        static string? After(IReadOnlyList<string> args, string option) => args.SkipWhile(a => a != option).Skip(1).FirstOrDefault();
+    }
+
+    [Fact]
+    public async Task X265_WhoseTestFails_IsLeftToItself()
+    {
+        _h.Service.Processors = 18;
+        _h.Tools.X265Says = "x265 [warning]: No thread pool allocated, --wpp disabled";
+        _h.Tools.X265TestPasses = false;
+
+        var choice = await _h.Service.ChooseEncoderAsync(TempLibrary.InLibrary with { Encoder = OptimizeSettings.EncoderSoftware }, CancellationToken.None);
+
+        Assert.Equal(new OptimizeEncoder("libx265"), choice.Encoder);
+    }
+
+    [Fact]
+    public async Task X265_ThatStartsItsOwnWorkerThreads_IsLeftToIt()
+    {
+        _h.Film();
+        _h.Tools.X265Says = "x265 [warning]: Source height < 720p; disabling lookahead-slices";
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Single(_h.Tools.Encodes);
+        Assert.DoesNotContain(_h.Tools.Calls, c => c.Contains("-x265-params"));
+    }
+
+    [Fact]
+    public async Task TheWorkerThreads_AreX265sAlone()
+    {
+        _h.Host.HardwareAcceleration = "nvenc";
+        _h.Service.Processors = 8;
+        _h.Tools.X265Says = "x265 [warning]: No thread pool allocated, --wpp disabled";
+
+        var card = await _h.Service.ChooseEncoderAsync(TempLibrary.InLibrary, CancellationToken.None);
+        _h.Tools.Calls.Clear();
+        var h264 = await _h.Service.ChooseEncoderAsync(TempLibrary.InLibrary with { Codec = OptimizeSettings.H264, Encoder = OptimizeSettings.EncoderSoftware }, CancellationToken.None);
+
+        Assert.Equal((0, 8), (card.Encoder!.Pool, card.Fallback!.Pool));
+        Assert.Equal(new OptimizeEncoder("libx264"), h264.Encoder);
         Assert.Empty(_h.Tools.Calls);
     }
 

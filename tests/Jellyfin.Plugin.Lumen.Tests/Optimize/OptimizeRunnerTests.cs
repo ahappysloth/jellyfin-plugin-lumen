@@ -212,6 +212,22 @@ public sealed class OptimizeRunnerTests : IDisposable
         Assert.Equal(["hevc_nvenc", "libx265"], _h.Tools.Encodes);
     }
 
+    // As with cover art among its streams. The film has 2,880 frames: 120 s at 24 a second, or as many as it says itself,
+    // which counts for more than a rate that says otherwise.
+    [Theory]
+    [InlineData("\"avg_frame_rate\":\"24/1\"")]
+    [InlineData("\"avg_frame_rate\":\"25/1\",\"nb_frames\":\"2880\"")]
+    public async Task AFileFfmpegGivesNoPositionFor_IsFollowedByItsFrames(string video)
+    {
+        var film = _h.Film();
+        _h.Tools.SourceJson = FakeTools.Json("h264").Replace("\"avg_frame_rate\":\"0/0\"", video, StringComparison.Ordinal);
+        _h.Tools.Reports = ["frame=720", "out_time=N/A", "progress=continue", "frame=1440", "out_time=N/A", "progress=continue"];
+
+        await Run(film);
+
+        Assert.Equal([OptimizeActivity.EncodeShare / 4, OptimizeActivity.EncodeShare / 2, OptimizeActivity.EncodeShare], _progress.Where(p => p > 0).Take(3));
+    }
+
     [Fact]
     public async Task StoppingMidEncode_LeavesTheOriginalAlone_AndNotesTheFileToComeBackTo()
     {

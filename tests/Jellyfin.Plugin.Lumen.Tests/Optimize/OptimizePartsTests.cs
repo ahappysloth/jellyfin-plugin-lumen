@@ -1,3 +1,4 @@
+using System.Globalization;
 using Jellyfin.Plugin.Lumen.Optimize;
 using Xunit;
 
@@ -321,6 +322,78 @@ public class OptimizePartsTests
         Assert.Equal((61.5, null), (matroska.VideoSeconds, matroska.VideoFrames));
     }
 
+    // What FFmpeg really prints: with a cover among the streams it gives no position at all, and with sparse subtitles
+    // one that's far behind the video.
+    [Theory]
+    [InlineData("out_time=N/A", "frame=600", 100d, 2400d, 0.25)]
+    [InlineData("out_time=00:00:02.000000", "frame=600", 100d, 2400d, 0.25)]
+    [InlineData("out_time=00:00:50.000000", "frame=600", 100d, 2400d, 0.5)]
+    [InlineData("out_time=00:00:50.000000", "frame=600", 100d, null, 0.5)]
+    [InlineData("out_time=00:00:50.000000", "frame=600", null, 2400d, 0.25)]
+    [InlineData("out_time=N/A", "frame=2500", 100d, 2400d, 1d)]
+    [InlineData("out_time=N/A", "frame=0", 100d, 2400d, 0d)]
+    [InlineData("out_time=N/A", "frame=600", 100d, null, null)]
+    [InlineData("out_time=N/A", "frame=N/A", 100d, 2400d, null)]
+    public void AnEncodesShare_IsTheFurtherOfItsPositionAndItsFrames(string position, string frame, double? seconds, double? frames, double? share)
+    {
+        var progress = new OptimizeProgress();
+
+        Assert.Null(progress.ReadShare(frame, seconds, frames));
+        Assert.Null(progress.ReadShare(position, seconds, frames));
+        Assert.Equal(share, progress.ReadShare("progress=continue", seconds, frames));
+        Assert.Null(progress.ReadShare(frame, seconds, frames));
+    }
+
+    // x265 alone refuses to start when told more than 16.
+    [Theory]
+    [InlineData("libx265", "16")]
+    [InlineData("libx264", "64")]
+    [InlineData("hevc_nvenc", "64")]
+    public void TheLimitOnThreads_IsHeldDownForX265Alone(string encoder, string threads)
+    {
+        var args = OptimizeCommand.Build(new OptimizeJob("/m/in.mkv", "/m/out.mkv", "hevc", new OptimizeEncoder(encoder), 8, 64, "hevc")).ToList();
+
+        Assert.Equal(threads, args[args.IndexOf("-threads") + 1]);
+    }
+
+    // Halfway by the clock, a file that says 12 frames a second and has 24 has used up the frames it said it had.
+    [Fact]
+    public void AnEncodesShare_GoesByItsPosition_OnceItsFramesRunPastTheirTotal()
+    {
+        var progress = new OptimizeProgress();
+
+        Assert.Equal([0.5, 1, 1, 0.52, 0.75], Shares(progress, 100, 1200, ("25", "600"), ("50", "1200"), ("51", "1224"), ("52", "1248"), ("75", "1800")));
+    }
+
+    [Fact]
+    public void AnEncodesShare_NeverGoesBack_WhenABlockLeavesItsPositionOut()
+    {
+        var progress = new OptimizeProgress();
+
+        Assert.Equal([0.5, 0.5, 0.6], Shares(progress, 100, 2400, ("50", "600"), ("N/A", "624"), ("60", "648")));
+    }
+
+    [Fact]
+    public void AnEncodesShare_StaysFull_WhenItsFramesRunOverAndThereIsNoPosition()
+    {
+        var progress = new OptimizeProgress();
+
+        Assert.Equal([1, 1], Shares(progress, 100, 1200, ("N/A", "1200"), ("N/A", "1800")));
+    }
+
+    [Theory]
+    [InlineData("24000/1001", 23.976)]
+    [InlineData("25/1", 25d)]
+    [InlineData("0/0", null)]
+    [InlineData("25", null)]
+    [InlineData("x/1", null)]
+    public void Probe_ReadsTheVideosFrameRate(string rate, double? expected)
+    {
+        var facts = OptimizeProbe.Parse(FakeTools.Json("h264", rate: rate))!;
+
+        Assert.Equal(expected, facts.FrameRate is { } r ? Math.Round(r, 3) : null);
+    }
+
     [Fact]
     public void Progress_CountsTheFramesOfEachWholeBlock()
     {
@@ -436,4 +509,12 @@ public class OptimizePartsTests
     {
         Assert.Equal("/media/movies/4k", OptimizePaths.Root("/media/movies/4k/Heat.mkv", ["/media/movies", "/media/movies/4k"]));
     }
+
+    private static double[] Shares(OptimizeProgress progress, double seconds, double frames, params (string Second, string Frame)[] blocks) =>
+        [.. blocks.Select(b =>
+        {
+            progress.ReadShare($"frame={b.Frame}", seconds, frames);
+            progress.ReadShare(b.Second == "N/A" ? "out_time=N/A" : $"out_time={TimeSpan.FromSeconds(int.Parse(b.Second, CultureInfo.InvariantCulture)):c}", seconds, frames);
+            return Math.Round(progress.ReadShare("progress=continue", seconds, frames)!.Value, 4);
+        })];
 }

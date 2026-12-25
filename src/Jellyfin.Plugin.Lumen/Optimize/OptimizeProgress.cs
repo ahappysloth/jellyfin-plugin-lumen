@@ -8,20 +8,65 @@ namespace Jellyfin.Plugin.Lumen.Optimize;
 /// fields are then forgotten, so half a block never reuses the last one's numbers. Unknown keys and malformed values are
 /// ignored.
 /// <para>Adapted from Optimisarr's <c>FfmpegProgressProtocolParser</c> (GPL-3.0; see LICENSES/optimisarr.txt), reduced
-/// to the position, which is all Lumen shows, and the count of video frames, which it checks.</para>
+/// to the position and the count of video frames.</para>
 /// </summary>
 public sealed class OptimizeProgress
 {
+    // Past the expected total by more than rounding explains, the total was wrong.
+    private const double Overrun = 1.02;
+
     private double? _timestamp;
     private double? _microseconds;
     private long? _frame;
+    private bool _ended;
+    private double _furthest;
+    private bool _totalWrong;
 
     /// <summary>Gets the video frames written so far, as of the last whole block; null before FFmpeg has said.</summary>
     public long? Frames { get; private set; }
 
+    /// <summary>
+    /// How much of an encode is done, 0 to 1, at the end of a block; null for any other line, and when there's
+    /// nothing to go by.
+    /// <para>FFmpeg's position is that of the stream furthest behind, so a cover, or a subtitle track with nothing to
+    /// say for a while, holds it back or leaves it out altogether. The count of frames is the first video stream's
+    /// alone: the film's, unless a cover comes before it, and then neither number moves. Whichever is further along is
+    /// taken, and it never goes back, except once: frames running past their expected total show that the file
+    /// understates its frame rate, and from there the position is all there is to go by.</para>
+    /// </summary>
+    /// <param name="line">The line FFmpeg printed.</param>
+    /// <param name="seconds">How long the file runs, when known.</param>
+    /// <param name="frames">About how many frames of video it has, when known.</param>
+    public double? ReadShare(string line, double? seconds, double? frames)
+    {
+        var at = Read(line);
+        if (!_ended)
+        {
+            return null;
+        }
+
+        double? byTime = seconds > 0 ? at / seconds : null;
+        double? byFrames = frames > 0 && !_totalWrong ? Frames / frames : null;
+        if (byFrames > Overrun && byTime is not null)
+        {
+            _totalWrong = true;
+            _furthest = 0;
+            byFrames = null;
+        }
+
+        if (byTime is null && byFrames is null)
+        {
+            return null;
+        }
+
+        _furthest = Math.Clamp(Math.Max(byTime ?? 0, byFrames ?? 0), _furthest, 1);
+        return _furthest;
+    }
+
     /// <summary>The seconds of output written so far, at the end of a block; null for any other line.</summary>
     public double? Read(string line)
     {
+        _ended = false;
         var separator = line.IndexOf('=', StringComparison.Ordinal);
         if (separator < 0)
         {
@@ -51,6 +96,7 @@ public sealed class OptimizeProgress
                 _timestamp = null;
                 _microseconds = null;
                 _frame = null;
+                _ended = true;
                 return seconds;
         }
 

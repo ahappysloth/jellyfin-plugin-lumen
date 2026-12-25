@@ -67,6 +67,9 @@ public sealed class OptimizeService
     /// <summary>Seam for tests, whose made-up files are a few bytes: the smallest file a run takes on.</summary>
     internal long MinSize { get; set; } = OptimizeRules.MinSize;
 
+    /// <summary>Gets or sets how many processors Jellyfin may use, a container's limit included; a test sets its own.</summary>
+    internal int Processors { get; set; } = Environment.ProcessorCount;
+
     /// <summary>What the optimizer is doing and has done.</summary>
     /// <param name="all">Whether to list every result that can still be undone or tried again, however old, and not
     /// just the latest results.</param>
@@ -495,7 +498,22 @@ public sealed class OptimizeService
         var works = hardware is not null
             && _host.HasEncoder(hardware.Name)
             && (await _tools.RunAsync(ffmpeg, OptimizeEncoders.ProbeCommand(hardware), null, EncoderTestLimit, cancellationToken).ConfigureAwait(false)).Ok;
-        return OptimizeEncoders.Choose(settings.Codec, settings.Encoder, hardware, works, _host.HasEncoder(OptimizeEncoders.Software(settings.Codec).Name));
+        var choice = OptimizeEncoders.Choose(settings.Codec, settings.Encoder, hardware, works, _host.HasEncoder(OptimizeEncoders.Software(settings.Codec).Name));
+        if (choice.Encoder?.Name != OptimizeEncoders.X265 && choice.Fallback?.Name != OptimizeEncoders.X265)
+        {
+            return choice;
+        }
+
+        var test = await _tools.RunAsync(ffmpeg, OptimizeEncoders.ProbeCommand(new OptimizeEncoder(OptimizeEncoders.X265), "warning"), null, EncoderTestLimit, cancellationToken).ConfigureAwait(false);
+        if (!OptimizeEncoders.LacksPool(test))
+        {
+            return choice;
+        }
+
+        // As many as x265 would have started itself. Jellyfin's own limit on encoding threads is applied file by file.
+        return choice with { Encoder = Pooled(choice.Encoder), Fallback = Pooled(choice.Fallback) };
+
+        OptimizeEncoder? Pooled(OptimizeEncoder? encoder) => encoder?.Name == OptimizeEncoders.X265 ? encoder with { Pool = Processors } : encoder;
     }
 
     private static string? Summary(int optimized, int noSaving, int failed, int passedOver)

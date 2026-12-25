@@ -33,6 +33,10 @@ public sealed record MediaFacts(
     /// <summary>Gets the main video stream's frame count, where the container keeps one; null when it doesn't.</summary>
     public long? VideoFrames { get; init; }
 
+    /// <summary>Gets the main video stream's average frames a second; null when ffprobe doesn't say. Good enough to
+    /// show how far an encode has got, not to check a file by.</summary>
+    public double? FrameRate { get; init; }
+
     /// <summary>Gets each subtitle track's codec, in order.</summary>
     public IReadOnlyList<string> SubtitleCodecs { get; init; } = [];
 
@@ -70,6 +74,7 @@ public static partial class OptimizeProbe
             int videoStreams = 0, videoOrdinal = 0;
             double? videoSeconds = null;
             long? videoFrames = null;
+            double? frameRate = null;
             bool interlaced = false, hdr = false;
             foreach (var stream in streams.EnumerateArray())
             {
@@ -85,6 +90,7 @@ public static partial class OptimizeProbe
                         bitDepth = Depth(Text(stream, "pix_fmt"), Number(stream, "bits_per_raw_sample"));
                         videoSeconds = Seconds(Text(stream, "duration")) ?? Clock(Tag(stream, "DURATION"));
                         videoFrames = long.TryParse(Text(stream, "nb_frames"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var frames) && frames > 0 ? frames : null;
+                        frameRate = Rate(Text(stream, "avg_frame_rate"));
                         interlaced = Text(stream, "field_order") is "tt" or "bb" or "tb" or "bt";
                         hdr = Text(stream, "color_transfer") is "smpte2084" or "arib-std-b67" || HdrSideData(stream);
                         break;
@@ -123,6 +129,7 @@ public static partial class OptimizeProbe
                 VideoOrdinal = videoOrdinal,
                 VideoSeconds = videoSeconds,
                 VideoFrames = videoFrames,
+                FrameRate = frameRate,
                 SubtitleCodecs = subtitles,
                 Interlaced = interlaced,
                 Hdr = hdr,
@@ -178,6 +185,13 @@ public static partial class OptimizeProbe
 
     private static double? Seconds(string? text) =>
         double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d) && d > 0 ? d : null;
+
+    /// <summary>ffprobe gives a rate as a fraction: <c>24000/1001</c>, or <c>0/0</c> when it has none.</summary>
+    private static double? Rate(string? text)
+    {
+        var parts = text?.Split('/');
+        return parts is { Length: 2 } && Seconds(parts[0]) is { } frames && Seconds(parts[1]) is { } per ? frames / per : null;
+    }
 
     /// <summary>Matroska keeps a stream's length as a tag, written as a clock time: <c>01:58:03.120000000</c>.</summary>
     private static double? Clock(string? text)

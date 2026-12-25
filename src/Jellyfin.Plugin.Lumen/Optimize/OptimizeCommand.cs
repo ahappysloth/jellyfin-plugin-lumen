@@ -60,6 +60,10 @@ public static class OptimizeCommand
     /// <summary>VideoToolbox gives a 12-frame GOP unless told otherwise; this is FFmpeg's usual default.</summary>
     private const string VideoToolboxKeyframes = "250";
 
+    /// <summary>The most x265 takes from <c>-threads</c>, which sets how many frames it works on at once: told more,
+    /// it refuses to start.</summary>
+    private const int X265MostFrames = 16;
+
     /// <summary>Subtitle formats MP4 keeps as they are.</summary>
     private static readonly string[] Mp4Subtitles = ["mov_text", "dvd_subtitle"];
 
@@ -130,7 +134,8 @@ public static class OptimizeCommand
         if (job.Threads > 0)
         {
             // After the input, so it limits the encoder: before it, it would only limit decoding.
-            args.AddRange(["-threads", job.Threads.ToString(CultureInfo.InvariantCulture)]);
+            var threads = job.Encoder.Name == OptimizeEncoders.X265 ? Math.Min(job.Threads, X265MostFrames) : job.Threads;
+            args.AddRange(["-threads", threads.ToString(CultureInfo.InvariantCulture)]);
         }
 
         // Copy everything, then re-encode only the main video: cover art and posters are extra video streams, and a
@@ -144,6 +149,13 @@ public static class OptimizeCommand
 
         args.AddRange([$"-c:{video}", job.Encoder.Name]);
         AppendQuality(args, family, Quality(job.Codec, job.Encoder));
+        if (job.Encoder.Pool > 0)
+        {
+            // The limit is Jellyfin's as this file starts, which may not be what it was when the run did.
+            var pool = job.Threads > 0 ? Math.Min(job.Threads, job.Encoder.Pool) : job.Encoder.Pool;
+            args.AddRange(["-x265-params", "pools=" + pool.ToString(CultureInfo.InvariantCulture)]);
+        }
+
         if (family == EncoderFamily.VideoToolbox)
         {
             args.AddRange(["-g", VideoToolboxKeyframes]);
