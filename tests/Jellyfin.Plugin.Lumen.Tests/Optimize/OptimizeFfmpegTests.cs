@@ -47,6 +47,45 @@ public sealed class OptimizeFfmpegTests : IDisposable
 
         Assert.Equal((ToolResult.KilledExit, true, true), (killed.ExitCode, killed.Killed, killed.Unrun));
         Assert.Equal((1, false, false), (failed.ExitCode, failed.Killed, failed.Unrun));
+
+        // Asked to stop, as a service manager asks everything it runs when Jellyfin is restarted: ffprobe just ends,
+        // and FFmpeg leaves with a number of its own, saying nothing. With an error to show for it, that same number
+        // is FFmpeg's word on the file.
+        var stopped = await _tools.RunAsync("/bin/sh", ["-c", "kill -TERM $$"], null, Limit, CancellationToken.None);
+        var ffmpegStopped = await _tools.RunAsync("/bin/sh", ["-c", "exit 255"], null, Limit, CancellationToken.None);
+        var refused = await _tools.RunAsync("/bin/sh", ["-c", "echo Operation not permitted >&2; exit 255"], null, Limit, CancellationToken.None);
+
+        Assert.Equal((ToolResult.StoppedExit, true, true), (stopped.ExitCode, stopped.Killed, stopped.Unrun));
+        Assert.Equal((ToolResult.FfmpegStoppedExit, true, true), (ffmpegStopped.ExitCode, ffmpegStopped.Killed, ffmpegStopped.Unrun));
+        Assert.Equal((ToolResult.FfmpegStoppedExit, false, false), (refused.ExitCode, refused.Killed, refused.Unrun));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARealFfmpegAskedToStop_ReadsAsStopped_NotAsRefusingTheFile(bool encode)
+    {
+        if (OperatingSystem.IsWindows() || await Clip(".mkv", "-qp", "0") is not { } film)
+        {
+            return;
+        }
+
+        // The arguments a run gives it, which say how much it prints; only the clip is played over and over, at its own
+        // speed, so it's still at work when the signal comes.
+        var args = (encode
+            ? OptimizeCommand.Build(new OptimizeJob(film.Path!, Path.Combine(_library.Base, "out.mkv"), "hevc", new OptimizeEncoder("libx265"), 8, 0, "hevc"))
+            : OptimizeCommand.DecodeCheck(film.Path!)).ToList();
+        args.InsertRange(args.IndexOf("-i"), ["-stream_loop", "-1", "-re"]);
+
+        // The signal is sent once FFmpeg says it's under way: before that it hasn't yet taken signals over.
+        var stopped = await _tools.RunAsync(
+            "/bin/sh",
+            ["-c", "out=$1; shift; \"$0\" \"$@\" > \"$out\" & p=$!; while kill -0 $p && ! grep -qs progress=continue \"$out\"; do sleep 0.05; done; kill -TERM $p; wait $p", Ffmpeg!, Path.Combine(_library.Base, "progress"), .. args],
+            null,
+            Limit,
+            CancellationToken.None);
+
+        Assert.Equal((ToolResult.FfmpegStoppedExit, true, encode), (stopped.ExitCode, stopped.Killed, stopped.ErrorLines > 0));
     }
 
     [Theory]

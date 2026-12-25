@@ -140,6 +140,35 @@ public sealed class OptimizeService
                 .ToList());
     }
 
+    /// <summary>How many kept originals are already past a number of days, and their bytes: what the next run would
+    /// delete with that number saved, for the admin to be asked before it is. An original that would be kept all the same
+    /// (its file has since changed, say) is counted: that's only known by reading the files. Null when the history
+    /// can't be read: there may be any number.</summary>
+    /// <param name="days">The days originals would be kept.</param>
+    public OptimizeDueDto? OriginalsDue(int days)
+    {
+        if (!_journal.Usable)
+        {
+            return null;
+        }
+
+        var now = _time.GetUtcNow();
+        var kept = Math.Clamp(days, 1, OptimizeSettings.MaxOriginalsDays);
+        var due = _journal.All().Where(Due).ToList();
+        return new OptimizeDueDto(due.Count, due.Sum(r => r.SourceSize));
+
+        // A run puts records right first, and then deletes by age. One on record as deleted that is there again was
+        // only out of reach (OptimizeFiles.Reconcile), and an interrupted Undo that can't put the original back
+        // leaves it kept, optimized as long ago as before (OptimizeFiles.RecoverUndo).
+        bool Due(OptimizeRecord record)
+        {
+            var settled = record.Undoing || record.OriginalDeletedAt is not null
+                ? record with { Undoing = false, OriginalDeletedAt = null, ReplacedSeen = null }
+                : record;
+            return PastDays(settled, kept, now) && (record.OriginalDeletedAt is null || File.Exists(record.Original));
+        }
+    }
+
     /// <summary>
     /// One run: put right anything interrupted, delete originals past the days the admin chose, then optimize the
     /// rules' candidates one at a time, the most to save first, waiting while anyone is watching. With the optimizer
@@ -542,6 +571,11 @@ public sealed class OptimizeService
         return string.Join(", ", parts) + ".";
     }
 
+    // Counted from when the file was optimized, so days chosen later cover the originals kept before that too. One held
+    // to be deleted goes by its own day, and one kept after all stays until that day is over, as the admin was told.
+    private static bool PastDays(OptimizeRecord record, int days, DateTimeOffset now) =>
+        record.OriginalKept && !record.Held && !(record.OriginalDueAt > now) && record.At <= now.AddDays(-days);
+
     private static bool Undoable(OptimizeRecord record) =>
         record.State == OptimizeState.Done && (record.Original is null || record.OriginalKept || record.Undoing);
 
@@ -596,7 +630,6 @@ public sealed class OptimizeService
         if (settings.OriginalsDays > 0 && settings.Location == OptimizeSettings.InLibrary)
         {
             var now = _time.GetUtcNow();
-            var cutoff = now.AddDays(-settings.OriginalsDays);
             var problems = new List<string>();
             lock (OptimizeFiles.Gate)
             {
@@ -605,7 +638,7 @@ public sealed class OptimizeService
                 // Nor any once the days were changed, optimized files sent to another folder, or the optimizer turned
                 // off, and that saved: asked before each one, since the ones before it can take a while.
                 DeleteOriginals(
-                    _journal.All().Where(r => r.OriginalKept && !r.Held && !(r.OriginalDueAt > now) && !keptAfterAll.Contains(r.Id) && r.At <= cutoff).ToList(),
+                    _journal.All().Where(r => PastDays(r, settings.OriginalsDays, now) && !keptAfterAll.Contains(r.Id)).ToList(),
                     problems,
                     cancellationToken,
                     still: () => OptimizeSettings.From(_config.Current) is { Enabled: true, Location: OptimizeSettings.InLibrary } saved && saved.OriginalsDays == settings.OriginalsDays);

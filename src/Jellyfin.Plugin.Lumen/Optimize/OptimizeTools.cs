@@ -20,7 +20,8 @@ public interface IOptimizeTools
 /// <param name="ExitCode">The program's exit code; <see cref="NotRun"/> when it didn't start or was stopped.</param>
 /// <param name="Output">What it printed (empty when the lines went to a reader instead).</param>
 /// <param name="Errors">The last of what it printed as errors.</param>
-/// <param name="ErrorLines">How many lines of errors it printed.</param>
+/// <param name="ErrorLines">How many lines it printed as errors: with an encode, which isn't told to print errors
+/// only, that's also what it says of itself.</param>
 /// <param name="Stalled">Whether it was stopped for printing nothing for too long.</param>
 public sealed record ToolResult(int ExitCode, string Output, string Errors, int ErrorLines, bool Stalled)
 {
@@ -34,10 +35,22 @@ public sealed record ToolResult(int ExitCode, string Output, string Errors, int 
     /// kind.</summary>
     public const int KilledExit = 137;
 
+    /// <summary>The same for a program that was asked to stop, SIGTERM: what a service manager sends everything it
+    /// runs as Jellyfin is restarted, which can reach FFmpeg before Jellyfin has stopped it itself.</summary>
+    public const int StoppedExit = 143;
+
+    /// <summary>FFmpeg's own exit code when it was asked to stop (SIGTERM or SIGINT) part-way: it ends its file and
+    /// leaves. It can end on this number for an error of its own too, so here it counts only with nothing printed, as
+    /// where it was told to print errors only. Otherwise it says that it was asked, whatever number it ends on: asked
+    /// while still opening its input, it's that of a file it can't read.</summary>
+    public const int FfmpegStoppedExit = 255;
+
+    private const string FfmpegStoppedLine = "Exiting normally, received signal ";
+
     public bool Ok => ExitCode == 0 && !Stalled;
 
-    /// <summary>Gets a value indicating whether something outside Lumen killed it part-way.</summary>
-    public bool Killed => ExitCode == KilledExit && !OperatingSystem.IsWindows();
+    /// <summary>Gets a value indicating whether something outside Lumen killed it, or had it stop, part-way.</summary>
+    public bool Killed => (ExitCode is KilledExit or StoppedExit || (ExitCode == FfmpegStoppedExit && ErrorLines == 0) || (ExitCode != 0 && SaysStopped)) && !OperatingSystem.IsWindows();
 
     /// <summary>Gets a value indicating whether it never got to do its work: it didn't start, hung, was killed by the
     /// system, or what it printed couldn't be read to the end. That says nothing about the file it was given.</summary>
@@ -52,6 +65,11 @@ public sealed record ToolResult(int ExitCode, string Output, string Errors, int 
             return line.Length > 300 ? line[..300] : line;
         }
     }
+
+    /// <summary>Gets a value indicating whether FFmpeg said it was asked to stop: a line of its own, so not one that
+    /// only quotes a file's name or tags.</summary>
+    private bool SaysStopped => Errors.Split('\n').Any(line =>
+        line.StartsWith(FfmpegStoppedLine, StringComparison.Ordinal) && line.EndsWith('.') && line[FfmpegStoppedLine.Length..^1].All(char.IsAsciiDigit));
 }
 
 /// <summary>

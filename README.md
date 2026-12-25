@@ -75,7 +75,9 @@ picture looks. Watch an optimized file before its original is deleted: until the
   and is smaller takes the original's place.** One that is bigger, the same size, or whose size can't be read is
   discarded and the original left exactly as it was. So is an original with video FFmpeg can't fully read: a new file
   would be missing those frames.
-- **Originals** are kept until you delete them (the default), or for the number of days you choose. An original moves
+- **Originals** are kept until you delete them (the default), or for the number of days you choose. The days count from
+  when each file was optimized, so choosing them later covers the originals already kept too: before saving, Lumen says
+  how many are past them, and the next run deletes those. An original moves
   to a hidden `.lumen` folder inside the same library folder, and **Undo** puts it back. Space is only freed once the
   original is deleted, and Lumen deletes one by itself only while its smaller optimized file is still in place. Lumen notes a
   fingerprint of both files (their size and samples taken from start to end, not every byte) when it swaps them,
@@ -116,8 +118,8 @@ picture looks. Watch an optimized file before its original is deleted: until the
   and **Delete kept originals…** keep working with the optimizer turned off. Turning it off and saving ends a run: an
   encode is stopped at once, and the file it was on is left as it is unless its swap had already begun. Saving
   another format, encoding method or place for optimized files ends a run the same way, and the next run goes by the
-  new settings; a change to the days originals are kept applies from the next original on, and so does turning the
-  optimizer off. If Jellyfin
+  new settings. A run that is deleting originals past their days deletes no more after the one it's on once you save
+  other days or turn the optimizer off. If Jellyfin
   stops while a file is being swapped, the next run settles it before doing anything else, even with the optimizer
   off: the swap is finished if the new file had arrived whole, and the original is put back if it hadn't. An **Undo**
   that was cut off is finished the same way. Only a leftover Lumen can show to be its own (byte for byte the start of

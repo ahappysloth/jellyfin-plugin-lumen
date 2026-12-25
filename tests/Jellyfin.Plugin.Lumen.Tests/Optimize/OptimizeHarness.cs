@@ -99,6 +99,9 @@ internal sealed class FakeTools : IOptimizeTools
     /// <summary>Whether the packet count never starts (as opposed to running and giving no count).</summary>
     public bool CountNeverStarts { get; set; }
 
+    /// <summary>What an encode that ends on <see cref="EncodeExit"/> prints.</summary>
+    public string EncodeErrors { get; set; } = "Error while decoding stream #0:0";
+
     /// <summary>Whether the packet count gives its number having met errors on the way.</summary>
     public bool CountMeetsErrors { get; set; }
 
@@ -241,7 +244,7 @@ internal sealed class FakeTools : IOptimizeTools
         cancellationToken.ThrowIfCancellationRequested();
         return EncodeExit == 0
             ? new ToolResult(0, string.Empty, string.Empty, 0, false)
-            : new ToolResult(EncodeExit, string.Empty, "Error while decoding stream #0:0", 1, false);
+            : new ToolResult(EncodeExit, string.Empty, EncodeErrors, EncodeErrors.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length, false);
     }
 
     private static ToolResult KilledResult() => new(ToolResult.KilledExit, string.Empty, "frame= 1200 fps= 24", 1, false);

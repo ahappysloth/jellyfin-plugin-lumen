@@ -114,6 +114,13 @@ public sealed class OptimizeController : ControllerBase
         return problem is null ? _optimizer.Status() : Conflict(new ValidationErrorsDto([problem]));
     }
 
+    /// <summary>The kept originals the next run would delete if they were kept only this many days: the page asks
+    /// before it saves fewer days than the ones kept already have had. A conflict when the history can't be read.</summary>
+    /// <param name="days">The days originals would be kept.</param>
+    [HttpGet("Originals/Due")]
+    public ActionResult<OptimizeDueDto> OriginalsDue([FromQuery] int days) =>
+        _optimizer.OriginalsDue(days) is { } due ? due : Conflict(new ValidationErrorsDto(["Lumen can't read its optimizer history."]));
+
     /// <summary>Deletes kept originals, which is what frees the space: one result's, or all of them. An original is
     /// deleted only while its optimized file is still in place, unchanged and smaller; those whose file was since
     /// replaced are named in the answer instead, for <see cref="HoldReplaced"/>.</summary>

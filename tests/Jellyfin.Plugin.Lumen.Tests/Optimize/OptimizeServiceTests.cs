@@ -182,6 +182,64 @@ public sealed class OptimizeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task OriginalsDue_CountsTheOnesTheNextRunWouldDelete_WithThatNumberOfDays()
+    {
+        _h.Film("Heat");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        _h.Time.Advance(TimeSpan.FromDays(20));
+        _h.Film("Ronin");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        _h.Time.Advance(TimeSpan.FromDays(10));
+        var all = _h.Journal.All();
+        Assert.Equal(2, all.Count(r => r.OriginalKept));
+
+        Assert.Equal(new OptimizeDueDto(2, all.Sum(r => r.SourceSize)), _h.Service.OriginalsDue(7));
+        Assert.Equal(1, _h.Service.OriginalsDue(30)!.Count);
+        Assert.Equal(new OptimizeDueDto(0, 0), _h.Service.OriginalsDue(31));
+
+        // What no setting offers is answered as the nearest one that is, not with an error.
+        Assert.Equal(2, _h.Service.OriginalsDue(0)!.Count);
+        Assert.Equal(0, _h.Service.OriginalsDue(int.MaxValue)!.Count);
+
+        // One already set to be deleted goes by its own day, whatever the number is.
+        var held = all[0] with { OriginalDueAt = _h.Time.GetUtcNow().AddDays(7), ReplacedSeen = "seen" };
+        _h.Journal.Save(held);
+        Assert.Equal(new OptimizeDueDto(1, all[1].SourceSize), _h.Service.OriginalsDue(7));
+
+        // And one kept after all stays until that day is over.
+        _h.Journal.Save(held with { ReplacedSeen = null });
+        Assert.Equal(1, _h.Service.OriginalsDue(7)!.Count);
+        _h.Journal.Save(all[0]);
+
+        // One whose disk was away for a while, and is back: the run would find it again, and delete it.
+        _h.Journal.Save(all[0] with { OriginalDeletedAt = _h.Time.GetUtcNow() });
+        Assert.Equal(2, _h.Service.OriginalsDue(7)!.Count);
+        _h.Journal.Save(all[0] with { OriginalDeletedAt = _h.Time.GetUtcNow(), Original = all[0].Original + ".gone" });
+        Assert.Equal(1, _h.Service.OriginalsDue(7)!.Count);
+        _h.Journal.Save(all[0]);
+
+        // One whose Undo was cut off: the run finishes that, or leaves the original kept and as old as it was.
+        _h.Journal.Save(all[0] with { Undoing = true });
+        Assert.Equal(2, _h.Service.OriginalsDue(7)!.Count);
+        _h.Journal.Save(all[0]);
+
+        // With no history to read it isn't "none".
+        _h.Journal.Unusable = true;
+        Assert.Null(_h.Service.OriginalsDue(7));
+        Assert.IsType<ConflictObjectResult>(Controller(Substitute.For<ITaskManager>()).OriginalsDue(7).Result);
+        _h.Journal.Unusable = false;
+
+        // Only asked: nothing is deleted by it. The run with that number saved deletes just those.
+        Assert.All(all, r => Assert.True(File.Exists(r.Original)));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Single(_h.Journal.All(), r => r.OriginalDeletedAt is not null);
+        Assert.Equal(0, _h.Service.OriginalsDue(30)!.Count);
+        Assert.Equal(1, _h.Service.OriginalsDue(7)!.Count);
+    }
+
+    [Fact]
     public async Task AnOriginalPastItsDays_IsKept_WhileOptimizedFilesGoToAnotherFolder()
     {
         _h.Film();
