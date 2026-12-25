@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { detailsHash } from '../compat/jellyfin';
 import { Dropdown } from '../components/Dropdown';
-import { formatDateTime, formatNumber } from '../util/locale';
+import { formatDateTime, formatNumber, formatTimeLeft } from '../util/locale';
 import type {
   AdminApi,
   LumenConfig,
@@ -807,17 +807,32 @@ function Running({ status }: { status: OptimizeStatus }) {
     status.Total > 0
       ? ` · file ${formatNumber(Math.min(status.Done + 1, status.Total))} of ${formatNumber(status.Total)}`
       : '';
+  const encoding = !!status.Current && !status.Paused;
+  // An estimate from the pace so far, so "about"; under a minute it's already vague enough.
+  const left =
+    encoding && status.SecondsLeft != null
+      ? `${status.SecondsLeft < 60 ? '' : 'about '}${formatTimeLeft(status.SecondsLeft)} for this file`
+      : null;
   return (
     <>
-      <p class="lmna-storage__note">
+      <p class="lmna-storage__note lmna-optimize__now">
         <span class="lmn-admin__spinner" aria-hidden="true" />
-        {status.Paused
-          ? `Waiting for playback to end${of}`
-          : status.Current
-            ? `Optimizing ${status.Current}${of}`
-            : 'Getting ready…'}
+        <span class="lmna-optimize__what">
+          {status.Paused
+            ? `Waiting for playback to end${of}`
+            : status.Current
+              ? `Optimizing ${status.Current}${of}`
+              : 'Getting ready…'}
+        </span>
+        {/* The line sits in a region read aloud as it changes, and this changes every minute: the bar's own value
+            carries it for a screen reader instead. */}
+        {left && (
+          <span class="lmna-optimize__left" aria-hidden="true">
+            {left}
+          </span>
+        )}
       </p>
-      {status.Current && !status.Paused && (
+      {encoding && (
         <div
           class="lmna-optimize__bar"
           role="progressbar"
@@ -825,6 +840,7 @@ function Running({ status }: { status: OptimizeStatus }) {
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={percent}
+          aria-valuetext={left ? `${percent}%, ${left}` : undefined}
         >
           <span style={{ width: `${percent}%` }} />
         </div>

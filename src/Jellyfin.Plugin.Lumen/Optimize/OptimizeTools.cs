@@ -28,11 +28,20 @@ public sealed record ToolResult(int ExitCode, string Output, string Errors, int 
     /// FFmpeg's own exit codes for a file it turned down are negative.</summary>
     public const int NotRun = int.MinValue;
 
+    /// <summary>The exit code of a program the system killed outright, as .NET gives it on Linux and macOS: 128 plus
+    /// the number of the signal, here SIGKILL. That's most often the system out of memory. A program the optimizer
+    /// stopped itself never shows as this: it's <see cref="NotRun"/>. On Windows the number means nothing of the
+    /// kind.</summary>
+    public const int KilledExit = 137;
+
     public bool Ok => ExitCode == 0 && !Stalled;
 
-    /// <summary>Gets a value indicating whether it never got to do its work: it didn't start, hung, or what it printed
-    /// couldn't be read to the end. That says nothing about the file it was given.</summary>
-    public bool Unrun => ExitCode == NotRun || Stalled;
+    /// <summary>Gets a value indicating whether something outside Lumen killed it part-way.</summary>
+    public bool Killed => ExitCode == KilledExit && !OperatingSystem.IsWindows();
+
+    /// <summary>Gets a value indicating whether it never got to do its work: it didn't start, hung, was killed by the
+    /// system, or what it printed couldn't be read to the end. That says nothing about the file it was given.</summary>
+    public bool Unrun => ExitCode == NotRun || Stalled || Killed;
 
     /// <summary>Gets the last line of errors: FFmpeg's own account of what went wrong.</summary>
     public string LastError

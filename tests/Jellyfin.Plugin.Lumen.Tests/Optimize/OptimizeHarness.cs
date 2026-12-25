@@ -103,6 +103,10 @@ internal sealed class FakeTools : IOptimizeTools
     /// <summary>Whether the decode check hangs and is stopped for it.</summary>
     public bool DecodeStalls { get; set; }
 
+    /// <summary>Which tool the system kills part-way, as it does for memory: "probe" (of a source), "output probe",
+    /// "count" or "decode"; null for none.</summary>
+    public string? Killed { get; set; }
+
     /// <summary>Runs once the encode has written its file, before it reports progress.</summary>
     public Action? DuringEncode { get; set; }
 
@@ -134,6 +138,11 @@ internal sealed class FakeTools : IOptimizeTools
                 return new ToolResult(ToolResult.NotRun, string.Empty, "ffprobe couldn't be started", 0, false);
             }
 
+            if (Killed == "count")
+            {
+                return KilledResult();
+            }
+
             return SourcePackets is { } packets
                 ? new ToolResult(0, $"{{\"streams\":[{{\"nb_read_packets\":\"{packets.ToString(CultureInfo.InvariantCulture)}\"}}]}}", CountMeetsErrors ? "Error reading packet" : string.Empty, CountMeetsErrors ? 1 : 0, false)
                 : new ToolResult(1, string.Empty, "Invalid data found when processing input", 1, false);
@@ -145,6 +154,11 @@ internal sealed class FakeTools : IOptimizeTools
             if (ofWork ? OutputProbeNeverStarts : ProbeNeverStarts)
             {
                 return new ToolResult(ToolResult.NotRun, string.Empty, "ffprobe couldn't be started", 0, false);
+            }
+
+            if (Killed == (ofWork ? "output probe" : "probe"))
+            {
+                return KilledResult();
             }
 
             var json = ofWork ? OutputJson : SourceJson;
@@ -162,6 +176,11 @@ internal sealed class FakeTools : IOptimizeTools
             if (DecodeStalls)
             {
                 return new ToolResult(ToolResult.NotRun, string.Empty, string.Empty, 0, true);
+            }
+
+            if (Killed == "decode")
+            {
+                return KilledResult();
             }
 
             if (DecodeFrames is { } frames)
@@ -210,6 +229,8 @@ internal sealed class FakeTools : IOptimizeTools
             ? new ToolResult(0, string.Empty, string.Empty, 0, false)
             : new ToolResult(EncodeExit, string.Empty, "Error while decoding stream #0:0", 1, false);
     }
+
+    private static ToolResult KilledResult() => new(ToolResult.KilledExit, string.Empty, "frame= 1200 fps= 24", 1, false);
 }
 
 /// <summary>The real journal, with every save listed in order and a way to make a save fail.</summary>
@@ -278,6 +299,7 @@ internal sealed class OptimizeHarness : IDisposable
     public OptimizeHarness()
     {
         Host.Folders.Add(Library.Root);
+        Activity = new OptimizeActivity(Time);
         Journal = new RecordingJournal(Path.Combine(Library.Base, "data", "optimize.json"));
         Runner = new OptimizeRunner(Host, Tools, Journal, Time, new ListLogger<OptimizeRunner>()) { FreeSpace = _ => null };
         _storage = new StorageReportService(Scanner, Time, new ListLogger<StorageReportService>());
@@ -299,7 +321,7 @@ internal sealed class OptimizeHarness : IDisposable
 
     public ListScanner Scanner { get; } = new();
 
-    public OptimizeActivity Activity { get; } = new();
+    public OptimizeActivity Activity { get; }
 
     public PluginConfiguration Config { get; set; } = new() { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen };
 

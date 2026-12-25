@@ -364,6 +364,22 @@ public sealed class OptimizeServiceTests : IDisposable
     }
 
     [Fact]
+    public void TheStatus_SaysAboutHowLongTheFileStillHas()
+    {
+        Assert.Null(_h.Service.Status().SecondsLeft);
+        Assert.True(_h.Activity.TryBegin());
+        _h.Activity.File("Heat (1995)");
+        _h.Time.Advance(TimeSpan.FromMinutes(10));
+        _h.Activity.Progress(OptimizeActivity.EncodeShare / 5);
+
+        var status = _h.Service.Status();
+
+        Assert.Equal(40 * 60, status.SecondsLeft);
+        _h.Activity.End(null);
+        Assert.Null(_h.Service.Status().SecondsLeft);
+    }
+
+    [Fact]
     public async Task Undo_AndDeleting_WaitUntilTheOptimizerIsStopped()
     {
         _h.Film();

@@ -270,6 +270,8 @@ export interface OptimizeStatus {
   Paused: boolean;
   Current: string | null;
   Percent: number | null;
+  /** About how long the file being optimized still has; left out when the server can't say yet. */
+  SecondsLeft?: number | null;
   Done: number;
   Total: number;
   Message: string | null;

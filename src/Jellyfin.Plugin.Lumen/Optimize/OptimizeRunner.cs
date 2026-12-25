@@ -156,8 +156,8 @@ public sealed class OptimizeRunner
         var source = probed.Ok ? OptimizeProbe.Parse(probed.Output) : null;
         if (source is null)
         {
-            // ffprobe that didn't start, or hung, says nothing about the file: it's tried again.
-            return Save(Record(OptimizeState.Failed, "ffprobe couldn't read the file.", retry: probed.Unrun));
+            // ffprobe that didn't start, hung, or was killed by the system says nothing about the file: it's tried again.
+            return Save(Record(OptimizeState.Failed, probed.Killed ? SystemStopped("ffprobe as it read the file") : "ffprobe couldn't read the file.", retry: probed.Unrun));
         }
 
         if (source.Marked || OptimizeRules.Rank(source.VideoCodec) >= OptimizeRules.Rank(settings.Codec))
@@ -247,6 +247,9 @@ public sealed class OptimizeRunner
                     return TurnedOff();
                 }
 
+                // Each encoder starts the file's bar, and the timing of it, from nothing: the one before may have got
+                // part-way, or hung without getting anywhere.
+                progress(0);
                 var (encoded, tooBig, off) = await EncodeAsync(ffmpeg, plan, settings, with, source, stamp.Size, progress, stillOn, cancellationToken).ConfigureAwait(false);
                 if (off)
                 {
@@ -270,32 +273,45 @@ public sealed class OptimizeRunner
 
                 if (!encoded.Ok)
                 {
-                    // An encoder that turned the file down isn't asked again. One that didn't start, or hung, says
-                    // nothing about the file, as with every tool after it: a server where FFmpeg can't run for a
-                    // while would otherwise have each file it came to set aside for good.
-                    failed = Record(OptimizeState.Failed, encoded.Stalled ? "FFmpeg stopped responding." : $"FFmpeg couldn't encode the file: {encoded.LastError}", used: with.Name, retry: encoded.Unrun);
+                    // An encoder that turned the file down isn't asked again. One that didn't start, hung, or was
+                    // killed by the system says nothing about the file, as with every tool after it: a server where
+                    // FFmpeg can't run for a while would otherwise have each file it came to set aside for good.
+                    // A killed FFmpeg gave no account of itself: the last thing it printed is only where it had got to.
+                    var why = encoded.Stalled
+                        ? "FFmpeg stopped responding."
+                        : encoded.Killed
+                            ? SystemStopped("FFmpeg part-way")
+                            : $"FFmpeg couldn't encode the file: {encoded.LastError}";
+                    failed = Record(OptimizeState.Failed, why, used: with.Name, retry: encoded.Unrun);
                     passing |= failed.Retry;
                     Log(with, plan, failed.Reason!);
                     continue;
                 }
 
+                // The encode's share of the bar is done, wherever FFmpeg's last report left it: a frame short of the
+                // end, as a rule. What comes next reports nothing for a while, and isn't the encode running on.
+                progress(OptimizeActivity.EncodeShare);
+
                 // The new file as FFmpeg left it, before its checks: what passes them must be what's swapped in.
                 var written = (Size: OptimizeFiles.ActualSize(plan.Work), Print: OptimizeFiles.Print(plan.Work));
-                var (output, unprobed) = await ProbeAsync(ffprobe, plan.Work, cancellationToken).ConfigureAwait(false);
+                var (output, unprobed, probeKilled) = await ProbeAsync(ffprobe, plan.Work, cancellationToken).ConfigureAwait(false);
 
                 // The original's frames, counted once where its container keeps no count, so the new file's can be held
                 // against them. Only now: there's no call for it when the encode didn't get this far. The video's
                 // length alone doesn't show frames missing from the middle.
                 if (!countSettled && output is not null)
                 {
-                    var (packets, uncounted) = await CountAsync(ffprobe, plan.Source, source.VideoOrdinal, stamp.Size, cancellationToken).ConfigureAwait(false);
+                    var (packets, uncounted, countKilled) = await CountAsync(ffprobe, plan.Source, source.VideoOrdinal, stamp.Size, cancellationToken).ConfigureAwait(false);
                     if (packets is null)
                     {
                         // With no count there'd be only the lengths to go by, and a new file isn't taken on those. A
                         // count that never ran (ffprobe didn't start, or hung) says nothing about the file: it's made
                         // again for the next encoder, and another night. One that ran and gave nothing, or met errors
                         // and so may have stopped short, would do the same whatever encodes the file.
-                        failed = Record(OptimizeState.Failed, "The original's video frames couldn't be counted, so a new file can't be shown to hold all of them. The original was kept.", used: with.Name, retry: uncounted);
+                        var uncountable = countKilled
+                            ? SystemStopped("ffprobe as it counted the original's video frames")
+                            : "The original's video frames couldn't be counted, so a new file can't be shown to hold all of them. The original was kept.";
+                        failed = Record(OptimizeState.Failed, uncountable, used: with.Name, retry: uncounted);
                         Log(with, plan, failed.Reason!);
                         if (uncounted)
                         {
@@ -315,7 +331,13 @@ public sealed class OptimizeRunner
                 {
                     // A check that couldn't be run (the tool didn't start, or hung) says nothing about the file: it's
                     // tried again, where one that ran and failed is not.
-                    failed = Record(OptimizeState.Failed, $"The optimized file didn't pass its checks, so the original was kept. {failure}", used: with.Name, retry: unprobed || decoded.Unrun);
+                    // A check the system killed found nothing wrong with the new file, and isn't to read as if it had.
+                    var why = probeKilled
+                        ? SystemStopped("ffprobe as it read the new file")
+                        : decoded.Killed
+                            ? SystemStopped("FFmpeg as it checked the new file")
+                            : $"The optimized file didn't pass its checks, so the original was kept. {failure}";
+                    failed = Record(OptimizeState.Failed, why, used: with.Name, retry: unprobed || decoded.Unrun);
                     passing |= failed.Retry;
                     Log(with, plan, failed.Reason!);
                     continue;
@@ -458,6 +480,9 @@ public sealed class OptimizeRunner
         }
     }
 
+    // Killed outright, the tool gave no account of itself, and what it last printed is only where it had got to.
+    private static string SystemStopped(string what) => $"The system stopped {what}, most often because the server ran short of memory.";
+
     private static string NoSaving(SizeVerdict verdict) => verdict switch
     {
         SizeVerdict.Larger => "New version was larger.",
@@ -500,7 +525,7 @@ public sealed class OptimizeRunner
                     // The encode is most of the work; the decode check takes the rest of the bar.
                     if (reader.Read(line) is { } seconds && source.Seconds is > 0)
                     {
-                        progress(Math.Min(85, seconds / source.Seconds.Value * 85));
+                        progress(Math.Min(OptimizeActivity.EncodeShare, seconds / source.Seconds.Value * OptimizeActivity.EncodeShare));
                     }
 
                     // Once it's as big as the original it can't save anything: no reason to finish it. Looked at by
@@ -535,29 +560,30 @@ public sealed class OptimizeRunner
 
     /// <summary>What ffprobe says of a file (null when it can't read it), and whether it never got to say: it didn't
     /// start, or hung.</summary>
-    private async Task<(MediaFacts? Facts, bool Unrun)> ProbeAsync(string ffprobe, string path, CancellationToken cancellationToken)
+    private async Task<(MediaFacts? Facts, bool Unrun, bool Killed)> ProbeAsync(string ffprobe, string path, CancellationToken cancellationToken)
     {
         var result = await _tools.RunAsync(ffprobe, OptimizeCommand.Probe(path), null, ProbeLimit, cancellationToken).ConfigureAwait(false);
-        return (result.Ok ? OptimizeProbe.Parse(result.Output) : null, result.Unrun);
+        return (result.Ok ? OptimizeProbe.Parse(result.Output) : null, result.Unrun, result.Killed);
     }
 
     /// <summary>How many packets a file's video has, and whether ffprobe never got to say: it didn't start, or hung.
     /// Null when it couldn't say, and also when it met errors on the way: such a count may have stopped short of the
     /// end, and a new file missing the same frames would then pass as whole. It prints nothing until it has read the
     /// whole file, so the wait allowed grows with the file.</summary>
-    private async Task<(long? Packets, bool Unrun)> CountAsync(string ffprobe, string path, int videoOrdinal, long size, CancellationToken cancellationToken)
+    private async Task<(long? Packets, bool Unrun, bool Killed)> CountAsync(string ffprobe, string path, int videoOrdinal, long size, CancellationToken cancellationToken)
     {
         const double SlowestBytesPerSecond = 20d * 1024 * 1024;
         var limit = ProbeLimit + TimeSpan.FromSeconds(size / SlowestBytesPerSecond);
         var result = await _tools.RunAsync(ffprobe, OptimizeCommand.CountFrames(path, videoOrdinal), null, limit, cancellationToken).ConfigureAwait(false);
-        return (result.Ok && result.ErrorLines == 0 ? OptimizeProbe.Packets(result.Output) : null, result.Unrun);
+        return (result.Ok && result.ErrorLines == 0 ? OptimizeProbe.Packets(result.Output) : null, result.Unrun, result.Killed);
     }
 
     /// <summary>What a full decode found: how many errors it printed (null when it didn't run to the end), how many
     /// video frames it counted (null when it didn't say), and whether it never ran properly: it didn't start, or hung.</summary>
-    private async Task<(int? Errors, long? Frames, bool Unrun)> DecodeAsync(string ffmpeg, string path, double? seconds, Action<double> progress, CancellationToken cancellationToken)
+    private async Task<(int? Errors, long? Frames, bool Unrun, bool Killed)> DecodeAsync(string ffmpeg, string path, double? seconds, Action<double> progress, CancellationToken cancellationToken)
     {
         var reader = new OptimizeProgress();
+        const double checkShare = 100 - OptimizeActivity.EncodeShare;
         var result = await _tools.RunAsync(
             ffmpeg,
             OptimizeCommand.DecodeCheck(path),
@@ -565,12 +591,12 @@ public sealed class OptimizeRunner
             {
                 if (reader.Read(line) is { } at && seconds is > 0)
                 {
-                    progress(85 + Math.Min(15, at / seconds.Value * 15));
+                    progress(OptimizeActivity.EncodeShare + Math.Min(checkShare, at / seconds.Value * checkShare));
                 }
             },
             EncodeQuietLimit,
             cancellationToken).ConfigureAwait(false);
-        return (result.Ok ? result.ErrorLines : null, reader.Frames, result.Unrun);
+        return (result.Ok ? result.ErrorLines : null, reader.Frames, result.Unrun, result.Killed);
     }
 
     private FileOutcome Save(OptimizeRecord record)

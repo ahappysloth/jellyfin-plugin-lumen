@@ -306,6 +306,88 @@ public sealed class OptimizeGuardsTests : IDisposable
     }
 
     [Fact]
+    public async Task AnEncoderTheSystemKilled_HasTheFileTriedAgain_AndSaysSo_NotWhatFfmpegLastPrinted()
+    {
+        // Out of memory, as a rule: nothing to do with the file, and FFmpeg had no chance to say what went wrong.
+        // Windows has no such exit code to go by.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var film = _h.Film();
+        _h.Tools.EncodeExit = ToolResult.KilledExit;
+
+        var outcome = await Run(film);
+
+        Assert.Equal((OptimizeState.Failed, true), (outcome.Record!.State, outcome.Record.Retry));
+        Assert.Contains("short of memory", outcome.Record.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("Error while decoding", outcome.Record.Reason, StringComparison.Ordinal);
+        AssertOriginalInPlace(film);
+    }
+
+    [Theory]
+    [InlineData("probe")]
+    [InlineData("output probe")]
+    [InlineData("count")]
+    [InlineData("decode")]
+    public async Task AToolTheSystemKilled_AroundTheEncode_HasTheFileTriedAgain_AndIsNotPutDownToTheFile(string tool)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var film = _h.Film();
+        _h.Tools.Killed = tool;
+
+        var outcome = await Run(film);
+
+        Assert.Equal((OptimizeState.Failed, true), (outcome.Record!.State, outcome.Record.Retry));
+        Assert.Contains("short of memory", outcome.Record.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("couldn't read", outcome.Record.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("couldn't be counted", outcome.Record.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("didn't pass its checks", outcome.Record.Reason, StringComparison.Ordinal);
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
+    public async Task EachEncoder_StartsTheFilesBarFromNothing()
+    {
+        // The card hangs without getting anywhere, and the processor takes over: its start is told, so the time the
+        // card sat there isn't taken for the pace of the one doing the work.
+        var film = _h.Film();
+        _h.Tools.EncoderHangs = encoder => encoder == "hevc_nvenc";
+        var bar = new List<double>();
+
+        var outcome = await _h.Runner.RunAsync(film, TempLibrary.InLibrary, Card, bar.Add, CancellationToken.None);
+
+        Assert.Equal(OptimizeState.Done, outcome.Record!.State);
+        Assert.Equal(["hevc_nvenc", "libx265"], _h.Tools.Encodes);
+        Assert.Equal([0, 0], bar.Take(2));
+        Assert.True(bar[2] > 0);
+    }
+
+    [Fact]
+    public async Task AFinishedEncode_FillsItsShareOfTheBar_WhereverFfmpegsLastReportLeftIt()
+    {
+        // FFmpeg's last report is short of the file's length, as it is in life: the bar isn't left just under the
+        // encode's share while the new file is read and the original's frames counted.
+        var film = _h.Film();
+        _h.Tools.SourceJson = FakeTools.Json("h264", seconds: 121);
+        _h.Tools.OutputJson = FakeTools.Json("hevc", seconds: 121, marked: true);
+        var bar = new List<double>();
+
+        var outcome = await _h.Runner.RunAsync(film, TempLibrary.InLibrary, OptimizeHarness.Software, bar.Add, CancellationToken.None);
+
+        Assert.Equal(OptimizeState.Done, outcome.Record!.State);
+        var encoded = bar.IndexOf(OptimizeActivity.EncodeShare);
+        Assert.True(encoded > 0);
+        Assert.InRange(bar[encoded - 1], 80, OptimizeActivity.EncodeShare - 0.1);
+        Assert.All(bar.Skip(encoded + 1), at => Assert.True(at > OptimizeActivity.EncodeShare));
+    }
+
+    [Fact]
     public async Task AnEncoderThatTurnedTheFileDown_WithANegativeExitCode_IsNotTakenForOneThatNeverGotGoing()
     {
         // As FFmpeg's exit codes are on Windows: it ran, and this is its answer about the file.
