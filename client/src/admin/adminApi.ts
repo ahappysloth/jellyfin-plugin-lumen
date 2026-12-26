@@ -314,8 +314,10 @@ export interface OptimizeStatus {
   /** The latest files with the last tries of each, a file's newest try first; then older files that were interrupted,
    * failed or wait to be tried again. */
   Recent: OptimizeResult[];
-  /** How many older files aren't listed though they can still be undone or tried again. */
+  /** How many older files aren't listed though they can still be undone, or are to be tried again. */
   More?: number;
+  /** When the library scan these results were compared with finished; null before the first. */
+  ScannedAt?: string | null;
 }
 
 /** An optimizer action: the status after it, or why the server refused it. */

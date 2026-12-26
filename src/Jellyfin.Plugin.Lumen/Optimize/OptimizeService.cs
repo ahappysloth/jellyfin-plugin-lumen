@@ -113,12 +113,21 @@ public sealed class OptimizeService
 
         // A file optimized again after an upgrade is one file, and what it took before and takes after is what its last
         // time says. An original still kept from an earlier time is only something extra on the disk for now, which
-        // the kept originals count.
-        var inPlace = records
-            .Where(r => r.State == OptimizeState.Done && !r.Copy && !r.Undoing)
-            .GroupBy(r => r.Source, OptimizePaths.Comparer)
-            .Select(times => times.Last())
-            .ToList();
+        // the kept originals count. One whose optimized file has since been replaced, as a later result for a file of
+        // another size shows, isn't there any more and doesn't count at all.
+        var inPlace = new Dictionary<string, OptimizeRecord>(OptimizePaths.Comparer);
+        foreach (var record in records.Where(r => r.State != OptimizeState.Swapping && !r.Undoing))
+        {
+            if (record.State == OptimizeState.Done && !record.Copy)
+            {
+                // By where the optimized file is: its name can differ from the original's.
+                inPlace[record.Final] = record;
+            }
+            else if (inPlace.TryGetValue(record.Source, out var done) && done.OptimizedSize != record.SourceSize)
+            {
+                inPlace.Remove(record.Source);
+            }
+        }
 
         // A swap (or an Undo) that's open while nothing is running is one that was interrupted: shown, with where its
         // original is.
@@ -195,7 +204,7 @@ public sealed class OptimizeService
             message,
             new OptimizeDoneDto(
                 inPlace.Count,
-                inPlace.Sum(r => r.Saved),
+                inPlace.Values.Sum(r => r.Saved),
                 kept.Count,
                 kept.Sum(r => r.SourceSize),
                 copies.Count,
@@ -207,8 +216,8 @@ public sealed class OptimizeService
                 held.Count,
                 held.Sum(r => r.SourceSize),
                 held.Count > 0 ? held.Min(r => r.OriginalDueAt) : null,
-                inPlace.Sum(r => r.SourceSize),
-                inPlace.Sum(r => r.OptimizedSize)),
+                inPlace.Values.Sum(r => r.SourceSize),
+                inPlace.Values.Sum(r => r.OptimizedSize)),
             listed
                 .SelectMany(tries => tries.Where((r, i) => i < TriesListed || Undoable(r) || Open(r)), (tries, r) => new OptimizeResultDto(
                     r.Id,
@@ -228,7 +237,8 @@ public sealed class OptimizeService
                     tries.Count,
                     gone.Contains(r.Id)))
                 .ToList(),
-            more);
+            more,
+            _storage.LastScan()?.At);
     }
 
     /// <summary>How many kept originals are already past a number of days, and their bytes: what the next run would

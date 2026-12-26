@@ -1759,6 +1759,46 @@ public sealed class OptimizeGuardsTests : IDisposable
         Assert.Equal((2, 1500L), (totals.OriginalsKept, totals.OriginalsSize));
     }
 
+    [Theory]
+    [InlineData(OptimizeState.NoSaving, 2000, 0)]
+    [InlineData(OptimizeState.Failed, 2000, 0)]
+    [InlineData(OptimizeState.Undone, 2000, 0)]
+    [InlineData(OptimizeState.Failed, 400, 1)]
+    [InlineData(OptimizeState.Swapping, 2000, 1)]
+    public void TheTotals_LeaveOutAFile_OnceItsOptimizedVersionWasReplaced(OptimizeState then, long size, int files)
+    {
+        // A later try at Lumen's own file, still in place, is no sign of that; nor is one that isn't over.
+        var done = Result("done", OptimizeState.Done, TestData.Now.AddDays(-2)) with { SourceSize = 1000, OptimizedSize = 400, OriginalDeletedAt = TestData.Now };
+        _h.Journal.SaveAll([done, done with { Id = "then", State = then, SourceSize = size, At = TestData.Now }]);
+
+        var totals = _h.Service.Status().Totals;
+
+        Assert.Equal((files, files * 1000L, files * 400L, files * 600L), (totals.Files, totals.Before, totals.After, totals.Saved));
+    }
+
+    [Theory]
+    [InlineData(OptimizeState.Failed, 2000, 0, 0)]
+    [InlineData(OptimizeState.Failed, 400, 1, 1000)]
+    [InlineData(OptimizeState.Done, 400, 1, 400)]
+    public void TheTotals_FollowAFile_WhoseNameChangedWhenItWasOptimized(OptimizeState then, long size, int files, long before)
+    {
+        var done = Result("done", OptimizeState.Done, TestData.Now.AddDays(-2)) with { SourceSize = 1000, OptimizedSize = 400, OriginalDeletedAt = TestData.Now };
+        var avi = done with { Source = Path.ChangeExtension(done.Final, ".avi") };
+        _h.Journal.SaveAll([avi, done with { Id = "then", Source = done.Final, State = then, SourceSize = size, OptimizedSize = 200, At = TestData.Now }]);
+
+        var totals = _h.Service.Status().Totals;
+
+        Assert.Equal((files, before), (totals.Files, totals.Before));
+    }
+
+    [Fact]
+    public async Task TheStatus_SaysWhichScanItWasComparedWith()
+    {
+        Assert.Null(_h.Service.Status().ScannedAt);
+        var (scan, _) = await _h.Storage.GetScanAsync(true, CancellationToken.None);
+        Assert.Equal(scan.Report!.ComputedAt, _h.Service.Status().ScannedAt);
+    }
+
     [Fact]
     public void TryAgain_IsOnlyForAFilesNewestResult()
     {
