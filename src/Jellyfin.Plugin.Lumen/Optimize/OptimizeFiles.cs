@@ -56,13 +56,14 @@ public static class OptimizeFiles
     /// after being on record as deleted.</summary>
     public static readonly TimeSpan SpareFor = TimeSpan.FromDays(7);
 
+    /// <summary>Why an original an admin's press is waiting for wasn't deleted.</summary>
+    internal const string AskedFor = "It was asked for just now, so its original was kept.";
+
     // Before a work file's name, for the optimized file an Undo sets aside.
     private const string UndoPrefix = "undo-";
 
     // Before a job's id, for the note that its held original is kept after all.
     private const string KeepPrefix = "keep-";
-
-    private const string AskedFor = "It was asked for just now, so its original was kept.";
 
     /// <summary>
     /// Gets the one lock every change to a media file is made under, held from reading a job's record, through its
