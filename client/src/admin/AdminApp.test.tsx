@@ -107,6 +107,8 @@ const optimizeIdle: OptimizeStatus = {
   Totals: {
     Files: 0,
     Saved: 0,
+    Before: 0,
+    After: 0,
     OriginalsKept: 0,
     OriginalsSize: 0,
     Copies: 0,

@@ -263,6 +263,12 @@ export interface OptimizeResult {
   CanRetry: boolean;
   /** Until when "Delete after" leaves its original alone, however old it is; left out when only its age counts. */
   KeptUntil?: string | null;
+  /** Stands for the library file: the same on every try of one file. */
+  File: string;
+  /** How many tries of that file there have been, listed or not. */
+  Tries: number;
+  /** A file with its original in place has since left the library, or another has taken its place: nothing is left to try again. */
+  Gone?: boolean;
 }
 
 /** What the optimizer is doing and has done (OptimizeStatusDto). */
@@ -278,9 +284,12 @@ export interface OptimizeStatus {
   Total: number;
   Message: string | null;
   Totals: {
-    /** Files optimized in their place in the library, and the bytes that frees once their originals are deleted. */
+    /** Files optimized in their place in the library, and how much less they take once their originals are deleted. */
     Files: number;
     Saved: number;
+    /** The bytes of those files' originals, kept or not, and of their optimized versions. */
+    Before: number;
+    After: number;
     OriginalsKept: number;
     OriginalsSize: number;
     /** Optimized copies made in another folder, and the space they take. */
@@ -302,7 +311,11 @@ export interface OptimizeStatus {
     OriginalsHeldSize?: number;
     OriginalsHeldUntil?: string | null;
   };
+  /** The latest files with the last tries of each, a file's newest try first; then older files that were interrupted,
+   * failed or wait to be tried again. */
   Recent: OptimizeResult[];
+  /** How many older files aren't listed though they can still be undone or tried again. */
+  More?: number;
 }
 
 /** An optimizer action: the status after it, or why the server refused it. */

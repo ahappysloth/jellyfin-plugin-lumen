@@ -176,8 +176,11 @@ public static class OptimizeRules
 
         return tries < MaxTries
             ? record
-            : record with { RetryAfter = record.At.AddDays(RetryWaitDays), Reason = (record.Reason?.Replace(PacedNote, string.Empty, StringComparison.Ordinal) + PacedNote).TrimStart() };
+            : record with { RetryAfter = record.At.AddDays(RetryWaitDays), Reason = (Unpaced(record.Reason) + PacedNote).TrimStart() };
     }
+
+    /// <summary>A result's reason without <see cref="PacedNote"/>, for one that isn't waiting its week or any more.</summary>
+    public static string? Unpaced(string? reason) => reason?.Replace(PacedNote, string.Empty, StringComparison.Ordinal);
 
     /// <summary>Whether a file is a candidate for a target codec, and about what it would come out at.</summary>
     /// <param name="file">The file, as the storage scan read it.</param>

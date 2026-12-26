@@ -660,6 +660,90 @@ test('TV layout: the D-pad reaches Lumen’s settings tabs and moves between the
   await expect(storage).toBeFocused();
 });
 
+test('TV layout: the D-pad moves through a file’s earlier attempts in the optimizer’s Activity', async ({ page }) => {
+  // More attempts than a screen holds. The server has optimized nothing, so its answer is made up here.
+  const attempt = (id: string, file: string, name: string, state: string, tries: number) => ({
+    Id: id,
+    ItemId: '00000000000000000000000000000001',
+    Name: name,
+    State: state,
+    SourceSize: 2_000_000_000,
+    OptimizedSize: state === 'Done' ? 900_000_000 : 0,
+    Reason: state === 'Failed' ? 'FFmpeg stopped responding. '.repeat(20) : null,
+    At: '2026-12-01T10:00:00Z',
+    CanUndo: state === 'Done',
+    OriginalKept: state === 'Done',
+    Retry: false,
+    CanRetry: false,
+    File: file,
+    Tries: tries,
+  });
+  // The third can still be undone, so it has a button to reach.
+  const earlier = [1, 2, 3, 4, 5].map((n) => attempt(`a${n}`, 'a', 'Heat', n === 3 ? 'Done' : 'Failed', 6));
+  // The library's own scan has nothing to do with this, and its end would redraw the page part-way.
+  await page.route(/\/Lumen\/Admin\/Optimize\/Preview/, (route) =>
+    route.fulfill({ json: { State: 'Failed', Preview: null, Error: 'Not in this test.' } }),
+  );
+  await page.route(/\/Lumen\/Admin\/Optimize\/Status/, (route) =>
+    route.fulfill({
+      json: {
+        Running: false,
+        Paused: false,
+        Done: 0,
+        Total: 0,
+        Totals: {
+          Files: 2,
+          Saved: 2_200_000_000,
+          Before: 4_000_000_000,
+          After: 1_800_000_000,
+          OriginalsKept: 2,
+          OriginalsSize: 4_000_000_000,
+          Copies: 0,
+          CopiesSize: 0,
+          Undoable: 2,
+          Interrupted: 0,
+          Retryable: 0,
+          OriginalsSet: 'x',
+        },
+        Recent: [attempt('a6', 'a', 'Heat', 'Done', 6), ...earlier, attempt('b1', 'b', 'Ronin', 'Done', 1)],
+      },
+    }),
+  );
+  await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
+  await login(page, ADMIN);
+  await page.goto('/web/#/configurationpage?name=Lumen');
+  const root = page.locator('[id="lmn-admin-root"]:visible');
+  await root.getByRole('tab', { name: 'Optimize' }).click();
+  const summary = root.locator('summary', { hasText: '5 earlier attempts' });
+  const history = root.locator('details', { has: page.locator('summary', { hasText: '5 earlier attempts' }) });
+  // Open from the start, since one of them can still be undone; and the remote closes and opens it.
+  await expect(history).toHaveJSProperty('open', true);
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  await expect(history).toHaveJSProperty('open', false);
+  await page.keyboard.press('Enter');
+  await expect(history).toHaveJSProperty('open', true);
+  const attempts = root.locator('.lmna-optimize__history li > div');
+  await expect(attempts).toHaveCount(5);
+  for (let i = 0; i < 5; i++) {
+    await page.keyboard.press('ArrowDown');
+    if (i === 2) {
+      // Its button is the nearest stop; the text is beside it, and the way back too.
+      const undo = history.getByRole('button', { name: 'Undo Heat' });
+      await expect(undo).toBeFocused();
+      await page.keyboard.press('ArrowLeft');
+      await expect(attempts.nth(i)).toBeFocused();
+      await page.keyboard.press('ArrowRight');
+      await expect(undo).toBeFocused();
+    } else {
+      await expect(attempts.nth(i)).toBeFocused();
+    }
+    await expect(attempts.nth(i)).toBeInViewport();
+  }
+  await page.keyboard.press('ArrowDown');
+  await expect(root.getByRole('link', { name: 'Ronin' })).toBeFocused();
+});
+
 test('the Dashboard wears Lumen’s look, and only on admin pages', async ({ page, isMobile }) => {
   await login(page, ADMIN);
   const html = page.locator('html');

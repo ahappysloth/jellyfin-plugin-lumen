@@ -64,7 +64,10 @@ public sealed record OptimizeCandidateDto(
 /// <param name="Total">Files this run set out to do.</param>
 /// <param name="Message">How the last run ended, or what's stopping the optimizer.</param>
 /// <param name="Totals">Everything optimized so far.</param>
-/// <param name="Recent">The latest results, newest first.</param>
+/// <param name="Recent">The latest files with the last tries of each (<see cref="OptimizeResultDto.Tries"/> counts
+/// them all), each file's newest try first. Interrupted files are listed even when they aren't among the latest, and
+/// so are files that failed, and ones that wait to be tried again, up to as many again of each.</param>
+/// <param name="More">How many older files aren't listed though something can still be done with them, or is to be.</param>
 public sealed record OptimizeStatusDto(
     bool Running,
     bool Paused,
@@ -75,7 +78,8 @@ public sealed record OptimizeStatusDto(
     int Total,
     string? Message,
     OptimizeDoneDto Totals,
-    IReadOnlyList<OptimizeResultDto> Recent);
+    IReadOnlyList<OptimizeResultDto> Recent,
+    int More = 0);
 
 /// <summary>Everything optimized so far.</summary>
 /// <param name="Files">Files with an optimized version in their place in the library.</param>
@@ -95,6 +99,9 @@ public sealed record OptimizeStatusDto(
 /// <param name="OriginalsHeldSize">The held originals' bytes.</param>
 /// <param name="OriginalsHeldUntil">From when the first of them may be deleted, at the first run after it: each has
 /// its own day, counted from when it was agreed to.</param>
+/// <param name="Before">The bytes of the originals of <paramref name="Files"/>, kept or not. Of a file optimized more
+/// than once, only the last time counts, here and in <paramref name="Saved"/> and <paramref name="After"/>.</param>
+/// <param name="After">The bytes of their optimized versions.</param>
 public sealed record OptimizeDoneDto(
     int Files,
     long Saved,
@@ -108,7 +115,9 @@ public sealed record OptimizeDoneDto(
     string OriginalsSet = "",
     int OriginalsHeld = 0,
     long OriginalsHeldSize = 0,
-    DateTimeOffset? OriginalsHeldUntil = null);
+    DateTimeOffset? OriginalsHeldUntil = null,
+    long Before = 0,
+    long After = 0);
 
 /// <summary>What became of one file.</summary>
 /// <param name="Id">The result's id, for Undo and deleting its original.</param>
@@ -125,6 +134,10 @@ public sealed record OptimizeDoneDto(
 /// <param name="CanRetry">Whether an admin can ask for it to be tried again.</param>
 /// <param name="KeptUntil">Until when "delete after" leaves the kept original alone, however old it is; null when only
 /// its age counts.</param>
+/// <param name="File">Stands for the library file: the same on every try of one file.</param>
+/// <param name="Tries">How many tries of that file there have been, listed or not.</param>
+/// <param name="Gone">Whether a file that has its original in place has since left the library, or another has taken its place: nothing is
+/// left to try again.</param>
 public sealed record OptimizeResultDto(
     string Id,
     Guid ItemId,
@@ -138,7 +151,10 @@ public sealed record OptimizeResultDto(
     bool OriginalKept,
     bool Retry,
     bool CanRetry,
-    DateTimeOffset? KeptUntil = null);
+    DateTimeOffset? KeptUntil = null,
+    string File = "",
+    int Tries = 1,
+    bool Gone = false);
 
 /// <summary>The kept originals already past a number of days.</summary>
 /// <param name="Count">How many.</param>

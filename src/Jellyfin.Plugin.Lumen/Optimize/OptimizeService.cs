@@ -16,6 +16,10 @@ public sealed class OptimizeService
     /// <summary>How many results the page is shown.</summary>
     public const int RecentCount = 25;
 
+    /// <summary>How many of a file's last tries are listed. A file that keeps being cut short is tried for good, and the
+    /// page asks for this every few seconds during a run.</summary>
+    public const int TriesListed = 6;
+
     /// <summary>How many originals of files since replaced one question names. What's asked about is what's deleted,
     /// so no more than can be read in one dialog.</summary>
     public const int ReplacedPerQuestion = 10;
@@ -27,6 +31,9 @@ public sealed class OptimizeService
 
     /// <summary>How long a test encode may say nothing before it's taken to hang.</summary>
     internal static readonly TimeSpan EncoderTestLimit = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long Jellyfin is given to see a file that was moved back, before its not being in a scan means it's gone.</summary>
+    internal static readonly TimeSpan SeenAgainWithin = TimeSpan.FromDays(1);
 
     private static readonly TimeSpan PlaybackCheck = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ScanCheck = TimeSpan.FromSeconds(1);
@@ -48,6 +55,9 @@ public sealed class OptimizeService
     // The presses of Undo and "keep after all" being dealt with right now. Deleting many originals holds the gate
     // throughout, and a press waits for it: without this the very original it's for could be deleted while it waits.
     private readonly ConcurrentDictionary<Asking, bool> _asked = new();
+
+    // The last scan's files by path, made when first needed.
+    private ScannedSizes? _sizes;
 
     public OptimizeService(
         ILumenConfigReader config,
@@ -71,6 +81,19 @@ public sealed class OptimizeService
         _logger = logger;
     }
 
+    /// <summary>Why a file that isn't among the latest is listed.</summary>
+    private enum Older
+    {
+        /// <summary>It isn't: nothing is left to do with it.</summary>
+        Settled,
+        Interrupted,
+        Failed,
+        Waiting,
+
+        /// <summary>It can be undone or tried again, and is listed only on asking.</summary>
+        Usable,
+    }
+
     /// <summary>Seam for tests, whose made-up files are a few bytes: the smallest file a run takes on.</summary>
     internal long MinSize { get; set; } = OptimizeRules.MinSize;
 
@@ -78,8 +101,8 @@ public sealed class OptimizeService
     internal int Processors { get; set; } = Environment.ProcessorCount;
 
     /// <summary>What the optimizer is doing and has done.</summary>
-    /// <param name="all">Whether to list every result that can still be undone or tried again, however old, and not
-    /// just the latest results.</param>
+    /// <param name="all">Whether to list every file with a result that can still be undone or tried again, however old,
+    /// and not just the latest files.</param>
     public OptimizeStatusDto Status(bool all = false)
     {
         var now = _activity.Snapshot();
@@ -88,20 +111,71 @@ public sealed class OptimizeService
         var held = kept.Where(r => r.Held).ToList();
         var copies = records.Where(r => r.Copy).ToList();
 
+        // A file optimized again after an upgrade is one file, and what it took before and takes after is what its last
+        // time says. An original still kept from an earlier time is only something extra on the disk for now, which
+        // the kept originals count.
+        var inPlace = records
+            .Where(r => r.State == OptimizeState.Done && !r.Copy && !r.Undoing)
+            .GroupBy(r => r.Source, OptimizePaths.Comparer)
+            .Select(times => times.Last())
+            .ToList();
+
         // A swap (or an Undo) that's open while nothing is running is one that was interrupted: shown, with where its
         // original is.
         var open = now.Running ? [] : records.Where(Open).ToList();
-        var shown = records.Where(r => r.State != OptimizeState.Swapping || !now.Running).OrderByDescending(r => r.At).ToList();
-        var newest = Newest(records);
-        bool Retryable(OptimizeRecord r) => CanRetry(r) && newest[r.Source].Id == r.Id;
+
+        // One a run is making right now isn't a result yet: until it is, the file stands as the try before it left it.
+        var shown = records.Where(r => r.State != OptimizeState.Swapping || !now.Running).ToList();
+        var newest = Newest(shown);
+        var gone = Gone(newest.Values);
+        bool Retryable(OptimizeRecord r) => CanRetry(r) && newest[r.Source].Id == r.Id && !gone.Contains(r.Id);
 
         // Only a file's newest result says what is to become of it.
-        bool Pending(OptimizeRecord r) => r.Retry && newest[r.Source].Id == r.Id;
+        bool Pending(OptimizeRecord r) => r.Retry && newest[r.Source].Id == r.Id && !gone.Contains(r.Id);
 
         // An Undo that was cut off reads as what it is, an interrupted job with its original still kept, and Undo on
         // it carries it through.
         static OptimizeState Shown(OptimizeRecord r) => r.Undoing ? OptimizeState.Swapping : r.State;
-        var listed = shown.Take(RecentCount).Concat(all ? shown.Skip(RecentCount).Where(r => Undoable(r) || Retryable(r)) : []);
+
+        // By file: a failure means little without the try that came after it. A file's tries are in the order they were
+        // made, as for Newest, and not by when their record last changed: undoing an older one doesn't make it the last.
+        var files = shown.AsEnumerable().Reverse()
+            .GroupBy(r => r.Source, OptimizePaths.Comparer)
+            .Select(tries => tries.ToList())
+            .OrderByDescending(tries => tries.Max(r => r.At))
+            .ToList();
+
+        // Newer results don't push off the page what the admin is told of or may have to act on: an interrupted file,
+        // and up to as many again of those that failed, and of those that wait to be tried again. The rest that
+        // something can still be done with is listed on asking.
+        Older Kind(List<OptimizeRecord> tries)
+        {
+            if (tries.Exists(Open))
+            {
+                return Older.Interrupted;
+            }
+
+            if (Pending(tries[0]))
+            {
+                return Older.Waiting;
+            }
+
+            if (tries[0].State == OptimizeState.Failed && !gone.Contains(tries[0].Id))
+            {
+                return Older.Failed;
+            }
+
+            return tries.Exists(r => Undoable(r) || Retryable(r)) ? Older.Usable : Older.Settled;
+        }
+
+        var older = files.Skip(RecentCount).ToLookup(Kind);
+        var listed = files.Take(RecentCount)
+            .Concat(older[Older.Interrupted])
+            .Concat(older[Older.Failed].Take(all ? int.MaxValue : RecentCount))
+            .Concat(older[Older.Waiting].Take(all ? int.MaxValue : RecentCount))
+            .Concat(older[Older.Usable].Take(all ? int.MaxValue : 0))
+            .ToList();
+        var more = Math.Min(files.Count, RecentCount) + older.Where(kind => kind.Key != Older.Settled).Sum(kind => kind.Count()) - listed.Count;
 
         // What the last run said comes after an interrupted file, not in place of it: that file may be why the run
         // left others for next time, which only its message says.
@@ -120,8 +194,8 @@ public sealed class OptimizeService
             now.Total,
             message,
             new OptimizeDoneDto(
-                records.Count(r => r.State == OptimizeState.Done && !r.Copy && !r.Undoing),
-                records.Sum(r => r.Saved),
+                inPlace.Count,
+                inPlace.Sum(r => r.Saved),
                 kept.Count,
                 kept.Sum(r => r.SourceSize),
                 copies.Count,
@@ -132,23 +206,29 @@ public sealed class OptimizeService
                 SetOf(kept.Where(r => !r.Held)),
                 held.Count,
                 held.Sum(r => r.SourceSize),
-                held.Count > 0 ? held.Min(r => r.OriginalDueAt) : null),
+                held.Count > 0 ? held.Min(r => r.OriginalDueAt) : null,
+                inPlace.Sum(r => r.SourceSize),
+                inPlace.Sum(r => r.OptimizedSize)),
             listed
-                .Select(r => new OptimizeResultDto(
+                .SelectMany(tries => tries.Where((r, i) => i < TriesListed || Undoable(r) || Open(r)), (tries, r) => new OptimizeResultDto(
                     r.Id,
                     r.ItemId,
                     r.Name,
                     Shown(r).ToString(),
                     r.SourceSize,
                     r.OptimizedSize,
-                    r.Reason,
+                    Retryable(r) ? r.Reason : OptimizeRules.Unpaced(r.Reason),
                     r.At,
                     Undoable(r),
                     r.OriginalKept || r.Undoing,
                     Pending(r),
                     Retryable(r),
-                    r.OriginalKept && !r.Held && r.OriginalDueAt > _time.GetUtcNow() ? r.OriginalDueAt : null))
-                .ToList());
+                    r.OriginalKept && !r.Held && r.OriginalDueAt > _time.GetUtcNow() ? r.OriginalDueAt : null,
+                    tries[^1].Id,
+                    tries.Count,
+                    gone.Contains(r.Id)))
+                .ToList(),
+            more);
     }
 
     /// <summary>How many kept originals are already past a number of days, and their bytes: what the next run would
@@ -342,10 +422,15 @@ public sealed class OptimizeService
                 return (true, "There's a newer result for this file. Reload the page to see it.");
             }
 
+            if (Gone([record]).Count > 0)
+            {
+                return (true, "That file has since left your library or been replaced, so there's nothing to try again.");
+            }
+
             // One already to be tried again, but waiting its week, is tried at the next run instead.
             return (true, record.Retry && record.RetryAfter is null
                 ? null
-                : Save(record with { Retry = true, RetryAfter = null, Reason = record.Reason?.Replace(OptimizeRules.PacedNote, string.Empty, StringComparison.Ordinal) }, "It will be tried again"));
+                : Save(record with { Retry = true, RetryAfter = null, Reason = OptimizeRules.Unpaced(record.Reason) }, "It will be tried again"));
         }
     }
 
@@ -1054,6 +1139,36 @@ public sealed class OptimizeService
         .Where(pair => pair.Value is { State: OptimizeState.Failed, Retry: true })
         .ToDictionary(pair => pair.Key, pair => pair.Value.At, OptimizePaths.Comparer);
 
+    /// <summary>The files among these with nothing in their place (failed, not smaller, undone) that have left the
+    /// library since, or that another file has replaced, by the last scan: the disks aren't asked, since one that
+    /// doesn't answer would hold up the page. A scan from before the result says nothing, and neither does one from
+    /// soon after a file was moved back: Jellyfin may not have seen it return yet.</summary>
+    private HashSet<string> Gone(IEnumerable<OptimizeRecord> newest)
+    {
+        if (_storage.LastScan() is not { } scan)
+        {
+            return [];
+        }
+
+        var untouched = newest
+            .Where(r => r.State is OptimizeState.Failed or OptimizeState.NoSaving or OptimizeState.Undone)
+            .Where(r => r.At + (r.State == OptimizeState.Undone || r.SourcePrint is not null ? SeenAgainWithin : TimeSpan.Zero) < scan.At)
+            .ToList();
+        if (untouched.Count == 0)
+        {
+            return [];
+        }
+
+        // Read once for each scan: the page asks every few seconds during a run, and a library can hold a great many files.
+        var sizes = _sizes;
+        if (sizes is null || !ReferenceEquals(sizes.Files, scan.Files))
+        {
+            _sizes = sizes = new ScannedSizes(scan.Files);
+        }
+
+        return untouched.Where(r => !sizes.Has(r.Source, r.SourceSize)).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+    }
+
     /// <summary>The newest record for each file, which is the one history goes by.</summary>
     private Dictionary<string, OptimizeRecord> Newest(IReadOnlyList<OptimizeRecord>? records = null)
     {
@@ -1261,5 +1376,30 @@ public sealed class OptimizeService
         public string? Id { get; }
 
         public void Dispose() => _asked.TryRemove(this, out _);
+    }
+
+    /// <summary>The files one scan found, by path, with their sizes.</summary>
+    private sealed class ScannedSizes
+    {
+        private readonly Dictionary<string, long?> _sizes = new(OptimizePaths.Comparer);
+
+        public ScannedSizes(IReadOnlyList<StorageFile> files)
+        {
+            Files = files;
+            foreach (var file in files)
+            {
+                // One path read twice with two sizes says no more than that it's there.
+                if (file.Path is not null && !_sizes.TryAdd(file.Path, file.Size) && _sizes[file.Path] != file.Size)
+                {
+                    _sizes[file.Path] = null;
+                }
+            }
+        }
+
+        /// <summary>Gets the scan's own list, which stands for the scan.</summary>
+        public IReadOnlyList<StorageFile> Files { get; }
+
+        /// <summary>Whether the file is there at this size, or at one Jellyfin doesn't know.</summary>
+        public bool Has(string path, long size) => _sizes.TryGetValue(path, out var found) && (found is null || found == size);
     }
 }

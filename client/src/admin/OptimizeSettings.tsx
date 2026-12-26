@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { detailsHash } from '../compat/jellyfin';
+import { detailsHash, getLayout } from '../compat/jellyfin';
 import { Dropdown } from '../components/Dropdown';
 import { formatDateTime, formatNumber, formatTimeLeft } from '../util/locale';
 import type {
@@ -165,18 +165,52 @@ export function skipLabel(reason: string, codec: string): string {
   }
 }
 
-const RESULT_LABELS: Record<OptimizeResult['State'], string> = {
-  Done: 'Optimized',
-  NoSaving: 'Kept original',
-  Failed: 'Failed, original untouched',
-  Undone: 'Original put back',
-  Swapping: 'Interrupted, put right at the next run',
+type Tone = 'ok' | 'waiting' | 'problem' | 'plain';
+
+const RESULTS: Record<OptimizeResult['State'], { label: string; tone: Tone; detail?: string }> = {
+  Done: { label: 'Optimized', tone: 'ok' },
+  NoSaving: { label: 'Kept original', tone: 'plain' },
+  Failed: { label: 'Failed', tone: 'problem', detail: 'Original untouched' },
+  Undone: { label: 'Original put back', tone: 'plain' },
+  Swapping: { label: 'Interrupted', tone: 'waiting', detail: 'Put right at the next run' },
 };
 
-/** A result in a few words. A failed file that's in line again was cut short, or marked by the admin: either way it's waiting, not done for. */
-function resultLabel(result: OptimizeResult): string {
-  if (result.State === 'Failed' && result.Retry) return 'To be tried again, original untouched';
-  return RESULT_LABELS[result.State] ?? result.State;
+/** A result in a word or two. One that's in line again (cut short, or marked by the admin) is waiting, whatever became of it. */
+function outcome(result: OptimizeResult): { label: string; tone: Tone; detail?: string } {
+  const { label, tone, detail } = RESULTS[result.State] ?? { label: result.State, tone: 'plain' };
+  if (result.Gone)
+    return { label, tone: 'plain', detail: 'That file has since left your library or been replaced' };
+  if (!result.Retry) return { label, tone, detail };
+  return {
+    label: 'Will be tried again',
+    tone: 'waiting',
+    detail: result.State === 'Failed' ? detail : `Last time: ${label.toLowerCase()}`,
+  };
+}
+
+/** The tries of one library file: how it stands now, and what came before. */
+interface FileTries {
+  file: string;
+  now: OptimizeResult;
+  before: OptimizeResult[];
+}
+
+function byFile(results: OptimizeResult[]): FileTries[] {
+  const files = new Map<string, FileTries>();
+  for (const r of results) {
+    const known = files.get(r.File);
+    if (known) known.before.push(r);
+    else files.set(r.File, { file: r.File, now: r, before: [] });
+  }
+  return [...files.values()];
+}
+
+/** Whether a file is left for the admin to deal with: interrupted, or failed with nothing more to happen by itself. */
+function needsAttention({ now, before }: FileTries): boolean {
+  return (
+    [now, ...before].some((r) => r.State === 'Swapping') ||
+    (now.State === 'Failed' && !now.Retry && !now.Gone)
+  );
 }
 
 /**
@@ -341,6 +375,18 @@ export function OptimizeSettings({
     showAll ? 'status-all' : 'status',
     pollMs,
   );
+  // The end of a scan can settle results: a failed file that has left the library is only known to be gone from it.
+  // Nothing at first, null while one is under way.
+  const scanned = !preview.value
+    ? undefined
+    : preview.value.State === 'Computing'
+      ? null
+      : (preview.value.Preview?.ComputedAt ?? null);
+  const lastScanned = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (scanned && lastScanned.current !== undefined) activity.reload();
+    lastScanned.current = scanned;
+  }, [scanned]);
   const [acting, setActing] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
   const [notice, setNotice] = useState('');
@@ -374,9 +420,11 @@ export function OptimizeSettings({
   const heldCount = status?.Totals.OriginalsHeld ?? 0;
   const heldSize = status?.Totals.OriginalsHeldSize ?? 0;
   const heldUntil = status?.Totals.OriginalsHeldUntil;
-  // Older results the latest ones leave out, that something can still be done with.
-  const hiddenUndo = !!status && status.Totals.Undoable > status.Recent.filter((r) => r.CanUndo).length;
-  const hiddenRetry = !!status && status.Totals.Retryable > status.Recent.filter((r) => r.CanRetry).length;
+  // Older files the list leaves out, that something can still be done with.
+  const more = status?.More ?? 0;
+  const files = byFile(status?.Recent ?? []);
+  const attention = files.filter(needsAttention);
+  const others = files.filter((f) => !needsAttention(f));
   // A run that just ended has changed what's left to do.
   const wasRunning = useRef(false);
   useEffect(() => {
@@ -389,6 +437,17 @@ export function OptimizeSettings({
       ? `Put the original of “${result.Name}” back? The optimized file is deleted.`
       : `Delete the optimized copy of “${result.Name}”? The file in your library isn’t touched.`;
     if (confirm(message)) void act(() => api.undoOptimize(result.Id));
+  };
+
+  // By file, so that one opened stays open when what was pressed in it moves the file to the other list.
+  const openHistories = useRef(new Map<string, boolean>());
+  const results = {
+    disabled: acting || running,
+    openHistories: openHistories.current,
+    // Only said where a run would otherwise delete it for its age.
+    sayKeptUntil: deletesAfter(saved ?? config) < Infinity,
+    onUndo: undo,
+    onRetry: (result: OptimizeResult) => void act(() => api.retryOptimize(result.Id)),
   };
 
   // How many originals of replaced files the admin was asked about and kept, so the next ask names the ones after
@@ -666,7 +725,7 @@ export function OptimizeSettings({
           </div>
         </section>
 
-        <section class="lmna-storage__section" aria-label="Optimizer activity">
+        <section class="lmna-storage__section lmna-optimize__activity" aria-label="Optimizer activity">
           <h2>Activity</h2>
           {activity.failed && !status && (
             <p role="alert" class="lmn-admin__updates-error">
@@ -709,7 +768,7 @@ export function OptimizeSettings({
                 ) : (
                   <button
                     type="button"
-                    class="lmna-btn"
+                    class="lmna-btn lmna-btn--primary"
                     disabled={acting || busy || !!cannotStart}
                     onClick={() => void act(api.startOptimize, true)}
                   >
@@ -720,15 +779,7 @@ export function OptimizeSettings({
               </div>
 
               {status.Totals.Files > 0 && (
-                <p class="lmna-optimize__totals">
-                  <strong>{formatBytes(status.Totals.Saved)}</strong>{' '}
-                  <span class="lmna-storage__files">
-                    saved by optimizing {formatFiles(status.Totals.Files)}
-                    {status.Totals.OriginalsKept > 0
-                      ? `, once the ${formatNumber(status.Totals.OriginalsKept)} kept ${status.Totals.OriginalsKept === 1 ? 'original is' : 'originals are'} deleted (${formatBytes(status.Totals.OriginalsSize)})`
-                      : ''}
-                  </span>
-                </p>
+                <Savings totals={status.Totals} running={running} days={deletesAfter(saved ?? config)} />
               )}
               {status.Totals.Copies > 0 && (
                 <p class="lmna-optimize__totals">
@@ -783,65 +834,12 @@ export function OptimizeSettings({
                 </div>
               )}
 
-              {status.Recent.length > 0 && (
-                <ol class="lmna-top lmna-optimize__results" aria-label="Latest results">
-                  {status.Recent.map((r) => (
-                    <li key={r.Id} class="lmna-top__item">
-                      <a class="lmna-top__title" href={detailsHash(r.ItemId)}>
-                        {r.Name}
-                      </a>
-                      <span class="lmna-top__size">
-                        {r.State === 'Done'
-                          ? `${formatBytes(r.SourceSize)} → ${formatBytes(r.OptimizedSize)}`
-                          : formatBytes(r.SourceSize)}
-                      </span>
-                      <span class="lmna-top__meta">
-                        {[
-                          resultLabel(r),
-                          r.State === 'Done' && !r.OriginalKept && !r.CanUndo ? 'original deleted' : null,
-                          r.Retry && r.State !== 'Failed' ? 'will be tried again' : null,
-                          r.Reason,
-                          // Only said where a run would otherwise delete it for its age.
-                          r.KeptUntil && deletesAfter(saved ?? config) < Infinity
-                            ? `original kept until at least ${formatDateTime(new Date(r.KeptUntil))}`
-                            : null,
-                          formatDateTime(new Date(r.At)),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                        {r.CanUndo && (
-                          <button
-                            type="button"
-                            class="lmna-btn lmna-optimize__undo"
-                            disabled={acting || running}
-                            aria-label={`Undo ${r.Name}`}
-                            onClick={() => undo(r)}
-                          >
-                            Undo
-                          </button>
-                        )}
-                        {r.CanRetry && (
-                          <button
-                            type="button"
-                            class="lmna-btn lmna-optimize__undo"
-                            disabled={acting || running}
-                            aria-label={`Try ${r.Name} again`}
-                            onClick={() => void act(() => api.retryOptimize(r.Id))}
-                          >
-                            Try again
-                          </button>
-                        )}
-                      </span>
-                    </li>
-                  ))}
-                </ol>
-              )}
-              {!showAll && (hiddenUndo || hiddenRetry) && (
+              {attention.length > 0 && <Results title="Needs attention" files={attention} {...results} />}
+              {others.length > 0 && <Results title="Latest results" files={others} {...results} />}
+              {!showAll && more > 0 && (
                 <div class="lmna-row">
                   <button type="button" class="lmna-btn" onClick={() => setShowAll(true)}>
-                    {hiddenRetry
-                      ? 'Show older results that can be undone or tried again'
-                      : `Show all ${formatNumber(status.Totals.Undoable)} that can be undone`}
+                    {`Show ${formatNumber(more)} older ${more === 1 ? 'file' : 'files'} that can still be undone or tried again`}
                   </button>
                 </div>
               )}
@@ -850,6 +848,197 @@ export function OptimizeSettings({
         </section>
       </div>
     </Card>
+  );
+}
+
+/**
+ * What optimizing came to, in two steps: what the files take before and after, then what that means for the disk now.
+ * Both count the same way, against what the files took before: while an original is kept the disk holds both versions,
+ * so it's fuller than it was, and only gains once the original is deleted.
+ */
+function Savings({
+  totals,
+  running,
+  days,
+}: {
+  totals: OptimizeStatus['Totals'];
+  running: boolean;
+  days: number;
+}) {
+  // The ones held to be deleted are spoken of apart, with their own day.
+  const held = totals.OriginalsHeld ?? 0;
+  const kept = totals.OriginalsKept - held;
+  const size = totals.OriginalsSize - (totals.OriginalsHeldSize ?? 0);
+  // Less in use than before, or more when it's below zero.
+  const less = totals.Before - totals.After - totals.OriginalsSize;
+  return (
+    <>
+      <p class="lmna-optimize__totals">
+        <strong>{formatFiles(totals.Files)} optimized</strong>{' '}
+        <span class="lmna-storage__files">
+          {formatBytes(totals.Before)} before, {formatBytes(totals.After)} after. This counts only the files
+          Lumen has optimized, not your whole library.
+        </span>
+      </p>
+      <p class="lmna-optimize__totals">
+        <strong>
+          {less > 0
+            ? `${formatBytes(less)} saved so far`
+            : less < 0
+              ? `${formatBytes(-less)} more in use for now`
+              : 'No change in space so far'}
+        </strong>{' '}
+        <span class="lmna-storage__files">
+          {keptOriginals(totals, running, kept, size, less + size, days)}
+        </span>
+      </p>
+    </>
+  );
+}
+
+/** What's still kept, what deleting it does to the disk, and when that happens. */
+function keptOriginals(
+  totals: OptimizeStatus['Totals'],
+  running: boolean,
+  kept: number,
+  size: number,
+  lessAfter: number,
+  days: number,
+): string {
+  if (kept === 0) {
+    if (totals.OriginalsKept > 0) return 'The originals still kept are set to be deleted, as said below.';
+    // An interrupted file's original may still be somewhere: nothing is claimed of it. During a run none is counted.
+    return running || totals.Interrupted > 0 ? '' : 'The originals have been deleted.';
+  }
+  const one = kept === 1;
+  const after =
+    lessAfter > 0 ? `, and these files then take ${formatBytes(lessAfter)} less than before optimizing` : '';
+  return (
+    `${formatNumber(kept)} ${one ? 'original is' : 'originals are'} still kept next to the optimized ${one ? 'version' : 'versions'}. ` +
+    `Deleting ${one ? 'it' : 'them'} frees ${formatBytes(size)}${after}. ` +
+    (days < Infinity
+      ? `Lumen deletes an original by itself ${formatNumber(days)} ${days === 1 ? 'day' : 'days'} after its file was optimized, at the next run, unless that file has been replaced since or the list below says the original is kept longer.`
+      : `${one ? 'It stays' : 'They stay'} until you delete ${one ? 'it' : 'them'}.`)
+  );
+}
+
+interface ResultActions {
+  disabled: boolean;
+  /** The files whose earlier attempts the admin opened or closed, kept across both lists. */
+  openHistories: Map<string, boolean>;
+  sayKeptUntil: boolean;
+  onUndo: (result: OptimizeResult) => void;
+  onRetry: (result: OptimizeResult) => void;
+}
+
+/** One row per library file, saying how it stands now, with its earlier tries folded away under it. */
+function Results({ title, files, ...actions }: { title: string; files: FileTries[] } & ResultActions) {
+  // A remote's D-pad only stops at what takes focus: without a stop on each, a long history would be scrolled past.
+  const tv = getLayout() === 'tv';
+  return (
+    <>
+      <h3 class="lmna-optimize__heading">{title}</h3>
+      <ol class="lmna-optimize__results" aria-label={title}>
+        {files.map(({ file, now, before }) => {
+          const { label, tone } = outcome(now);
+          const tries = Math.max(now.Tries - 1, before.length);
+          const earlier = `${formatNumber(tries)} earlier ${tries === 1 ? 'attempt' : 'attempts'}`;
+          return (
+            <li key={file} class="lmna-optimize__file">
+              <div class="lmna-optimize__result">
+                <div class="lmna-optimize__told">
+                  <div class="lmna-optimize__name">
+                    <a class="lmna-top__title" href={detailsHash(now.ItemId)}>
+                      {now.Name}
+                    </a>
+                    <span class={`lmna-optimize__status lmna-optimize__status--${tone}`}>{label}</span>
+                  </div>
+                  <div class="lmna-optimize__detail">{detailsOf(now, actions.sayKeptUntil)}</div>
+                </div>
+                <ResultButtons result={now} {...actions} />
+              </div>
+              {before.length > 0 && (
+                // Open from the start where an earlier try still has something to press: folded away, nobody would know.
+                <details
+                  class="lmna-optimize__more"
+                  open={actions.openHistories.get(file) ?? before.some((r) => r.CanUndo || r.CanRetry)}
+                  onToggle={(e) => actions.openHistories.set(file, e.currentTarget.open)}
+                >
+                  <summary class="focusable" aria-label={`${earlier} at ${now.Name}`}>
+                    {earlier}
+                  </summary>
+                  <ol class="lmna-optimize__history">
+                    {before.map((r) => (
+                      <li key={r.Id} class="lmna-optimize__result">
+                        {/* The stop is beside the buttons, not around them: from around them a remote can't get in. */}
+                        <div
+                          class={`lmna-optimize__told lmna-optimize__detail${tv ? ' lmna-storage__stop focusable' : ''}`}
+                          tabIndex={tv ? 0 : undefined}
+                        >
+                          {`${outcome(r).label} · ${detailsOf(r, actions.sayKeptUntil)}`}
+                        </div>
+                        <ResultButtons result={r} {...actions} />
+                      </li>
+                    ))}
+                    {tries > before.length && (
+                      <li class="lmna-optimize__detail">
+                        Only the latest attempts are shown, and any that can still be undone.
+                      </li>
+                    )}
+                  </ol>
+                </details>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </>
+  );
+}
+
+function detailsOf(r: OptimizeResult, sayKeptUntil: boolean): string {
+  return [
+    r.State === 'Done'
+      ? `${formatBytes(r.SourceSize)} → ${formatBytes(r.OptimizedSize)}`
+      : formatBytes(r.SourceSize),
+    outcome(r).detail,
+    r.State === 'Done' && !r.OriginalKept && !r.CanUndo ? 'original deleted' : null,
+    r.Reason,
+    r.KeptUntil && sayKeptUntil
+      ? `original kept until at least ${formatDateTime(new Date(r.KeptUntil))}`
+      : null,
+    formatDateTime(new Date(r.At)),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function ResultButtons({ result, disabled, onUndo, onRetry }: { result: OptimizeResult } & ResultActions) {
+  return (
+    <>
+      {result.CanUndo && (
+        <button
+          type="button"
+          class="lmna-btn lmna-optimize__act"
+          disabled={disabled}
+          aria-label={`Undo ${result.Name}`}
+          onClick={() => onUndo(result)}
+        >
+          Undo
+        </button>
+      )}
+      {result.CanRetry && (
+        <button
+          type="button"
+          class={`lmna-btn lmna-optimize__act${result.State === 'Failed' && !result.Retry ? ' lmna-btn--primary' : ''}`}
+          disabled={disabled}
+          aria-label={`Try again: ${result.Name}`}
+          onClick={() => onRetry(result)}
+        >
+          Try again
+        </button>
+      )}
+    </>
   );
 }
 
