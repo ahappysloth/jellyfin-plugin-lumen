@@ -28,6 +28,25 @@ public readonly record struct FileStamp(long Size, DateTime ModifiedUtc)
 /// begun, and is finished from what's on disk at the next run.</param>
 public readonly record struct UndoOutcome(string? Problem, bool Open = false);
 
+/// <summary>A drive attached at a folder, as far as it can be known again: a disk, a share, a container's volume. While
+/// one is offline its folder is there and empty, and a container is given the host's empty folder in its place, attached
+/// like the drive itself: that's on some other disk, which these tell apart.</summary>
+/// <param name="Format">Its kind of file system, as the system names it, and for ZFS on Linux the dataset's name.</param>
+/// <param name="Size">Its bytes, free or not.</param>
+public sealed record OptimizeDrive(string Format, long Size)
+{
+    // What a disk formatted this way says of its size stays put. On the others (a ZFS pool, a share, several disks
+    // shown as one) it can move with what's stored, this job's own files included, so only the kind is compared.
+    private static readonly HashSet<string> Steady = new(["ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "apfs", "hfs", "ntfs", "ntfs3", "exfat", "vfat", "msdos", "fuseblk"], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether another look found the same drive, as far as can be told: a small difference in size is what
+    /// btrfs sets aside for itself.</summary>
+    public bool Is(OptimizeDrive? other) =>
+        other is not null
+        && string.Equals(Format, other.Format, StringComparison.OrdinalIgnoreCase)
+        && (!Steady.Contains(Format) || Math.Abs(Size - other.Size) <= Size / 100);
+}
+
 /// <summary>What became of a verified new file.</summary>
 /// <param name="Placed">Whether it's now at its final path (and the original, if it was to be replaced, moved aside).</param>
 /// <param name="Verdict">How its size stood against the original's, as read from disk just before.</param>
@@ -86,6 +105,10 @@ public static class OptimizeFiles
     /// <summary>Seam for tests: told of each file once it was read for its fingerprint, so a test can have another
     /// program change something at that moment.</summary>
     internal static AsyncLocal<Action<string>?> PrintedForTests { get; } = new();
+
+    /// <summary>Gets the seam tests use to say which folders are drives of their own just now, as the system lists
+    /// them, and what each is. Never set outside tests.</summary>
+    internal static AsyncLocal<Func<IReadOnlyDictionary<string, OptimizeDrive>>?> DrivesForTests { get; } = new();
 
     /// <summary>A file's bytes as the disk has them now; null when it's missing, empty or can't be read.</summary>
     public static long? ActualSize(string path) => FileStamp.Of(path) is { Size: > 0 } stamp ? stamp.Size : null;
@@ -156,6 +179,54 @@ public static class OptimizeFiles
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// The drive attached at the very folder a file is directly in, or null when that folder is no drive of its own or
+    /// it can't be told.
+    /// </summary>
+    /// <param name="path">The file's full path; it needn't exist.</param>
+    public static OptimizeDrive? Drive(string path)
+    {
+        if (RealPath(Path.GetDirectoryName(path)!) is not { } folder)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (DrivesForTests.Value is { } drives)
+            {
+                return drives().GetValueOrDefault(folder);
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                // Read from the system's own list: DriveInfo takes a folder with a space in its name, or one with two
+                // things attached at it, for another drive.
+                return MountedAs(File.ReadLines("/proc/self/mounts"), folder) is { } format ? new OptimizeDrive(format, new DriveInfo(folder).TotalSize) : null;
+            }
+
+            // Only a listed drive is asked about: on Windows, DriveInfo throws for a folder on a network path.
+            return DriveInfo.GetDrives().FirstOrDefault(d => OptimizePaths.Same(d.Name, folder)) is { } drive ? new OptimizeDrive(drive.DriveFormat, drive.TotalSize) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The kind of file system Linux lists as attached at a folder, or null when none is: the last one listed,
+    /// which is the one on top. A ZFS dataset comes with its name: with one offline, what a container is given in its
+    /// place is most often a folder of the dataset above it, ZFS as well.</summary>
+    public static string? MountedAs(IEnumerable<string> mounts, string folder)
+    {
+        // These four characters are listed as a backslash and three digits.
+        var listed = folder.Replace("\\", "\\134", StringComparison.Ordinal).Replace(" ", "\\040", StringComparison.Ordinal)
+            .Replace("\t", "\\011", StringComparison.Ordinal).Replace("\n", "\\012", StringComparison.Ordinal);
+        return mounts.Select(line => line.Split(' ')).LastOrDefault(part => part.Length > 2 && part[1] == listed) is { } mount
+            ? mount[2] == "zfs" ? $"zfs {mount[0]}" : mount[2]
+            : null;
     }
 
     /// <summary>
@@ -495,7 +566,8 @@ public static class OptimizeFiles
     /// <param name="plan">The job's paths.</param>
     /// <param name="read">The original's stamp when the encode started.</param>
     /// <param name="verified">The new file's bytes when it passed its checks.</param>
-    public static PlaceResult Place(OptimizePlan plan, FileStamp read, long verified)
+    /// <param name="drive">The original's folder's <see cref="Drive"/>.</param>
+    public static PlaceResult Place(OptimizePlan plan, FileStamp read, long verified, OptimizeDrive? drive = null)
     {
         var originalSize = ActualSize(plan.Source);
         var optimizedSize = ActualSize(plan.Work);
@@ -504,6 +576,15 @@ public static class OptimizeFiles
         {
             DiscardWork(plan);
             return new PlaceResult(false, verdict, originalSize, optimizedSize, null);
+        }
+
+        // Nothing is moved into the empty folder a drive leaves when it goes offline part-way.
+        void Attached()
+        {
+            if (Offline(plan.Source, drive))
+            {
+                throw new IOException($"The drive at {Path.GetDirectoryName(plan.Source)} looks offline.");
+            }
         }
 
         PlaceResult Refuse(string problem)
@@ -591,6 +672,7 @@ public static class OptimizeFiles
 
         try
         {
+            Attached();
             Move(plan.Work, plan.Final);
             return new PlaceResult(true, verdict, originalSize, optimizedSize, null);
         }
@@ -604,6 +686,7 @@ public static class OptimizeFiles
 
             try
             {
+                Attached();
                 Move(plan.Original!, plan.Source);
             }
             catch (Exception back) when (back is IOException or UnauthorizedAccessException)
@@ -1158,7 +1241,11 @@ public static class OptimizeFiles
 
                 // Looked at before the move, like a file in the way: an original isn't taken from where it's kept to a
                 // folder that may be an offline drive's empty stand-in.
-                if (NoFolder(record, emptied: steppedAside || File.Exists(aside)) is { } missing)
+                // Whether the optimized file is aside, by this go or an earlier one, is known from here on: once a move
+                // has failed for a drive that dropped out, it may not be seen there. When it can't be told (null), the
+                // Undo isn't closed over it, but nor is the folder being empty put down to it.
+                var isAside = steppedAside ? true : Exists(aside);
+                if (NoFolder(record, emptied: isAside == true) is { } missing)
                 {
                     return new(missing, true);
                 }
@@ -1178,8 +1265,15 @@ public static class OptimizeFiles
                     {
                         if (!steppedAside)
                         {
-                            // Nothing was moved by this go; an earlier one may have left the optimized file aside.
-                            return new($"The original couldn't be moved back: {e.Message}", File.Exists(aside));
+                            // Nothing was moved by this go; an earlier one may have left the optimized file aside,
+                            // on a drive that was gone when it was first looked for and is back by now.
+                            return new($"The original couldn't be moved back: {e.Message}", isAside != false || Exists(aside) != false);
+                        }
+
+                        // The optimized file isn't put in an offline drive's empty folder either: it stays aside.
+                        if (Offline(record.Source, record.Drive))
+                        {
+                            return new($"The original couldn't be moved back ({e.Message}), and the drive at {Path.GetDirectoryName(record.Source)} looks offline. The original is safe at {record.Original}, and the Undo is finished at the next run once the drive is back.", true);
                         }
 
                         try
@@ -1331,10 +1425,18 @@ public static class OptimizeFiles
             return record with { State = OptimizeState.Done, Reason = null, At = now };
         }
 
-        // The new file didn't arrive whole, so the original goes back. A file in its way is cleared only when it's a
-        // copy that was cut off: the start of the work file, or (where the original's own path is the one in the way)
-        // the start of the original, from a put-back that was itself interrupted. Anything else there, such as a file
-        // another program has since put in the gap, isn't Lumen's to remove.
+        // The new file didn't arrive whole, so the original goes back. Aside, it left its folder empty if nothing else
+        // was in it, so that alone is no sign of a drive offline. Asked before what's in the way is looked for, so that
+        // a drive just back isn't missed by both.
+        if (NoFolder(record, emptied: true) is { } missing)
+        {
+            return Open(missing);
+        }
+
+        // A file in its way is cleared only when it's a copy that was cut off: the start of the work file, or (where the
+        // original's own path is the one in the way) the start of the original, from a put-back that was itself
+        // interrupted. Anything else there, such as a file another program has since put in the gap, isn't Lumen's to
+        // remove.
         foreach (var path in OptimizePaths.Same(record.Final, record.Source) ? new[] { record.Source } : [record.Final, record.Source])
         {
             if (!File.Exists(path))
@@ -1366,19 +1468,24 @@ public static class OptimizeFiles
     /// <summary>
     /// Why an original can't go back for want of its folder, or null when the folder is there or can safely be made.
     /// A title's folder that has gone (the title deleted, or renamed by an upgrade) is made again. But a drive that
-    /// isn't mounted leaves an empty folder where it was, and a folder made in that would be on the wrong disk, hidden
-    /// once the drive is back with the original in it: so nothing is made under a folder with nothing else in it. The
+    /// isn't mounted leaves an empty folder where it was (or none), and a folder made in that would be on the wrong
+    /// disk, hidden once the drive is back with the original in it: so nothing is made under a folder with nothing else
+    /// in it, nor is a folder on record as a drive of its own (<see cref="OptimizeRecord.Drive"/>) made again. The
     /// title's own folder with nothing in it is no different (a file that sat directly in the drive's folder), unless
-    /// it's this Undo that emptied it, by setting the optimized file aside.
+    /// it's this job that emptied it, by setting the file that was there aside. Even then, a folder on record as a
+    /// drive of its own has to be that drive now.
     /// </summary>
     private static string? NoFolder(OptimizeRecord record, bool emptied = false)
     {
         var folder = Path.GetDirectoryName(record.Source)!;
+        var (back, then) = record.State == OptimizeState.Swapping
+            ? ("this is put right at the next run once it's back", "this is put right at the next run")
+            : ("try again once it's back", "try again");
         if (Directory.Exists(folder))
         {
-            return emptied || Directory.EnumerateFileSystemEntries(folder).Any()
+            return (emptied && !Offline(record.Source, record.Drive)) || Directory.EnumerateFileSystemEntries(folder).Any()
                 ? null
-                : $"The folder {folder} is empty, as it is when a drive is offline, so the original wasn't moved there. It's safe at {record.Original}. If a drive is offline, try again once it's back; otherwise put any file in that folder, so that it isn't empty, and try again.";
+                : $"The folder {folder} is empty, as it is when a drive is offline, so the original wasn't moved there. It's safe at {record.Original}. If a drive is offline, {back}; otherwise put any file in that folder, so that it isn't empty, and {then}.";
         }
 
         var above = Path.GetDirectoryName(folder);
@@ -1387,9 +1494,19 @@ public static class OptimizeFiles
             above = Path.GetDirectoryName(above);
         }
 
-        return above is not null && Directory.EnumerateFileSystemEntries(above).Any()
+        var bare = above is null || !Directory.EnumerateFileSystemEntries(above).Any();
+        return !bare && record.Drive is null
             ? null
-            : $"The folder {folder} is gone and {above ?? "everything above it"} is empty, as it is when a drive is offline, so the original wasn't moved there. It's safe at {record.Original}. If a drive is offline, try again once it's back; otherwise make that folder, put any file in it so that it isn't empty, and try again.";
+            : $"The folder {folder} is gone{(bare ? $" and {above ?? "everything above it"} is empty" : string.Empty)}, as it is when a drive is offline, so the original wasn't moved there. It's safe at {record.Original}. If a drive is offline, {back}; otherwise make that folder, put any file in it so that it isn't empty, and {then}.";
+    }
+
+    /// <summary>Whether a file's folder, known to be this drive, isn't that drive just now and has nothing in
+    /// it (or has gone). With something in it, it's taken for a folder that is used as it is. Never so of a folder
+    /// that was no drive (null).</summary>
+    private static bool Offline(string path, OptimizeDrive? drive)
+    {
+        var folder = Path.GetDirectoryName(path)!;
+        return drive is not null && !drive.Is(Drive(path)) && (!Directory.Exists(folder) || !Directory.EnumerateFileSystemEntries(folder).Any());
     }
 
     /// <summary>

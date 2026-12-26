@@ -14,7 +14,12 @@ public sealed class OptimizeServiceTests : IDisposable
     private readonly OptimizeHarness _h = new();
     private readonly Progress _progress = new();
 
-    public void Dispose() => _h.Dispose();
+    public void Dispose()
+    {
+        OptimizeFiles.DrivesForTests.Value = null;
+        OptimizeFiles.MoveForTests.Value = null;
+        _h.Dispose();
+    }
 
     [Fact]
     public async Task TurnedOff_ARunDoesNothingAtAll()
@@ -28,6 +33,100 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.Empty(_h.Journal.All());
         Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
         Assert.False(Directory.Exists(Path.Combine(_h.Library.Root, ".lumen")));
+    }
+
+    [Fact]
+    public async Task WhetherAFilmsFolderIsADriveOfItsOwn_IsOnRecordBeforeItsFilesMove()
+    {
+        var film = _h.Film("Heat (1995)");
+        var other = _h.Film("Ronin (1998)");
+        var drive = OptimizeFiles.RealPath(Path.GetDirectoryName(film.Path!)!)!;
+        OptimizeFiles.DrivesForTests.Value = () => new Dictionary<string, OptimizeDrive> { [drive] = new("ext4", 5000) };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal([(OptimizeState.Swapping, 5000L), (OptimizeState.Done, 5000L)], _h.Journal.Saves.Where(r => r.Source == film.Path).Select(r => (r.State, r.Drive?.Size ?? 0)));
+        Assert.All(_h.Journal.Saves.Where(r => r.Source == other.Path), r => Assert.Null(r.Drive));
+
+        // A history from before this was noted: an Undo looks for itself, before it moves anything.
+        var record = _h.Journal.All().Single(r => r.Source == film.Path);
+        _h.Journal.Save(record with { Drive = null });
+        _h.Journal.Saves.Clear();
+        Assert.Null(_h.Service.Undo(record.Id).Problem);
+
+        var begun = _h.Journal.Saves[0];
+        Assert.Equal((true, 5000L), (begun.Undoing, begun.Drive?.Size ?? 0));
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+    }
+
+    [Fact]
+    public async Task ADriveGoingOfflineAsItsFilmIsSwapped_LeavesTheOriginalAside_UntilTheRunAfterItIsBack()
+    {
+        var film = _h.Film("Heat (1995)");
+        var drive = OptimizeFiles.RealPath(Path.GetDirectoryName(film.Path!)!)!;
+        var there = true;
+        OptimizeFiles.DrivesForTests.Value = () => there ? new Dictionary<string, OptimizeDrive> { [drive] = new("ext4", 5000) } : new Dictionary<string, OptimizeDrive>();
+        OptimizeFiles.MoveForTests.Value = (from, to) =>
+        {
+            if (to == film.Path)
+            {
+                there = false;
+                throw new IOException("Input/output error");
+            }
+
+            File.Move(from, to);
+        };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        OptimizeFiles.MoveForTests.Value = null;
+
+        var open = _h.Journal.All().Single();
+        Assert.Equal(OptimizeState.Swapping, open.State);
+        Assert.Contains("looks offline", open.Reason, StringComparison.Ordinal);
+
+        // Still offline at the next run: the original stays aside.
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.Equal(OptimizeState.Swapping, _h.Journal.Find(open.Id)!.State);
+        Assert.Equal((byte)'O', TempLibrary.First(open.Original!));
+        Assert.False(File.Exists(film.Path));
+
+        there = true;
+        _h.Config = new PluginConfiguration();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.Equal(OptimizeState.Failed, _h.Journal.Find(open.Id)!.State);
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+    }
+
+    [Fact]
+    public async Task AnUndo_InAFolderThatIsNoLongerADrive_GoesAhead()
+    {
+        // The drive's films were copied into an ordinary folder of the same name.
+        var film = _h.Film("Heat (1995)");
+        var drive = OptimizeFiles.RealPath(Path.GetDirectoryName(film.Path!)!)!;
+        OptimizeFiles.DrivesForTests.Value = () => new Dictionary<string, OptimizeDrive> { [drive] = new("ext4", 5000) };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        OptimizeFiles.DrivesForTests.Value = () => new Dictionary<string, OptimizeDrive>();
+
+        Assert.Null(_h.Service.Undo(_h.Journal.All().Single().Id).Problem);
+
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+    }
+
+    [Fact]
+    public async Task AnUndo_OfAFilmWhoseDrivesFolderHasGone_ChangesNothing()
+    {
+        var film = _h.Film("Heat (1995)");
+        var drive = OptimizeFiles.RealPath(Path.GetDirectoryName(film.Path!)!)!;
+        OptimizeFiles.DrivesForTests.Value = () => new Dictionary<string, OptimizeDrive> { [drive] = new("ext4", 5000) };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        OptimizeFiles.DrivesForTests.Value = () => new Dictionary<string, OptimizeDrive>();
+        Directory.Delete(drive, true);
+        var record = _h.Journal.All().Single();
+
+        Assert.Contains("is gone", _h.Service.Undo(record.Id).Problem, StringComparison.Ordinal);
+
+        Assert.False(_h.Journal.Find(record.Id)!.Undoing);
+        Assert.False(Directory.Exists(drive));
+        Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
     }
 
     [Fact]

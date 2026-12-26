@@ -154,6 +154,7 @@ public sealed class OptimizeRunner
 
         // Taken just before a swap, and on every record from then on: how the two files are known again afterward.
         (string? Source, string? Optimized) prints = default;
+        OptimizeDrive? drive = null;
         OptimizeRecord Record(OptimizeState state, string? reason, long optimizedSize = 0, string? used = null, bool retry = false) => new(
             id,
             file.ItemId,
@@ -172,7 +173,8 @@ public sealed class OptimizeRunner
             _time.GetUtcNow(),
             Retry: retry,
             SourcePrint: prints.Source,
-            OptimizedPrint: prints.Optimized);
+            OptimizedPrint: prints.Optimized,
+            Drive: drive);
 
         var probed = await _tools.RunAsync(ffprobe, OptimizeCommand.Probe(plan.Source), null, ProbeLimit, cancellationToken).ConfigureAwait(false);
         var source = probed.Ok ? OptimizeProbe.Parse(probed.Output) : null;
@@ -578,8 +580,9 @@ public sealed class OptimizeRunner
 
                 // On record before a file moves: if Jellyfin stops mid-swap, this is how the next start finds the
                 // original.
+                drive = plan.Original is null ? null : OptimizeFiles.Drive(plan.Source);
                 Save(Record(OptimizeState.Swapping, null, measured!.Value, used.Name));
-                placed = OptimizeFiles.Place(plan, stamp, measured.Value);
+                placed = OptimizeFiles.Place(plan, stamp, measured.Value, drive);
                 if (placed.Stranded)
                 {
                     keepWork = true;

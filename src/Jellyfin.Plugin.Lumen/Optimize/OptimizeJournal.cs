@@ -88,6 +88,10 @@ public interface IOptimizeJournal
 /// <param name="RetryAfter">Set on a try that is to be made again when the tries before it for the same file ended that
 /// way too (<see cref="OptimizeRules.Paced"/>): from when a run may try the file again by itself. Null: at the next
 /// run.</param>
+/// <param name="Drive">The drive attached at the very folder the original was in
+/// (<see cref="OptimizeFiles.Drive"/>) when this job's files were last about to be moved; null when that was no
+/// drive of its own. It can only be seen while the drive is there, and is what tells the empty folder it leaves when
+/// it's offline from one the move itself emptied. Null too in a history written before this was noted.</param>
 public sealed record OptimizeRecord(
     string Id,
     Guid ItemId,
@@ -111,7 +115,8 @@ public sealed record OptimizeRecord(
     bool Undoing = false,
     DateTimeOffset? OriginalDueAt = null,
     string? ReplacedSeen = null,
-    DateTimeOffset? RetryAfter = null)
+    DateTimeOffset? RetryAfter = null,
+    OptimizeDrive? Drive = null)
 {
     /// <summary>Gets a value indicating whether the original is still kept aside, to be put back or deleted. Not while
     /// an Undo of it is half-done: where it is then is for recovery to find out.</summary>
