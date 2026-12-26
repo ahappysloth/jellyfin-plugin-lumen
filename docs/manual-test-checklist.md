@@ -364,6 +364,8 @@ real phone shows what the installer and the launch do.
 - [ ] Optimize: a file that comes out no smaller is listed as "Kept original" and is byte-for-byte unchanged. **Undo**
       puts an original back (the title still plays, and isn't optimized again); **Delete kept originals…** asks first,
       then frees the space. Start playing something: no new file starts until playback ends.
+- [ ] Optimize on a small disk (a 2 GB volume, say) with less room left than a file's size plus 512 MB: **Start now**
+      leaves that file alone, and Activity says how many are "waiting for free disk space".
 - [ ] Optimize with "In another folder": the new file appears under that folder, and the library file is untouched.
       Activity counts it as a copy ("copied to the other folder"), not as space saved; its Undo deletes only the copy.
 - [ ] Optimize: **Stop** mid-file, then **Start now**: the stopped file is listed "To be tried again, original untouched"

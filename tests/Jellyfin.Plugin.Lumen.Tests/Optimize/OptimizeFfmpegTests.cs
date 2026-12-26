@@ -28,7 +28,7 @@ public sealed class OptimizeFfmpegTests : IDisposable
     {
         _host.Folders.Add(_library.Root);
         _journal = new RecordingJournal(Path.Combine(_library.Base, "data", "optimize.json"));
-        _runner = new OptimizeRunner(_host, _tools, _journal, new FakeTimeProvider(TestData.Now), new ListLogger<OptimizeRunner>());
+        _runner = new OptimizeRunner(_host, _tools, _journal, new FakeTimeProvider(TestData.Now), new ListLogger<OptimizeRunner>()) { DiskSpace = _ => null };
     }
 
     public void Dispose() => _library.Dispose();
@@ -127,6 +127,43 @@ public sealed class OptimizeFfmpegTests : IDisposable
     }
 
     [Fact]
+    public async Task ClosedCaptionsInsideTheVideo_AreStillThereAfterwards()
+    {
+        if (await Clip(".mkv", "-qp", "0", "-bf", "0") is not { } film)
+        {
+            return;
+        }
+
+        // The clip again, with a caption message put before each picture, as a TV recording has it.
+        var bare = Path.Combine(_library.Base, "bare.h264");
+        var captioned = Path.Combine(_library.Base, "captioned.h264");
+        await Make("-i", film.Path!, "-map", "0:v", "-c", "copy", "-bsf:v", "h264_mp4toannexb", bare);
+        await File.WriteAllBytesAsync(captioned, WithCaptions(await File.ReadAllBytesAsync(bare)));
+        await Make("-r", "25", "-i", captioned, "-i", film.Path!, "-map", "0:v", "-map", "1:a", "-c", "copy", film.Path! + ".mkv");
+        File.Move(film.Path! + ".mkv", film.Path!, true);
+        film = film with { Size = new FileInfo(film.Path!).Length };
+        var before = await Captions(film.Path!);
+        Assert.True(before > 0, "The test clip has no captions.");
+
+        var outcome = await _runner.RunAsync(film, TempLibrary.InLibrary, OptimizeHarness.Software, _ => { }, CancellationToken.None);
+
+        Assert.True(outcome.Record!.State == OptimizeState.Done, outcome.Record.Reason);
+        Assert.Equal(before, await Captions(film.Path!));
+
+        async Task Make(params string[] args)
+        {
+            var made = await _tools.RunAsync(Ffmpeg!, ["-hide_banner", "-nostdin", "-y", "-v", "error", .. args], null, Limit, CancellationToken.None);
+            Assert.True(made.Ok, $"FFmpeg couldn't make the captioned clip: {made.LastError}");
+        }
+
+        async Task<int> Captions(string path)
+        {
+            var frames = await _tools.RunAsync(Ffprobe!, ["-v", "error", "-select_streams", "v", "-show_frames", "-show_entries", "frame_side_data=side_data_type", path], null, Limit, CancellationToken.None);
+            return frames.Output.Split('\n').Count(l => l.Contains("Closed Captions", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
     public async Task AClipThatIsAlreadyTiny_ComesOutNoSmaller_AndIsLeftByteForByte()
     {
         // The lowest quality H.264 can be: a re-encode at a sensible quality can only be bigger.
@@ -176,6 +213,27 @@ public sealed class OptimizeFfmpegTests : IDisposable
     }
 
     /// <summary>A generated test pattern with a tone, as H.264 and AAC; null when this machine can't make one.</summary>
+    /// <summary>An H.264 stream with an ATSC A/53 caption message ahead of the first slice of every picture.</summary>
+    private static byte[] WithCaptions(byte[] stream)
+    {
+        // SEI, registered user data, its length; then country and provider, "GA94", caption data of one pair ("HI",
+        // each with its parity bit), the marker byte, and the end of the SEI.
+        byte[] message = [0, 0, 0, 1, 6, 4, 14, 0xB5, 0, 0x31, 0x47, 0x41, 0x39, 0x34, 3, 0x41, 0xFF, 0xFC, 0xC8, 0x49, 0xFF, 0x80];
+        var made = new List<byte>(stream.Length * 2);
+        for (var i = 0; i < stream.Length; i++)
+        {
+            // A slice (type 1 or 5) whose first bit is set begins at the picture's first block.
+            if (i + 4 < stream.Length && stream[i] == 0 && stream[i + 1] == 0 && stream[i + 2] == 1 && (stream[i + 3] & 31) is 1 or 5 && (stream[i + 4] & 0x80) != 0)
+            {
+                made.AddRange(message);
+            }
+
+            made.Add(stream[i]);
+        }
+
+        return [.. made];
+    }
+
     private async Task<StorageFile?> Clip(string extension, params string[] quality)
     {
         if (Ffmpeg is null || Ffprobe is null)

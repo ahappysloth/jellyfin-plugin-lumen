@@ -318,7 +318,7 @@ internal sealed class OptimizeHarness : IDisposable
         Host.Folders.Add(Library.Root);
         Activity = new OptimizeActivity(Time);
         Journal = new RecordingJournal(Path.Combine(Library.Base, "data", "optimize.json"));
-        Runner = new OptimizeRunner(Host, Tools, Journal, Time, new ListLogger<OptimizeRunner>()) { FreeSpace = _ => null };
+        Runner = new OptimizeRunner(Host, Tools, Journal, Time, new ListLogger<OptimizeRunner>()) { DiskSpace = _ => null };
         _storage = new StorageReportService(Scanner, Time, new ListLogger<StorageReportService>());
         var config = Substitute.For<ILumenConfigStore>();
         config.Current.Returns(_ => Config);

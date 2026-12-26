@@ -149,6 +149,14 @@ public static class OptimizeCommand
 
         args.AddRange([$"-c:{video}", job.Encoder.Name]);
         AppendQuality(args, family, Quality(job.Codec, job.Encoder));
+        if (job.Encoder.Name == OptimizeEncoders.X265)
+        {
+            // Closed captions carried inside the video (TV recordings, some discs) are dropped by x265 unless asked
+            // for. x264, NVENC and VAAPI keep them by default; HEVC from Apple's encoder loses them and has no option
+            // to keep them. An FFmpeg whose x265 has no such option only warns.
+            args.AddRange([$"-a53cc:{video}", "1"]);
+        }
+
         if (job.Encoder.Pool > 0)
         {
             // The limit is Jellyfin's as this file starts, which may not be what it was when the run did.

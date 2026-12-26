@@ -59,6 +59,29 @@ public sealed class OptimizeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task AFileTheDiskHasNoRoomFor_WaitsForRoom_SaysSo_AndIsTakenOnceThereIs()
+    {
+        // The bigger one would eat into what's left free; the smaller one, reached after it, still fits.
+        var big = _h.Film("Heat (1995)", 2000);
+        var small = _h.Film("Ronin (1998)", 1000);
+        var room = 1500 + OptimizeRunner.LeastReserve;
+        _h.Runner.DiskSpace = _ => (room, 1L << 30);
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'O', TempLibrary.First(big.Path!));
+        Assert.Equal((byte)'N', TempLibrary.First(small.Path!));
+        Assert.Equal(
+            "1 file optimized, 1 waiting for free disk space. A file needs its own size free on its disk, on top of the 5% (512 MB to 50 GB) Lumen leaves.",
+            _h.Service.Status().Message);
+
+        room = 2000 + OptimizeRunner.LeastReserve;
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'N', TempLibrary.First(big.Path!));
+    }
+
+    [Fact]
     public async Task AFileWhoseFolderHasLeftTheChosenLibrariesSinceTheScan_IsLeftAlone_ThoughAnotherLibraryHasIt()
     {
         // The scan still says Movies; in Jellyfin the folder is now only in Shows, which isn't chosen.
