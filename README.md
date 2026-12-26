@@ -142,7 +142,9 @@ picture looks. Watch an optimized file before its original is deleted: until the
   other days or turn the optimizer off. If Jellyfin
   stops while a file is being swapped, the next run settles it before doing anything else, even with the optimizer
   off: the swap is finished if the new file had arrived whole, and the original is put back if it hadn't. An **Undo**
-  that was cut off is finished the same way. Only a leftover Lumen can show to be its own (byte for byte the start of
+  that was cut off is finished the same way. If the file was directly in the folder of a drive attached inside your
+  library, and that drive is offline by then, the original stays where it's kept and goes back at the next run after
+  the drive returns. Only a leftover Lumen can show to be its own (byte for byte the start of
   the file it was moving, or an empty file) is deleted to do that; with any other file in the way, the card says
   where the original is instead. Where a power cut leaves the same original in two places and the two differ, both are
   kept, and the card asks you to delete the one that doesn't play. Beyond that settling, a nightly run with the optimizer off changes no file but

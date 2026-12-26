@@ -380,7 +380,9 @@ public sealed class OptimizeService
             // is then finished at the next run, not left with the title missing and nothing to say why.
             // Asking for the original back also takes back an agreement to delete it, from the moment the Undo is on
             // record: however the Undo ends, the agreement doesn't come back with it.
-            record = seen;
+            // Whether the folder is a drive of its own is looked at afresh while the optimized file shows it's there:
+            // what was a drive may since have been made an ordinary folder.
+            record = seen with { Drive = seen.Original is not null && File.Exists(seen.Final) ? OptimizeFiles.Drive(seen.Source) : seen.Drive };
             var unheld = record with { ReplacedSeen = null };
             var began = false;
             var outcome = OptimizeFiles.Undo(record, () => began = Save(unheld with { Undoing = true }, "Nothing was changed") is null);

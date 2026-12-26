@@ -11,12 +11,14 @@ namespace Jellyfin.Plugin.Lumen.Tests.Optimize;
 /// </summary>
 public sealed class OptimizeRecoveryTests : IDisposable
 {
+    private static readonly OptimizeDrive Big = new("ext4", 4_000_000_000_000);
     private readonly TempLibrary _library = new();
 
     public void Dispose()
     {
         OptimizeFiles.MoveForTests.Value = null;
         OptimizeFiles.FlushForTests.Value = null;
+        OptimizeFiles.DrivesForTests.Value = null;
         _library.Dispose();
     }
 
@@ -944,6 +946,393 @@ public sealed class OptimizeRecoveryTests : IDisposable
         Assert.False(File.Exists(aside));
     }
 
+    [Theory]
+    [InlineData("4K", ".mkv")]
+    [InlineData("4K films", ".avi")]
+    public void ASwapCutOff_OnADriveInsideTheLibrary_WaitsForThatDrive(string name, string extension)
+    {
+        // The film was all there was directly in the drive's folder: aside, it leaves that as empty as the drive being
+        // offline does. What tells them apart is that the folder was a drive when the swap began.
+        var (record, plan) = AloneOnADrive(name, extension);
+        Aside(plan);
+
+        foreach (var gone in new[] { false, true })
+        {
+            // Offline: its folder is left empty, or isn't left at all.
+            Drives();
+            if (gone)
+            {
+                Directory.Delete(Path.GetDirectoryName(plan.Source)!);
+            }
+
+            var open = OptimizeFiles.Recover(record, TestData.Now);
+
+            Assert.Equal(OptimizeState.Swapping, open.State);
+            Assert.Contains(gone ? "is gone" : "is empty", open.Reason, StringComparison.Ordinal);
+            Assert.Contains(plan.Original!, open.Reason, StringComparison.Ordinal);
+            Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+            Assert.False(File.Exists(plan.Source));
+        }
+
+        // Back, still with nothing on it: the original goes home.
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Source)!);
+        Drives(name);
+        Assert.Equal(OptimizeState.Failed, OptimizeFiles.Recover(record, TestData.Now).State);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+    }
+
+    [Theory]
+    [InlineData("ext4", 500_000_000_000)]
+    [InlineData("ext4", 3_900_000_000_000)]
+    [InlineData("overlay", 4_000_000_000_000)]
+    public void ASwapCutOff_WaitsForItsDrive_WhereAContainerWasGivenTheHostsEmptyFolderInstead(string format, long size)
+    {
+        // The container started with the drive offline: something is attached at its folder all the same.
+        var (record, plan) = AloneOnADrive();
+        Aside(plan);
+        var folder = OptimizeFiles.RealPath(Path.GetDirectoryName(plan.Source)!)!;
+        OptimizeFiles.DrivesForTests.Value = () => new Dictionary<string, OptimizeDrive> { [folder] = new(format, size) };
+
+        var open = OptimizeFiles.Recover(record, TestData.Now);
+
+        Assert.Equal(OptimizeState.Swapping, open.State);
+        Assert.Contains("put right at the next run once it's back", open.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.False(File.Exists(plan.Source));
+    }
+
+    [Theory]
+    [InlineData("zfs", 260_000_000_000, 200_000_000_000)]
+    [InlineData("nfs4", 260_000_000_000, 200_000_000_000)]
+    [InlineData("btrfs", 4_000_000_000_000, 3_999_500_000_000)]
+    public void ADriveWhoseSizeMovesWithWhatIsStored_IsStillThatDrive(string format, long before, long after)
+    {
+        // A film alone on part of a nearly full pool: moved to another part, it takes its own size off the total.
+        var (_, plan) = AloneOnADrive();
+        var folder = OptimizeFiles.RealPath(Path.GetDirectoryName(plan.Source)!)!;
+        OptimizeFiles.DrivesForTests.Value = () => new Dictionary<string, OptimizeDrive> { [folder] = new(format, Directory.EnumerateFileSystemEntries(folder).Any() ? before : after) };
+        var drive = OptimizeFiles.Drive(plan.Source);
+        Assert.Equal(before, drive!.Size);
+
+        Assert.True(OptimizeFiles.Place(plan, FileStamp.Of(plan.Source)!.Value, 400, drive).Placed);
+        Assert.Equal((byte)'N', TempLibrary.First(plan.Final));
+
+        Assert.Null(OptimizeFiles.Undo(OptimizeFilesTests.Record(plan, OptimizeState.Done) with { Drive = drive }).Problem);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+    }
+
+    [Fact]
+    public void ADriveGoingOfflineBetweenASwapsTwoMoves_LeavesTheOriginalAside_AndNothingInItsFolder()
+    {
+        var (record, plan) = AloneOnADrive();
+        OptimizeFiles.MoveForTests.Value = (from, to) =>
+        {
+            File.Move(from, to);
+            Drives();
+        };
+
+        var placed = OptimizeFiles.Place(plan, FileStamp.Of(plan.Source)!.Value, 400, Big);
+
+        Assert.True(placed.Stranded);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.Equal((byte)'N', TempLibrary.First(plan.Work));
+        Assert.False(File.Exists(plan.Final));
+
+        OptimizeFiles.MoveForTests.Value = null;
+        Drives("4K");
+        Assert.Equal(OptimizeState.Failed, OptimizeFiles.Recover(record, TestData.Now).State);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUndoWhoseDriveAndLumensFolderBothDropOut_StaysOpen(bool asideFromBefore)
+    {
+        var (record, plan) = AloneOnADrive();
+        Assert.True(OptimizeFiles.Place(plan, FileStamp.Of(plan.Source)!.Value, 400, Big).Placed);
+        record = record with { State = OptimizeState.Done, Undoing = asideFromBefore };
+        if (asideFromBefore)
+        {
+            File.Move(plan.Final, OptimizeFiles.UndoAside(record));
+        }
+
+        var work = Path.GetDirectoryName(plan.Work)!;
+        OptimizeFiles.MoveForTests.Value = (from, to) =>
+        {
+            if (from == plan.Original)
+            {
+                Drives();
+                Directory.Move(work, work + "-away");
+                throw new IOException("Input/output error");
+            }
+
+            File.Move(from, to);
+        };
+
+        // The optimized file, set aside, can't be seen: the Undo closed now, it would be cleared as a leftover later.
+        Assert.True(asideFromBefore ? OptimizeFiles.RecoverUndo(record, TestData.Now).Undoing : OptimizeFiles.Undo(record).Open);
+        Assert.True(Directory.Exists(work + "-away"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AResumedUndo_StaysOpen_WhenLumensFolderCantBeLookedIn(bool folderEmpty)
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            return;
+        }
+
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400);
+        Assert.True(OptimizeFiles.Place(plan, FileStamp.Of(source)!.Value, 400).Placed);
+        var record = OptimizeFilesTests.Record(plan, OptimizeState.Done) with { Undoing = true };
+        File.Move(plan.Final, OptimizeFiles.UndoAside(record));
+        if (!folderEmpty)
+        {
+            TempLibrary.Write(Path.Combine(Path.GetDirectoryName(source)!, "poster.jpg"), 10, (byte)'P');
+        }
+
+        var tried = false;
+        OptimizeFiles.MoveForTests.Value = (_, _) =>
+        {
+            tried = true;
+            throw new IOException("Input/output error");
+        };
+        var work = Path.GetDirectoryName(plan.Work)!;
+        var mode = File.GetUnixFileMode(work);
+        File.SetUnixFileMode(work, UnixFileMode.None);
+        try
+        {
+            record = OptimizeFiles.RecoverUndo(record, TestData.Now);
+        }
+        finally
+        {
+            File.SetUnixFileMode(work, mode);
+        }
+
+        // Closed here, the optimized file set aside would be cleared as a leftover once the folder can be read again.
+        // And the film's folder being empty may be a drive's that's offline: nothing is moved there.
+        Assert.True(record.Undoing);
+        Assert.Equal(!folderEmpty, tried);
+    }
+
+    [Fact]
+    public void AResumedUndo_StaysOpen_WhenLumensFolderIsBackOnlyAfterTheFirstLook()
+    {
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400);
+        Assert.True(OptimizeFiles.Place(plan, FileStamp.Of(source)!.Value, 400).Placed);
+        var record = OptimizeFilesTests.Record(plan, OptimizeState.Done) with { Undoing = true };
+        File.Move(plan.Final, OptimizeFiles.UndoAside(record));
+        TempLibrary.Write(Path.Combine(Path.GetDirectoryName(source)!, "poster.jpg"), 10, (byte)'P');
+        var work = Path.GetDirectoryName(plan.Work)!;
+        Directory.Move(work, work + "-away");
+        OptimizeFiles.MoveForTests.Value = (_, _) =>
+        {
+            Directory.Move(work + "-away", work);
+            throw new IOException("Input/output error");
+        };
+
+        Assert.True(OptimizeFiles.RecoverUndo(record, TestData.Now).Undoing);
+        Assert.True(File.Exists(OptimizeFiles.UndoAside(record)));
+    }
+
+    [Fact]
+    public void ADriveComingBackDuringRecovery_HasItsPartCopyCleared()
+    {
+        var (record, plan) = AloneOnADrive(extension: ".avi");
+        Aside(plan);
+        var folder = Path.GetDirectoryName(plan.Source)!;
+        var drive = OptimizeFiles.RealPath(folder)!;
+        var looked = false;
+        OptimizeFiles.DrivesForTests.Value = () =>
+        {
+            // Back at the moment it's looked for, with the part of the new file that had got there.
+            looked = true;
+            TempLibrary.Write(plan.Final, 150, (byte)'N');
+            return new Dictionary<string, OptimizeDrive> { [drive] = Big };
+        };
+
+        Assert.Equal(OptimizeState.Failed, OptimizeFiles.Recover(record, TestData.Now).State);
+        Assert.True(looked);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+        Assert.False(File.Exists(plan.Final));
+    }
+
+    [Fact]
+    public void ASwapCutOff_OnWhatWasADrive_IsPutRight_OnceTheFolderHasAFileInIt()
+    {
+        // The way out the card gives, for a drive that isn't coming back.
+        var (record, plan) = AloneOnADrive();
+        Aside(plan);
+        Drives();
+        TempLibrary.Write(Path.Combine(Path.GetDirectoryName(plan.Source)!, "here.txt"), 1);
+
+        Assert.Equal(OptimizeState.Failed, OptimizeFiles.Recover(record, TestData.Now).State);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+    }
+
+    [Fact]
+    public void ASwapCutOff_WithTheFilmAloneInItsFolder_IsPutRight()
+    {
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400);
+        Aside(plan);
+        Drives("4K");
+
+        Assert.Equal(OptimizeState.Failed, OptimizeFiles.Recover(OptimizeFilesTests.Record(plan, OptimizeState.Swapping), TestData.Now).State);
+        Assert.Equal((byte)'O', TempLibrary.First(source));
+    }
+
+    [Fact]
+    public void AnUndoCutOff_OnADriveInsideTheLibrary_WaitsForThatDrive()
+    {
+        var (record, plan) = AloneOnADrive();
+        Assert.True(OptimizeFiles.Place(plan, FileStamp.Of(plan.Source)!.Value, 400, Big).Placed);
+        record = record with { State = OptimizeState.Done, Undoing = true };
+        var aside = OptimizeFiles.UndoAside(record);
+        File.Move(plan.Final, aside);
+        Drives();
+
+        var open = OptimizeFiles.RecoverUndo(record, TestData.Now);
+
+        Assert.True(open.Undoing);
+        Assert.Contains("is empty", open.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.Equal((byte)'N', TempLibrary.First(aside));
+        Assert.False(File.Exists(plan.Source));
+
+        Drives("4K");
+        Assert.Equal(OptimizeState.Undone, OptimizeFiles.RecoverUndo(open, TestData.Now).State);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+        Assert.False(File.Exists(aside));
+    }
+
+    [Fact]
+    public void ADriveGoingOfflineDuringASwap_LeavesTheOriginalAside()
+    {
+        var (record, plan) = AloneOnADrive();
+        var moves = 0;
+        OptimizeFiles.MoveForTests.Value = (from, to) =>
+        {
+            if (++moves == 2)
+            {
+                Drives();
+                throw new IOException("Input/output error");
+            }
+
+            File.Move(from, to);
+        };
+
+        var placed = OptimizeFiles.Place(plan, FileStamp.Of(plan.Source)!.Value, 400, Big);
+
+        Assert.True(placed.Stranded);
+        Assert.Contains("looks offline", placed.Problem, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.False(File.Exists(plan.Source));
+
+        OptimizeFiles.MoveForTests.Value = null;
+        Drives("4K");
+        Assert.Equal(OptimizeState.Failed, OptimizeFiles.Recover(record, TestData.Now).State);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+    }
+
+    [Fact]
+    public void ADriveGoingOfflineDuringAnUndo_LeavesBothFilesAside()
+    {
+        var (record, plan) = AloneOnADrive();
+        Assert.True(OptimizeFiles.Place(plan, FileStamp.Of(plan.Source)!.Value, 400, Big).Placed);
+        record = record with { State = OptimizeState.Done };
+        var moves = 0;
+        OptimizeFiles.MoveForTests.Value = (from, to) =>
+        {
+            if (++moves == 2)
+            {
+                Drives();
+                throw new IOException("Input/output error");
+            }
+
+            File.Move(from, to);
+        };
+
+        var outcome = OptimizeFiles.Undo(record);
+
+        Assert.True(outcome.Open);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Original!));
+        Assert.Equal((byte)'N', TempLibrary.First(OptimizeFiles.UndoAside(record)));
+        Assert.False(File.Exists(plan.Final));
+
+        OptimizeFiles.MoveForTests.Value = null;
+        Drives("4K");
+        Assert.Equal(OptimizeState.Undone, OptimizeFiles.RecoverUndo(record with { Undoing = true }, TestData.Now).State);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+    }
+
+    [Fact]
+    public void OnlyAFileDirectlyInADrivesFolder_IsOnADriveOfItsOwn()
+    {
+        Directory.CreateDirectory(Path.Combine(_library.Root, "4K films", "Heat (1995)"));
+        Drives("4K films");
+
+        Assert.Equal(Big, OptimizeFiles.Drive(Path.Combine(_library.Root, "4K films", "Heat (1995).mkv")));
+        Assert.Null(OptimizeFiles.Drive(Path.Combine(_library.Root, "4K films", "Heat (1995)", "Heat (1995).mkv")));
+        Assert.Null(OptimizeFiles.Drive(Path.Combine(_library.Root, "Heat (1995).mkv")));
+
+        OptimizeFiles.DrivesForTests.Value = () => throw new IOException("no list");
+        Assert.Null(OptimizeFiles.Drive(Path.Combine(_library.Root, "4K films", "Heat (1995).mkv")));
+    }
+
+    [Theory]
+    [InlineData("/media/My 4K", "ext4")]
+    [InlineData("/media/two", "nfs4")]
+    [InlineData("/media", "zfs tank/media")]
+    [InlineData("/media/My", null)]
+    [InlineData("/media/4K", null)]
+    public void WhatIsAttachedAtAFolder_IsReadFromLinuxsOwnList(string folder, string? format)
+    {
+        string[] mounts =
+        [
+            "overlay / overlay rw,relatime 0 0",
+            "tank/media /media zfs rw 0 0",
+            "/dev/sdb1 /media/My\\0404K ext4 rw,relatime 0 0",
+            "systemd-1 /media/two autofs rw 0 0",
+            "nas:/two /media/two nfs4 rw 0 0",
+        ];
+
+        Assert.Equal(format, OptimizeFiles.MountedAs(mounts, folder));
+    }
+
+    [Fact]
+    public void AnOfflineZfsDataset_IsntTakenForTheOneAboveIt()
+    {
+        // A container's volume is the dataset, and while that's offline, its empty folder in the dataset above.
+        var drive = Attached("tank/media/4K", 1000);
+
+        Assert.False(drive.Is(Attached("tank/media", 1000)));
+        Assert.True(drive.Is(Attached("tank/media/4K", 2000)));
+
+        static OptimizeDrive Attached(string dataset, long size) =>
+            new(OptimizeFiles.MountedAs([$"{dataset} /media/4K zfs rw 0 0"], "/media/4K")!, size);
+    }
+
+    [Fact]
+    public void TheSystemsOwnListOfDrives_CanBeRead()
+    {
+        // The one drive every system but Windows has, asked of the system itself. On Windows, a network path is no
+        // drive, and asking about one isn't an error.
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Null(OptimizeFiles.Drive(@"\\localhost\films\heat.mkv"));
+            return;
+        }
+
+        Assert.True(OptimizeFiles.Drive("/heat.mkv")?.Size > 0);
+        Assert.Null(OptimizeFiles.Drive(Path.Combine(_library.Root, "heat.mkv")));
+    }
+
     [Fact]
     public void Undo_MakesEveryFolderThatWentWithTheTitle_UnderOneThatIsStillInUse()
     {
@@ -1468,6 +1857,25 @@ public sealed class OptimizeRecoveryTests : IDisposable
     {
         Directory.CreateDirectory(Path.GetDirectoryName(plan.Original!)!);
         File.Move(plan.Source, plan.Original!);
+    }
+
+    /// <summary>A film that is all there is directly in the folder of a drive inside the library, with the swap of it
+    /// on record as begun.</summary>
+    private (OptimizeRecord Record, OptimizePlan Plan) AloneOnADrive(string name = "4K", string extension = ".mkv")
+    {
+        var source = Path.Combine(_library.Root, name, "Heat (1995)" + extension);
+        TempLibrary.Write(source, 1000, (byte)'O');
+        Drives(name);
+        Assert.Equal(Big, OptimizeFiles.Drive(source));
+        var plan = _library.Plan(source, 400);
+        return (OptimizeFilesTests.Record(plan, OptimizeState.Swapping) with { Drive = Big }, plan);
+    }
+
+    /// <summary>The folders in the library that are drives of their own from now on, and no others.</summary>
+    private void Drives(params string[] names)
+    {
+        var drives = names.ToDictionary(n => OptimizeFiles.RealPath(Path.Combine(_library.Root, n))!, _ => Big);
+        OptimizeFiles.DrivesForTests.Value = () => drives;
     }
 
     /// <summary>A film optimized from 1000 to 400 bytes, as a finished job leaves it.</summary>
