@@ -115,6 +115,8 @@ function status(overrides: Partial<OptimizeStatus> = {}): OptimizeStatus {
     Message: null,
     Totals: totals(),
     Recent: [],
+    // The same scan as the preview's.
+    ScannedAt: '2026-12-01T10:00:00Z',
     ...overrides,
   };
 }
@@ -1240,7 +1242,7 @@ describe('OptimizeSettings activity', () => {
     expect(screen.queryByRole('link', { name: 'Alien (1979)' })).toBeNull();
     fireEvent.click(
       await screen.findByRole('button', {
-        name: 'Show 29 older files that can still be undone or tried again',
+        name: 'Show 29 older files',
       }),
     );
 
@@ -1269,7 +1271,7 @@ describe('OptimizeSettings activity', () => {
 
     fireEvent.click(
       await screen.findByRole('button', {
-        name: 'Show 1 older file that can still be undone or tried again',
+        name: 'Show 1 older file',
       }),
     );
 
@@ -1478,7 +1480,7 @@ describe('OptimizeSettings activity', () => {
           Recent: [
             result({ ...none, Id: 'r1', State: 'Failed', Gone: true }),
             result({ ...none, Id: 'r2', File: 'b', Name: 'Ronin (1998)', State: 'NoSaving', Tries: 2 }),
-            result({ Id: 'r3', File: 'b', Name: 'Ronin (1998)', State: 'Swapping' }),
+            result({ Id: 'r3', File: 'b', Name: 'Ronin (1998)', State: 'Swapping', CanUndo: false }),
             // Waiting a week, which Try again ends: nothing the admin has to do.
             result({ ...none, Id: 'r4', Name: 'Thief (1981)', State: 'Failed', Retry: true, CanRetry: true }),
           ],
@@ -1493,6 +1495,8 @@ describe('OptimizeSettings activity', () => {
         .getAllByRole('link')
         .map((a) => a.textContent),
     ).toEqual(['Ronin (1998)']);
+    // What needs it is in the earlier attempt, so that's in view.
+    expect(attention.querySelector('details')!.open).toBe(true);
     const latest = screen.getByRole('list', { name: 'Latest results' });
     expect(within(latest).getByRole('link', { name: 'Heat (1995)' }).closest('li')).toHaveTextContent(
       /Failed.*has since left your library or been replaced/,
@@ -1588,12 +1592,49 @@ describe('OptimizeSettings activity', () => {
     await waitFor(() => expect(getPreview.mock.calls.length).toBeGreaterThan(1));
     expect(getStatus).toHaveBeenCalledTimes(1);
 
-    getStatus.mockResolvedValue(status({ Recent: [{ ...failed, Gone: true }] }));
+    getStatus.mockResolvedValue(
+      status({ Recent: [{ ...failed, Gone: true }], ScannedAt: '2026-12-01T11:00:00Z' }),
+    );
     getPreview.mockResolvedValue(ready(preview({ ComputedAt: '2026-12-01T11:00:00Z' })));
 
     expect(await screen.findByRole('list', { name: 'Latest results' })).toBeInTheDocument();
     expect(screen.queryByRole('list', { name: 'Needs attention' })).toBeNull();
     expect(getStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks for the results again when a scan was over before the first answer, and only once', async () => {
+    // Compared with an older scan, or none: the preview's was done by the time it answered.
+    const getStatus = vi.fn(async () => status({ ScannedAt: null }));
+    render(<Page api={fakeApi({ getOptimizeStatus: getStatus })} />);
+    await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(2));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(getStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the older files listed when they were asked for while an action was under way', async () => {
+    const old = result({ Id: 'old', Name: 'Alien (1979)' });
+    const getStatus = vi.fn(async (all?: boolean) =>
+      status({ Recent: all ? [result(), old] : [result()], More: all ? 0 : 1 }),
+    );
+    let answer: () => void = () => {};
+    const undone = new Promise<void>((done) => (answer = done));
+    const api = fakeApi({
+      getOptimizeStatus: getStatus,
+      undoOptimize: vi.fn(async () => {
+        await undone;
+        return { ok: true as const, status: status({ Recent: [result()], More: 1 }) };
+      }),
+    });
+    render(<Page api={api} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo Heat (1995)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 older file' }));
+    await screen.findByRole('link', { name: 'Alien (1979)' });
+    answer();
+
+    await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo Heat (1995)' })).toBeEnabled());
+    expect(screen.getByRole('link', { name: 'Alien (1979)' })).toBeInTheDocument();
   });
 
   it('asks for the results once when the last scan is still good', async () => {

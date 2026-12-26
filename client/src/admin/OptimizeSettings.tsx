@@ -362,6 +362,8 @@ export function OptimizeSettings({
   // Every result that can still be undone or tried again, however old, once asked for: the latest results alone would
   // hide them.
   const [showAll, setShowAll] = useState(false);
+  const showingAll = useRef(showAll);
+  showingAll.current = showAll;
   // Start is answered before the run has begun, with a status that says nothing is running: the card goes on asking
   // for a while, so the run shows up (with its Stop) without a reload.
   const watchUntil = useRef(0);
@@ -376,17 +378,15 @@ export function OptimizeSettings({
     pollMs,
   );
   // The end of a scan can settle results: a failed file that has left the library is only known to be gone from it.
-  // Nothing at first, null while one is under way.
-  const scanned = !preview.value
-    ? undefined
-    : preview.value.State === 'Computing'
-      ? null
-      : (preview.value.Preview?.ComputedAt ?? null);
-  const lastScanned = useRef<string | null | undefined>(undefined);
+  // So results compared with another scan than the preview's are asked for again, once for each scan.
+  const scanned = preview.value?.State === 'Ready' ? preview.value.Preview?.ComputedAt : undefined;
+  const compared = activity.value && (activity.value.ScannedAt ?? null);
+  const askedFor = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (scanned && lastScanned.current !== undefined) activity.reload();
-    lastScanned.current = scanned;
-  }, [scanned]);
+    if (!scanned || !activity.value || compared === scanned || askedFor.current === scanned) return;
+    askedFor.current = scanned;
+    activity.reload();
+  }, [scanned, compared]);
   const [acting, setActing] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
   const [notice, setNotice] = useState('');
@@ -403,8 +403,9 @@ export function OptimizeSettings({
         activity.reload();
       } else {
         if (starts) watchUntil.current = Date.now() + startWatchMs;
-        // An action answers with the latest results only: the full list is asked for again.
-        if (showAll) activity.reload();
+        // An action answers with the latest results only: the full list is asked for again, also when it was only
+        // asked for while the action was under way.
+        if (showingAll.current) activity.reload();
         else activity.set(result.status);
       }
     } catch {
@@ -839,7 +840,7 @@ export function OptimizeSettings({
               {!showAll && more > 0 && (
                 <div class="lmna-row">
                   <button type="button" class="lmna-btn" onClick={() => setShowAll(true)}>
-                    {`Show ${formatNumber(more)} older ${more === 1 ? 'file' : 'files'} that can still be undone or tried again`}
+                    {`Show ${formatNumber(more)} older ${more === 1 ? 'file' : 'files'}`}
                   </button>
                 </div>
               )}
@@ -958,10 +959,14 @@ function Results({ title, files, ...actions }: { title: string; files: FileTries
                 <ResultButtons result={now} {...actions} />
               </div>
               {before.length > 0 && (
-                // Open from the start where an earlier try still has something to press: folded away, nobody would know.
+                // Open from the start where an earlier try still has something to press, or was interrupted: folded
+                // away, nobody would know.
                 <details
                   class="lmna-optimize__more"
-                  open={actions.openHistories.get(file) ?? before.some((r) => r.CanUndo || r.CanRetry)}
+                  open={
+                    actions.openHistories.get(file) ??
+                    before.some((r) => r.CanUndo || r.CanRetry || r.State === 'Swapping')
+                  }
                   onToggle={(e) => actions.openHistories.set(file, e.currentTarget.open)}
                 >
                   <summary class="focusable" aria-label={`${earlier} at ${now.Name}`}>

@@ -387,8 +387,8 @@ real phone shows what the installer and the launch do.
 - [ ] Optimize: restart Jellyfin while a file is at 99 % or just finishing (test copies only). Afterwards the title
       still plays; if the card says a file was interrupted, **Start now** puts it right, and no file is left in
       `<library folder>/.lumen/work/` after the next run.
-- [ ] Optimize, with more than 25 results: **Show all … that can be undone** (or **Show older results that can be
-      undone or tried again**) lists the older ones with their Undo and Try again.
+- [ ] Optimize, with more than 25 files in Activity: **Show … older files** lists the older ones that can be undone
+      or tried again, or are to be.
 - [ ] Optimize, test copies only: press **Undo** and stop Jellyfin at once (or pull the share). After the next nightly
       run, or pressing **Undo** again, the original is back in the library, whole, and the result reads "Original put back";
       until then the card says a file was interrupted.

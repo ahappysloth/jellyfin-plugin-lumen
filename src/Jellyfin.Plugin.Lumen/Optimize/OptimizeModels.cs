@@ -68,6 +68,7 @@ public sealed record OptimizeCandidateDto(
 /// them all), each file's newest try first. Interrupted files are listed even when they aren't among the latest, and
 /// so are files that failed, and ones that wait to be tried again, up to as many again of each.</param>
 /// <param name="More">How many older files aren't listed though something can still be done with them, or is to be.</param>
+/// <param name="ScannedAt">When the library scan these results were compared with finished; null before the first.</param>
 public sealed record OptimizeStatusDto(
     bool Running,
     bool Paused,
@@ -79,7 +80,8 @@ public sealed record OptimizeStatusDto(
     string? Message,
     OptimizeDoneDto Totals,
     IReadOnlyList<OptimizeResultDto> Recent,
-    int More = 0);
+    int More = 0,
+    DateTimeOffset? ScannedAt = null);
 
 /// <summary>Everything optimized so far.</summary>
 /// <param name="Files">Files with an optimized version in their place in the library.</param>
