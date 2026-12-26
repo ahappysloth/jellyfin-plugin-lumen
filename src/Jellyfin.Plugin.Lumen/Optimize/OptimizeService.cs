@@ -239,6 +239,8 @@ public sealed class OptimizeService
     /// <returns>Whether there is such a file, and why it couldn't be undone (null when it was).</returns>
     public (bool Found, string? Problem) Undo(string id)
     {
+        // As the admin saw it when pressing: a run that's deleting may take the agreement back for this press while it waits.
+        var held = _journal.Find(id)?.Held == true;
         using var asking = new Asking(_asked, id);
         lock (OptimizeFiles.Gate)
         {
@@ -251,7 +253,7 @@ public sealed class OptimizeService
             {
                 // No file is moved under a run. But the admin asked for this original back, and a run is what would
                 // delete it: an agreement to is taken back now, as Keep after all can be while one is going.
-                return (true, $"Stop the optimizer first. {Unhold(record)}".TrimEnd());
+                return (true, $"Stop the optimizer first. {Unhold(record, held)}".TrimEnd());
             }
 
             var now = _time.GetUtcNow();
@@ -277,7 +279,7 @@ public sealed class OptimizeService
                 // Where that can't be written, the history still holds an agreement to delete this original: asking
                 // for it back takes that back, as on every other way out of here.
                 var unwritten = Save(seen, "The original is back");
-                return (true, unwritten is not null && record.ReplacedSeen is not null ? $"{unwritten} {Unhold(record)}".TrimEnd() : unwritten);
+                return (true, unwritten is not null && record.ReplacedSeen is not null ? $"{unwritten} {Unhold(record, held)}".TrimEnd() : unwritten);
             }
 
             // On record before a file moves, like a swap: an Undo that Jellyfin stopping, or a move failing, cut off
@@ -307,7 +309,7 @@ public sealed class OptimizeService
                     // which is no less a "don't delete it" than Keep after all. Gone by what's on record, not by how
                     // the disk looks just now: an original only out of reach reads here as no longer agreed for,
                     // while the history still says it is.
-                    problem = $"{problem} {Unhold(record)}".TrimEnd();
+                    problem = $"{problem} {Unhold(record, held)}".TrimEnd();
                 }
 
                 return (true, problem);
@@ -378,6 +380,15 @@ public sealed class OptimizeService
             var problems = new List<string>();
             var replaced = new List<OptimizeReplacedDto>();
             var (count, bytes) = DeleteOriginals(kept, problems, CancellationToken.None, replaced);
+
+            // Asked for back while this was going, however late: it isn't asked about in the same breath.
+            foreach (var record in kept.Where(Wanted))
+            {
+                if (replaced.RemoveAll(r => r.Id == record.Id) > 0)
+                {
+                    problems.Add($"{record.Name}: {OptimizeFiles.AskedFor}");
+                }
+            }
 
             // In one order every time, so an admin who kept the first ones can be asked about those after them.
             var skip = Math.Clamp(skipReplaced, 0, replaced.Count);
@@ -932,17 +943,13 @@ public sealed class OptimizeService
                     var problem = delete
                         ? OptimizeFiles.DeleteOriginal(record, record.ReplacedSeen, Wanted)
                         : OptimizeFiles.ReplacedProblem(record, record.ReplacedSeen!);
-                    if (problem is not null && Wanted(record))
-                    {
-                        // Left as it is: the press that's waiting takes the agreement back itself, from the time it
-                        // does so, and says that it did.
-                        continue;
-                    }
-
                     if (problem is not null)
                     {
+                        // Also when a press for it is waiting, which would do the same: Jellyfin may stop before the
+                        // press gets to it. Its days count from now, which is after the press, not from when the run
+                        // began.
                         _logger.LogWarning("Lumen optimizer kept the original of {Name} after all: {Problem}", record.Name, problem);
-                        settled.Add(Kept(record, now));
+                        settled.Add(Kept(record, _time.GetUtcNow()));
                         kept.Add(record.Id);
                     }
                     else if (delete)
@@ -1084,9 +1091,8 @@ public sealed class OptimizeService
 
                 if (OptimizeFiles.DeleteOriginal(record, wanted: Wanted) is { } problem)
                 {
-                    // Asked about only when agreeing would delete it: the original itself is as it was, and nobody is
-                    // waiting to have it back.
-                    if (replaced is not null && !Wanted(record) && OptimizeFiles.ReplacedBy(record) is { } seen && OptimizeFiles.KeepsOriginal(record))
+                    // Asked about only when agreeing would delete it: the original itself is as it was.
+                    if (replaced is not null && OptimizeFiles.ReplacedBy(record) is { } seen && OptimizeFiles.KeepsOriginal(record))
                     {
                         replaced.Add(new OptimizeReplacedDto(record.Id, record.Name, record.SourceSize, seen, record.Final));
                     }
@@ -1123,8 +1129,10 @@ public sealed class OptimizeService
     /// <see cref="KeepHeld"/> does for them all, and "delete after" leaves it alone for some days. Held under the gate
     /// by the caller.
     /// </summary>
-    /// <returns>What to tell the admin became of it; nothing when the original wasn't held just now.</returns>
-    private string Unhold(OptimizeRecord record)
+    /// <param name="record">The result whose original it is.</param>
+    /// <param name="wasHeld">Whether it was held when the admin pressed Undo, whatever took that back since.</param>
+    /// <returns>What to tell the admin became of it; nothing when the original wasn't held.</returns>
+    private string Unhold(OptimizeRecord record, bool wasHeld)
     {
         // The record as it's on file, with only that changed: nothing else the caller has worked out is written.
         var onRecord = _journal.Find(record.Id) ?? record;
@@ -1137,7 +1145,7 @@ public sealed class OptimizeService
         if (unsaved is null)
         {
             Forget([record]);
-            return onRecord.Held ? "It's no longer held to be deleted." : string.Empty;
+            return wasHeld || onRecord.Held ? "It's no longer held to be deleted." : string.Empty;
         }
 
         _keptUnsaved.Add(record.Id);

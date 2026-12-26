@@ -2011,6 +2011,56 @@ public sealed class OptimizeServiceTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AHeldOriginalAskedForWhileAnotherIsBeingDeleted_IsKept_ThoughThePressIsNeverCarriedOut(bool byUndo)
+    {
+        // As when Jellyfin stops with the press still waiting: the run has already put on record that it's kept.
+        var (first, second) = await TwoHeldAsync();
+        OptimizeRecord[] held = [first, second];
+        _h.Time.Advance(OptimizeService.HoldFor + TimeSpan.FromHours(1));
+        _h.Scanner.Files.Clear();
+        Press<bool>? press = null;
+        OptimizeRecord? wanted = null;
+        using var pressing = new ThreadLocal<bool>();
+        _h.Journal.Fails = record =>
+        {
+            if (pressing.Value)
+            {
+                throw new OperationCanceledException();
+            }
+
+            if (press is null && held.Any(r => !File.Exists(r.Original)))
+            {
+                wanted = record;
+                press = new(() =>
+                {
+                    pressing.Value = true;
+                    try
+                    {
+                        _ = byUndo ? _h.Service.Undo(record.Id).Problem : _h.Service.KeepHeld();
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+
+                    return true;
+                });
+            }
+
+            return false;
+        };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        press!.Answer();
+        Assert.Equal((byte)'O', TempLibrary.First(wanted!.Original!));
+        var after = _h.Journal.Find(wanted.Id)!;
+        Assert.Equal((false, null), (after.Held, after.OriginalDeletedAt));
+        Assert.Equal(_h.Time.GetUtcNow() + OptimizeFiles.SpareFor, after.OriginalDueAt);
+    }
+
+    [Theory]
     [InlineData("age")]
     [InlineData("held")]
     [InlineData("held, by keeping them all")]
@@ -2100,6 +2150,43 @@ public sealed class OptimizeServiceTests : IDisposable
 
         // Answered, it's asked about like any other.
         Assert.Single(_h.Service.DeleteOriginals(null)!.Replaced!);
+    }
+
+    [Fact]
+    public async Task DeletingOriginals_DoesNotAskAboutAReplacedFilesOriginal_HoweverLateItIsAskedFor()
+    {
+        var film = _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        TempLibrary.Write(film.Path!, 700, (byte)'U');
+
+        // The kept original is the last thing read before it would be asked about.
+        Press<(bool Found, string? Problem)>? undo = null;
+        var reads = 0;
+        OptimizeFiles.PrintedForTests.Value = path => reads += path == record.Original ? 1 : 0;
+        OptimizeDeletedDto deleted;
+        try
+        {
+            Assert.Single(_h.Service.DeleteOriginals(null)!.Replaced!);
+            var last = reads;
+            reads = 0;
+            OptimizeFiles.PrintedForTests.Value = path =>
+            {
+                if (path == record.Original && ++reads == last)
+                {
+                    undo = new(() => _h.Service.Undo(record.Id));
+                }
+            };
+            deleted = _h.Service.DeleteOriginals(null)!;
+        }
+        finally
+        {
+            OptimizeFiles.PrintedForTests.Value = null;
+        }
+
+        undo!.Answer();
+        Assert.Equal((0, 0), (deleted.Deleted, deleted.Replaced!.Count));
+        Assert.Contains("asked for just now", Assert.Single(deleted.Problems), StringComparison.Ordinal);
     }
 
     [Fact]
