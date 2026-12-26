@@ -2,6 +2,27 @@
 
 All notable changes to Lumen are documented here. Versions follow SemVer; Jellyfin sees them as `MAJOR.MINOR.PATCH.0`.
 
+## [0.7.0] - 2026-12-26
+
+### Added
+- **Optimize**, a new tab in Lumen's settings, re-encodes large videos to a smaller format with Jellyfin's own FFmpeg, on the graphics card or the processor. HEVC takes H.264 and older videos; H.264 takes only older ones. It is off until you turn it on, and re-encodes only in the libraries you choose. "What you'd save" shows an estimate first and changes nothing.
+  - Re-encoding is lossy: every optimized file loses some picture detail. Watch one before its original is deleted.
+  - A new file is used only if it is smaller and passes checks of its length, frames and tracks, and that it plays through. Closed captions inside the video are looked for in short samples of the original, and any found must still be there. Otherwise the original stays as it was.
+  - Originals are kept in a hidden `.lumen` folder until you delete them, or for the number of days you set, so space is freed only then. **Undo** puts one back while it is kept. You can also have the new files put in another folder and your library left alone.
+  - Some files change type: AVI, WMV and TS become MKV, and M4V and MOV become MP4. Jellyfin then sees a new item, which can lose its place in playlists and collections.
+  - **Activity** shows how recent files stand, with the failed ones first, and about how much space was saved.
+  - Known limit: if a folder inside a library is a drive of its own and is offline while Lumen puts an interrupted file right, that film can stay hidden behind the drive once it's back.
+- When a device's decoder fails as a video starts, Lumen tries a converted version once, where the server allows it.
+
+### Changed
+- A settings page left open while someone else saved asks you to reload, rather than saving its old values over the newer ones.
+- Saved Seerr and Trakt keys show as dots.
+- **Remember audio choices** in the profile is a switch, and the season boxes in the request window are easier to see. Switches show on or off in Windows High Contrast.
+
+### Fixed
+- With a TV remote, OK switches Lumen's checkboxes, and the arrows stay inside the request window and reach its seasons and buttons.
+- Going back from a title that failed to play stops its retry.
+
 ## [0.6.12] - 2026-12-23
 
 ### Added
