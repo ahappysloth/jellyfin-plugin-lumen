@@ -72,7 +72,7 @@ public class OptimizePartsTests
     [InlineData("hevc_qsv", "-global_quality 20")]
     [InlineData("hevc_vaapi", "-rc_mode CQP -qp 20")]
     [InlineData("hevc_amf", "-rc cqp -qp_i 20 -qp_p 20")]
-    [InlineData("hevc_videotoolbox", "-q:v 60 -g 250")]
+    [InlineData("hevc_videotoolbox", "-q:v 65 -g 250")]
     public void EachGraphicsCardFamily_IsAskedForQualityItsOwnWay_WithHeadroom(string encoder, string expected)
     {
         var args = string.Join(' ', OptimizeCommand.Build(new OptimizeJob("/m/in.mkv", "/m/out.mkv", "hevc", new OptimizeEncoder(encoder), 8, 0, "hevc")));
@@ -82,6 +82,14 @@ public class OptimizePartsTests
 
         // Neither container holds a data stream, and a hardware encoder can abort on one.
         Assert.Contains("-map -0:d", args, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AppleH264_HasItsOwnQuality()
+    {
+        var args = string.Join(' ', OptimizeCommand.Build(new OptimizeJob("/m/in.mkv", "/m/out.mkv", "h264", new OptimizeEncoder("h264_videotoolbox"), 8, 0, "h264")));
+
+        Assert.Contains("-c:v:0 h264_videotoolbox -q:v 73 -g 250", args, StringComparison.Ordinal);
     }
 
     [Fact]

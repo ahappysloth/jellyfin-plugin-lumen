@@ -301,8 +301,9 @@ public static class OptimizeCommand
                 args.AddRange(["-rc", "cqp", "-qp_i", q, "-qp_p", q]);
                 break;
             case EncoderFamily.VideoToolbox:
-                // Apple's scale runs 1–100 with higher better, the other way round.
-                args.AddRange(["-q:v", Math.Clamp(100 - (2 * quality), 1, 100).ToString(CultureInfo.InvariantCulture)]);
+                // Apple's scale runs 1–100 with higher better, the other way round. The offset is measured, on real
+                // films by VMAF: it puts the picture close to the processor's. More takes most of the saving.
+                args.AddRange(["-q:v", Math.Clamp(105 - (2 * quality), 1, 100).ToString(CultureInfo.InvariantCulture)]);
                 break;
             default:
                 args.AddRange(["-crf", q]);
