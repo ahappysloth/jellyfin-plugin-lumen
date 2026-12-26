@@ -344,9 +344,16 @@ internal sealed class RecordingJournal : IOptimizeJournal
 
     public bool Usable => !Unusable && _inner.Usable;
 
+    /// <summary>Gets or sets what's done first when a record is looked up, as when the history is being written just then.</summary>
+    public Action? Finding { get; set; }
+
     public IReadOnlyList<OptimizeRecord> All() => _inner.All();
 
-    public OptimizeRecord? Find(string id) => _inner.Find(id);
+    public OptimizeRecord? Find(string id)
+    {
+        Finding?.Invoke();
+        return _inner.Find(id);
+    }
 
     public Func<StorageFile, OptimizeSkip> History(string codec, DateTimeOffset? now = null) => _inner.History(codec, now);
 

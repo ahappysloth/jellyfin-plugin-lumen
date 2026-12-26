@@ -1995,7 +1995,7 @@ public sealed class OptimizeServiceTests : IDisposable
         // Undo can't put it back over the file that's there now, and says what it did do.
         if (byUndo)
         {
-            Assert.EndsWith("It's no longer held to be deleted.", answer, StringComparison.Ordinal);
+            Assert.EndsWith("Lumen won't delete it by itself for now.", answer, StringComparison.Ordinal);
         }
         else
         {
@@ -2187,6 +2187,118 @@ public sealed class OptimizeServiceTests : IDisposable
         undo!.Answer();
         Assert.Equal((0, 0), (deleted.Deleted, deleted.Replaced!.Count));
         Assert.Contains("asked for just now", Assert.Single(deleted.Problems), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnUndoThatWaitsForTheHistory_StillKeepsItsOriginal()
+    {
+        _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        using var pressing = new ThreadLocal<bool>();
+        using var written = new ManualResetEventSlim();
+        _h.Journal.Finding = () =>
+        {
+            if (pressing.Value)
+            {
+                written.Wait(TimeSpan.FromSeconds(30));
+            }
+        };
+        Press<(bool Found, string? Problem)> undo;
+        lock (OptimizeFiles.Gate)
+        {
+            undo = new(() =>
+            {
+                pressing.Value = true;
+                return _h.Service.Undo(record.Id);
+            });
+            Assert.Equal(0, _h.Service.DeleteOriginals(null)!.Deleted);
+        }
+
+        written.Set();
+        Assert.Equal((true, null), undo.Answer());
+        Assert.Equal((byte)'O', TempLibrary.First(record.Source));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnUndoOfAnOriginalJustDeleted_DoesNotSayItIsKept(bool optimizerOn)
+    {
+        var (first, second) = await TwoHeldAsync();
+        _h.Time.Advance(OptimizeService.HoldFor + TimeSpan.FromHours(1));
+        _h.Scanner.Files.Clear();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = optimizerOn, OptimizeLibraries = OptimizeTestData.Chosen };
+        Press<(bool Found, string? Problem)>? undo = null;
+        OptimizeRecord? gone = null;
+        _h.Journal.Fails = _ =>
+        {
+            // Deleted, and not yet on record as such: the history is written once for them all.
+            if (undo is null && new[] { first, second }.SingleOrDefault(r => !File.Exists(r.Original)) is { } deleted)
+            {
+                gone = deleted;
+                undo = new(() => _h.Service.Undo(deleted.Id));
+            }
+
+            return false;
+        };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        var (found, problem) = undo!.Answer();
+        Assert.True(found);
+        Assert.Contains(optimizerOn ? "already been deleted" : "nothing was touched", problem, StringComparison.Ordinal);
+        Assert.DoesNotContain("no longer held", problem, StringComparison.Ordinal);
+        Assert.DoesNotContain("won't delete", problem, StringComparison.Ordinal);
+        var after = _h.Journal.Find(gone!.Id)!;
+        Assert.NotNull(after.OriginalDeletedAt);
+        Assert.Null(after.OriginalDueAt);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOriginalKeptForAPress_IsOnRecord_BeforeTheNextIsDeleted(bool held)
+    {
+        // Jellyfin may be killed at any point of a long delete.
+        if (held)
+        {
+            await TwoHeldAsync();
+        }
+        else
+        {
+            _h.Film("Heat (1995)");
+            _h.Film("Ronin (1998)");
+            await _h.Service.RunAsync(_progress, CancellationToken.None);
+        }
+
+        _h.Time.Advance(TimeSpan.FromDays(40));
+        _h.Scanner.Files.Clear();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = held ? 0 : 30 };
+        Press<(bool Found, string? Problem)>? undo = null;
+        OptimizeRecord? wanted = null;
+        OptimizeRecord? then = null;
+        _h.Journal.Fails = record =>
+        {
+            if (undo is null)
+            {
+                wanted = record;
+                undo = new(() => _h.Service.Undo(record.Id));
+            }
+            else if (record.Id != wanted!.Id)
+            {
+                // The write before the other one is deleted.
+                then ??= _h.Journal.Find(wanted.Id);
+            }
+
+            return false;
+        };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        undo!.Answer();
+        Assert.False(then!.Held);
+        Assert.Equal(_h.Time.GetUtcNow() + OptimizeFiles.SpareFor, then.OriginalDueAt);
     }
 
     [Fact]
