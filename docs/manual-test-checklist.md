@@ -368,12 +368,19 @@ real phone shows what the installer and the launch do.
       leaves that file alone, and Activity says how many are "waiting for free disk space".
 - [ ] Optimize with "In another folder": the new file appears under that folder, and the library file is untouched.
       Activity counts it as a copy ("copied to the other folder"), not as space saved; its Undo deletes only the copy.
-- [ ] Optimize: **Stop** mid-file, then **Start now**: the stopped file is listed "To be tried again, original untouched"
+- [ ] Optimize: **Stop** mid-file, then **Start now**: the stopped file is listed "Will be tried again"
       and is taken after the files not yet tried. A "Kept original" or failed file has **Try again**; pressed, it says
-      "will be tried again" and the next run encodes it.
+      "Will be tried again" and the next run encodes it.
+- [ ] Optimize: a file that failed is at the top of Activity under "Needs attention". Tried again and optimized, it
+      moves to "Latest results" as one row, "Optimized", with the failure under "1 earlier attempt". A failed file
+      deleted from the library leaves "Needs attention" within about ten minutes of Jellyfin noticing.
+- [ ] Optimize: with originals kept, Activity says how much "more in use for now" and what deleting them does; after
+      **Delete kept originals…** it says the same amount "less" as was announced, now as "saved so far".
+- [ ] Optimize on a TV (or the TV layout), with a file tried several times: the remote opens its earlier attempts,
+      moves through each of them, and gets to the **Undo** of one that has it.
 - [ ] Optimize: turn the switch off and Save while a file is being encoded: within a few seconds the run ends (a
-      file whose encode had finished and is being checked ends when its check does), the file is listed "To be tried
-      again, original untouched" and is unchanged, and nothing is left in `<library folder>/.lumen/work/`. With it off, **Undo** and **Delete kept originals…** still work, and **Start
+      file whose encode had finished and is being checked ends when its check does), the file is listed "Will be
+      tried again" and is unchanged, and nothing is left in `<library folder>/.lumen/work/`. With it off, **Undo** and **Delete kept originals…** still work, and **Start
       now** is disabled.
 - [ ] Optimize: **Start now** shows the run (and **Stop**) within a few seconds, without reloading the page. Stop
       Jellyfin while a run shows: the card says the status may be out of date; start it again and the card catches up.

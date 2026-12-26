@@ -127,7 +127,9 @@ picture looks. Watch an optimized file before its original is deleted: until the
   copy (the usual Sonarr and Radarr setup while a download is seeding), the original's data stays on the disk through
   that other link even after its kept original is deleted, so the optimized file is extra space until the download's
   copy goes too. Lumen doesn't look for such links: the savings it shows go by the files' sizes.
-- **Activity** lists what became of each file. A file that failed or saved nothing isn't tried again unless you press
+- **Activity** has one row for each file, saying how it stands now, with its earlier attempts folded away under it (the last few, and any that can still be undone).
+  Files that failed come first, under **Needs attention**. Above them it says what the optimized files took before and
+  take after (those files only, not the whole library), and how much less, or for now more, the disk holds for it. A file that failed or saved nothing isn't tried again unless you press
   **Try again**; one a run was stopped on, or where FFmpeg didn't start or hung, or whose checks couldn't be run, is
   tried again by itself, after the files not yet tried. After three such tries in a row Lumen waits a week before trying that file again (**Try again**
   ends the wait). If no encoder it could use works any more part-way through a run (a driver updated under Jellyfin, say),

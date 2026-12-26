@@ -1528,9 +1528,235 @@ public sealed class OptimizeGuardsTests : IDisposable
         Assert.Equal(OptimizeService.RecentCount, latest.Recent.Count);
         Assert.DoesNotContain(latest.Recent, r => r.Id is "old" or "bigger");
         Assert.Equal((1, 1), (latest.Totals.Undoable, latest.Totals.Retryable));
+        Assert.Equal((2, 0), (latest.More, all.More));
         Assert.Equal(OptimizeService.RecentCount + 2, all.Recent.Count);
         Assert.True(all.Recent.Single(r => r.Id == "old").CanUndo);
         Assert.True(all.Recent.Single(r => r.Id == "bigger").CanRetry);
+    }
+
+    [Fact]
+    public void AFilesTries_AreListedTogether_NewestFirst_HoweverOld()
+    {
+        // Tried long ago and again just now, with more files in between than the page lists.
+        var first = Result("first", OptimizeState.Failed, TestData.Now.AddDays(-40));
+        _h.Journal.Save(first);
+        _h.Journal.SaveAll(Enumerable.Range(0, OptimizeService.RecentCount + 5).Select(i => Result("n" + i, OptimizeState.Done, TestData.Now.AddDays(-1).AddMinutes(-i))).ToList());
+        _h.Journal.Save(first with { Id = "again", State = OptimizeState.Done, At = TestData.Now });
+
+        var recent = _h.Service.Status().Recent;
+
+        Assert.Equal(["again", "first", "n0"], recent.Take(3).Select(r => r.Id));
+        Assert.Equal(OptimizeService.RecentCount, recent.Select(r => r.File).Distinct().Count());
+        Assert.Equal(recent[0].File, recent[1].File);
+        Assert.NotEqual(recent[0].File, recent[2].File);
+    }
+
+    [Fact]
+    public void AnOlderFileThatIsUnsettled_StaysListed_BehindNewerResults()
+    {
+        var old = TestData.Now.AddDays(-40);
+        var failed = Result("failed", OptimizeState.Failed, old);
+        _h.Journal.SaveAll([
+            failed,
+            Result("larger", OptimizeState.NoSaving, old),
+            Result("swap", OptimizeState.Swapping, old),
+            Result("undoing", OptimizeState.Done, old) with { Undoing = true },
+            Result("undone", OptimizeState.Undone, old) with { Retry = true },
+        ]);
+        FillRecent(_h.Journal);
+
+        string[] Older(bool all) => _h.Service.Status(all).Recent.Skip(OptimizeService.RecentCount).Select(r => r.Id).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(["failed", "swap", "undoing", "undone"], Older(all: false));
+        Assert.Equal(["failed", "larger", "swap", "undoing", "undone"], Older(all: true));
+
+        // Marked to be tried again it stays, and says so.
+        _h.Journal.Save(failed with { Retry = true });
+        Assert.True(_h.Service.Status().Recent.Single(r => r.Id == "failed").Retry);
+    }
+
+    [Fact]
+    public void OlderFailures_AreListedUpToALimit_AndAllOnAsking()
+    {
+        _h.Journal.SaveAll(Enumerable.Range(0, OptimizeService.RecentCount + 3).Select(i => Result("f" + i, OptimizeState.Failed, TestData.Now.AddDays(-40).AddMinutes(-i))).ToList());
+        FillRecent(_h.Journal);
+
+        var status = _h.Service.Status();
+
+        Assert.Equal(2 * OptimizeService.RecentCount, status.Recent.Count);
+        Assert.Equal(OptimizeService.RecentCount + 3, status.Totals.Retryable);
+        Assert.Equal((2 * OptimizeService.RecentCount) + 3, _h.Service.Status(true).Recent.Count);
+    }
+
+    [Fact]
+    public void OlderFilesThatWait_DoNotCrowdOutTheOnesThatFailed()
+    {
+        // The failures are the oldest of all.
+        List<OptimizeRecord> Many(string id, bool retry, int days) => Enumerable.Range(0, OptimizeService.RecentCount + 3)
+            .Select(i => Result(id + i, OptimizeState.Failed, TestData.Now.AddDays(-days).AddMinutes(-i)) with { Retry = retry }).ToList();
+        _h.Journal.SaveAll(Many("failed", false, 50));
+        _h.Journal.SaveAll(Many("waiting", true, 40));
+        FillRecent(_h.Journal);
+
+        var status = _h.Service.Status();
+
+        Assert.Equal(OptimizeService.RecentCount, status.Recent.Count(r => r.Id.StartsWith("failed", StringComparison.Ordinal)));
+        Assert.Equal(OptimizeService.RecentCount, status.Recent.Count(r => r.Id.StartsWith("waiting", StringComparison.Ordinal)));
+        Assert.Equal((6, 0), (status.More, _h.Service.Status(true).More));
+    }
+
+    [Theory]
+    [InlineData(OptimizeState.NoSaving, false, 1, true)]
+    [InlineData(OptimizeState.NoSaving, true, 1, true)]
+    [InlineData(OptimizeState.Undone, true, 47, true)]
+    [InlineData(OptimizeState.Undone, true, 23, false)]
+    [InlineData(OptimizeState.Failed, false, 47, true)]
+    [InlineData(OptimizeState.Failed, false, 23, false)]
+    public async Task AFileWithItsOriginalInPlace_IsGone_ThoughNotRightAfterItWasMovedBack(OptimizeState state, bool retry, int hoursAgo, bool gone)
+    {
+        // A failure here is one whose swap was undone, so its file was moved too: Jellyfin gets a day to see it again.
+        var moved = state != OptimizeState.NoSaving;
+        _h.Journal.Save(Result("r", state, TestData.Now.AddHours(-hoursAgo)) with { Retry = retry, SourcePrint = moved ? "print" : null });
+        await _h.Storage.GetScanAsync(true, CancellationToken.None);
+
+        var shown = _h.Service.Status().Recent.Single();
+
+        Assert.Equal((gone, !gone && retry, !gone && !retry), (shown.Gone, shown.Retry, shown.CanRetry));
+        var (found, problem) = _h.Service.Retry("r");
+        Assert.True(found);
+        if (gone)
+        {
+            Assert.Contains("nothing to try again", problem, StringComparison.Ordinal);
+            Assert.Equal(retry, _h.Journal.Find("r")!.Retry);
+            Assert.IsType<ConflictObjectResult>(Controller(Substitute.For<ITaskManager>()).Retry("r").Result);
+        }
+        else
+        {
+            Assert.Null(problem);
+        }
+    }
+
+    [Fact]
+    public async Task AFileIsLookedForInTheLatestScan()
+    {
+        var failed = Result("failed", OptimizeState.Failed, TestData.Now.AddDays(-2));
+        _h.Journal.Save(failed);
+        var film = _h.Film() with { Path = failed.Source, Size = failed.SourceSize };
+        await _h.Storage.GetScanAsync(true, CancellationToken.None);
+        Assert.True(_h.Service.Status().Recent.Single().Gone);
+
+        _h.Scanner.Files.Add(film);
+        await _h.Storage.GetScanAsync(true, CancellationToken.None);
+        Assert.False(_h.Service.Status().Recent.Single().Gone);
+
+        _h.Scanner.Files.Clear();
+        await _h.Storage.GetScanAsync(true, CancellationToken.None);
+        Assert.True(_h.Service.Status().Recent.Single().Gone);
+    }
+
+    [Fact]
+    public void OnlyATryThatStillWaitsItsWeek_SaysToPressTryAgain()
+    {
+        var first = Result("first", OptimizeState.Failed, TestData.Now.AddDays(-3)) with { Retry = true, RetryAfter = TestData.Now.AddDays(4), Reason = "FFmpeg didn't start." + OptimizeRules.PacedNote };
+        _h.Journal.Save(first);
+        Assert.EndsWith(OptimizeRules.PacedNote, _h.Service.Status().Recent.Single().Reason, StringComparison.Ordinal);
+
+        _h.Journal.Save(first with { Id = "second", State = OptimizeState.Done, Retry = false, RetryAfter = null, Reason = null, At = TestData.Now });
+
+        Assert.Equal("FFmpeg didn't start.", _h.Service.Status().Recent.Single(r => r.Id == "first").Reason);
+    }
+
+    [Theory]
+    [InlineData(1000L, 1, false)]
+    [InlineData(null, 1, false)]
+    [InlineData(900L, 1, true)]
+    [InlineData(900L, -1, false)]
+    [InlineData(-1L, 1, true)]
+    [InlineData(-1L, -1, false)]
+    public async Task AFailedFile_IsGone_OnceALaterScanDoesNotFindItAsItWas(long? size, int scannedDaysLater, bool gone)
+    {
+        // The harness's scans are dated TestData.Now. A size of -1: the file isn't there at all.
+        var failed = Result("failed", OptimizeState.Failed, TestData.Now.AddDays(-scannedDaysLater));
+        _h.Journal.Save(failed);
+        var elsewhere = _h.Film();
+        if (size != -1)
+        {
+            _h.Scanner.Files.Add(elsewhere with { Path = failed.Source, Size = size });
+        }
+
+        Assert.False(_h.Service.Status().Recent.Single().Gone);
+        await _h.Storage.GetScanAsync(true, CancellationToken.None);
+
+        var status = _h.Service.Status();
+        var shown = status.Recent.Single();
+        Assert.Equal((gone, !gone, gone ? 0 : 1), (shown.Gone, shown.CanRetry, status.Totals.Retryable));
+        FillRecent(_h.Journal);
+        Assert.Equal(!gone || scannedDaysLater < 0, _h.Service.Status().Recent.Any(r => r.Id == "failed"));
+    }
+
+    [Fact]
+    public void UndoingAnOlderTry_DoesNotHideWhatTheLastOneCameTo()
+    {
+        var first = Result("first", OptimizeState.Done, TestData.Now.AddDays(-3));
+        _h.Journal.Save(first);
+        _h.Journal.Save(first with { Id = "last", State = OptimizeState.Failed, At = TestData.Now.AddDays(-2) });
+        var before = _h.Service.Status().Recent;
+
+        // As Undo leaves it: the record keeps its place in the history, with a new time.
+        _h.Journal.Save(first with { State = OptimizeState.Undone, At = TestData.Now });
+        var after = _h.Service.Status().Recent;
+
+        Assert.Equal(["last", "first"], after.Select(r => r.Id));
+        Assert.True(after[0].CanRetry);
+        Assert.Equal(before[0].File, after[0].File);
+    }
+
+    [Fact]
+    public void WhileARunSwapsAFileIn_ItStillReadsAsWaitingToBeTriedAgain()
+    {
+        var cut = Result("cut", OptimizeState.Failed, TestData.Now.AddDays(-1)) with { Retry = true };
+        _h.Journal.Save(cut);
+        Assert.True(_h.Activity.TryBegin());
+        _h.Journal.Save(cut with { Id = "now", State = OptimizeState.Swapping, Retry = false, At = TestData.Now });
+
+        var shown = _h.Service.Status().Recent.Single();
+        Assert.Equal(("cut", true), (shown.Id, shown.Retry));
+
+        _h.Activity.End(null);
+        Assert.Equal(["now", "cut"], _h.Service.Status().Recent.Select(r => r.Id));
+    }
+
+    [Fact]
+    public void AFileTriedOverAndOver_ListsItsLastTries_AndAnyThatCanBeUndone()
+    {
+        var first = Result("t0", OptimizeState.Done, TestData.Now.AddDays(-90));
+        _h.Journal.Save(first);
+        _h.Journal.SaveAll(Enumerable.Range(1, 30).Select(i => first with { Id = "t" + i, State = OptimizeState.Failed, At = TestData.Now.AddDays(i - 40) }).ToList());
+
+        var recent = _h.Service.Status().Recent;
+
+        Assert.Equal(["t30", "t29", "t28", "t27", "t26", "t25", "t0"], recent.Select(r => r.Id));
+        Assert.All(recent, r => Assert.Equal(31, r.Tries));
+    }
+
+    [Fact]
+    public void TheTotals_AreOfEachFileOnce_AndOfEveryOriginalStillKept()
+    {
+        var kept = Result("kept", OptimizeState.Done, TestData.Now) with { SourceSize = 1000, OptimizedSize = 400 };
+        var gone = Result("gone", OptimizeState.Done, TestData.Now) with { SourceSize = 500, OptimizedSize = 300, OriginalDeletedAt = TestData.Now };
+        var again = gone with { Id = "again", SourceSize = 800, OptimizedSize = 500 };
+        var copy = Result("copy", OptimizeState.Done, TestData.Now) with { SourceSize = 70, OptimizedSize = 30, Original = null };
+        _h.Journal.SaveAll([kept, gone, again, copy]);
+
+        var totals = _h.Service.Status().Totals;
+        Assert.Equal((2, 1800L, 900L, 900L), (totals.Files, totals.Before, totals.After, totals.Saved));
+        Assert.Equal((1, 1000L), (totals.OriginalsKept, totals.OriginalsSize));
+
+        // Its first original still there: that one takes up space, and deleting it frees that, but what the file took
+        // and takes is unchanged. So with every original deleted the disk holds just what After says.
+        _h.Journal.Save(gone with { OriginalDeletedAt = null });
+        totals = _h.Service.Status().Totals;
+        Assert.Equal((2, 1800L, 900L, 900L), (totals.Files, totals.Before, totals.After, totals.Saved));
+        Assert.Equal((2, 1500L), (totals.OriginalsKept, totals.OriginalsSize));
     }
 
     [Fact]
@@ -1774,6 +2000,11 @@ public sealed class OptimizeGuardsTests : IDisposable
     /// <summary>Adds fields to the video stream of a made-up ffprobe answer.</summary>
     private static string WithVideo(string json, string fields) =>
         json.Replace("\"pix_fmt\":\"yuv420p\"", "\"pix_fmt\":\"yuv420p\"," + fields, StringComparison.Ordinal);
+
+    /// <summary>As many newer results as the page lists.</summary>
+    private static void FillRecent(RecordingJournal journal) => journal.SaveAll(Enumerable.Range(0, OptimizeService.RecentCount)
+        .Select(i => Result("n" + i, OptimizeState.Done, TestData.Now.AddHours(-1).AddMinutes(-i)))
+        .ToList());
 
     private static OptimizeRecord Result(string id, OptimizeState state, DateTimeOffset at) => new(
         id,

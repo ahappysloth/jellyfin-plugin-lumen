@@ -151,7 +151,7 @@ public sealed class OptimizeServiceTests : IDisposable
         var status = _h.Service.Status();
         Assert.False(status.Running);
         Assert.Equal("1 file optimized, 2 kept as they were (no saving).", status.Message);
-        Assert.Equal(new OptimizeDoneDto(1, 600, 1, 1000, 0, 0, 1, 0, Retryable: 2), status.Totals with { OriginalsSet = string.Empty });
+        Assert.Equal(new OptimizeDoneDto(1, 600, 1, 1000, 0, 0, 1, 0, Retryable: 2, Before: 1000, After: 400), status.Totals with { OriginalsSet = string.Empty });
         Assert.NotEmpty(status.Totals.OriginalsSet);
         Assert.Equal(3, status.Recent.Count);
         var done = status.Recent.Single(r => r.State == "Done");
@@ -201,7 +201,7 @@ public sealed class OptimizeServiceTests : IDisposable
         var record = _h.Journal.All().Single();
         Assert.NotNull(record.OriginalDeletedAt);
         Assert.False(record.OriginalKept);
-        Assert.Equal(new OptimizeDoneDto(1, 600, 0, 0, 0, 0, 0, 0), _h.Service.Status().Totals);
+        Assert.Equal(new OptimizeDoneDto(1, 600, 0, 0, 0, 0, 0, 0, Before: 1000, After: 400), _h.Service.Status().Totals);
     }
 
     [Fact]

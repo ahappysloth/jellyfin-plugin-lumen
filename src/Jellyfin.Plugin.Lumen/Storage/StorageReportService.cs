@@ -76,6 +76,16 @@ public sealed class StorageReportService : IDisposable
         }
     }
 
+    /// <summary>The files the last finished scan found, and when it looked. Starts nothing and waits for nothing; null
+    /// before the first scan.</summary>
+    public (DateTimeOffset At, IReadOnlyList<StorageFile> Files)? LastScan()
+    {
+        lock (_lock)
+        {
+            return _report is not null && _files is not null ? (_report.ComputedAt, _files) : null;
+        }
+    }
+
     public void Dispose()
     {
         lock (_lock)

@@ -90,6 +90,8 @@ function totals(overrides: Partial<OptimizeStatus['Totals']> = {}): OptimizeStat
   return {
     Files: 0,
     Saved: 0,
+    Before: 0,
+    After: 0,
     OriginalsKept: 0,
     OriginalsSize: 0,
     Copies: 0,
@@ -131,6 +133,9 @@ function result(overrides: Partial<OptimizeResult> = {}): OptimizeResult {
     OriginalKept: true,
     Retry: false,
     CanRetry: false,
+    // A file of its own, unless the test says otherwise.
+    File: overrides.Id ?? 'r1',
+    Tries: 1,
     ...overrides,
   };
 }
@@ -816,7 +821,15 @@ describe('OptimizeSettings activity', () => {
       getOptimizeStatus: vi.fn(async () =>
         status({
           Message: '1 file optimized, 1 kept as they were (no saving).',
-          Totals: totals({ Files: 1, Saved: 18 * GB, OriginalsKept: 1, OriginalsSize: 42 * GB, Undoable: 1 }),
+          Totals: totals({
+            Files: 1,
+            Saved: 18 * GB,
+            Before: 42 * GB,
+            After: 24 * GB,
+            OriginalsKept: 1,
+            OriginalsSize: 42 * GB,
+            Undoable: 1,
+          }),
           Recent: [
             result(),
             result({
@@ -839,8 +852,8 @@ describe('OptimizeSettings activity', () => {
     render(<Page api={api} initial={config({ OptimizeEnabled: true })} confirm={confirm} />);
 
     expect(await screen.findByText('1 file optimized, 1 kept as they were (no saving).')).toBeInTheDocument();
-    expect(screen.getByText('18 GB').parentElement).toHaveTextContent(
-      '18 GB saved by optimizing 1 file, once the 1 kept original is deleted (42 GB)',
+    expect(screen.getByText('1 file optimized').parentElement).toHaveTextContent(
+      '1 file optimized 42 GB before, 24 GB after. This counts only the files Lumen has optimized, not your whole library.',
     );
     const results = screen.getByRole('list', { name: 'Latest results' });
     const heat = within(results).getByRole('link', { name: 'Heat (1995)' }).closest('li')!;
@@ -1165,7 +1178,9 @@ describe('OptimizeSettings activity', () => {
       'The kept originals have changed since this page loaded. Check the new total and confirm again.',
     );
     expect(screen.queryByText(/^Deleted/)).toBeNull();
-    expect(await screen.findByText(/once the 4 kept originals are deleted \(95 GB\)/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/4 originals are still kept.*Deleting them frees 95 GB/),
+    ).toBeInTheDocument();
   });
 
   it('offers Try again for a file that failed or saved nothing, and says when it will be', async () => {
@@ -1198,16 +1213,16 @@ describe('OptimizeSettings activity', () => {
 
     // A file that's in line again isn't shown as a failure, and needs no asking.
     const thief = (await screen.findByRole('link', { name: 'Thief (1981)' })).closest('li')!;
-    expect(thief).toHaveTextContent('To be tried again, original untouched');
+    expect(thief).toHaveTextContent(/Will be tried again.*Original untouched/);
     expect(thief).not.toHaveTextContent('Failed');
     expect(within(thief).queryByRole('button')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Try Ronin (1998) again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again: Ronin (1998)' }));
 
     await waitFor(() => expect(api.retryOptimize).toHaveBeenCalledWith('r2'));
     const ronin = screen.getByRole('link', { name: 'Ronin (1998)' }).closest('li')!;
-    await waitFor(() => expect(ronin).toHaveTextContent('will be tried again'));
-    expect(screen.queryByRole('button', { name: 'Try Ronin (1998) again' })).toBeNull();
+    await waitFor(() => expect(ronin).toHaveTextContent(/Will be tried again.*Last time: kept original/));
+    expect(screen.queryByRole('button', { name: 'Try again: Ronin (1998)' })).toBeNull();
   });
 
   it('lists every result that can still be undone once asked, however old', async () => {
@@ -1216,17 +1231,22 @@ describe('OptimizeSettings activity', () => {
       status({
         Totals: totals({ Files: 30, OriginalsKept: 30, Undoable: 30 }),
         Recent: all ? [result(), old] : [result()],
+        More: all ? 0 : 29,
       }),
     );
     const api = fakeApi({ getOptimizeStatus: getStatus });
     render(<Page api={api} />);
 
     expect(screen.queryByRole('link', { name: 'Alien (1979)' })).toBeNull();
-    fireEvent.click(await screen.findByRole('button', { name: 'Show all 30 that can be undone' }));
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Show 29 older files that can still be undone or tried again',
+      }),
+    );
 
     expect(await screen.findByRole('button', { name: 'Undo Alien (1979)' })).toBeInTheDocument();
     expect(getStatus).toHaveBeenLastCalledWith(true);
-    expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Show/ })).toBeNull();
   });
 
   it('lists older results that can be tried again once asked', async () => {
@@ -1242,15 +1262,18 @@ describe('OptimizeSettings activity', () => {
       status({
         Totals: totals({ Files: 1, OriginalsKept: 1, Undoable: 1, Retryable: 1 }),
         Recent: all ? [result(), old] : [result()],
+        More: all ? 0 : 1,
       }),
     );
     render(<Page api={fakeApi({ getOptimizeStatus: getStatus })} />);
 
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Show older results that can be undone or tried again' }),
+      await screen.findByRole('button', {
+        name: 'Show 1 older file that can still be undone or tried again',
+      }),
     );
 
-    expect(await screen.findByRole('button', { name: 'Try Alien (1979) again' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Try again: Alien (1979)' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Show/ })).toBeNull();
   });
 
@@ -1323,8 +1346,262 @@ describe('OptimizeSettings activity', () => {
     render(<Page api={fakeApi({ getOptimizeStatus: vi.fn(async () => status({ Recent: [marked] })) })} />);
 
     const row = within(await screen.findByRole('list', { name: 'Latest results' })).getByRole('listitem');
-    expect(row).toHaveTextContent('To be tried again, original untouched · FFmpeg couldn’t encode the file');
+    expect(row).toHaveTextContent(
+      /Will be tried again.*Original untouched · FFmpeg couldn’t encode the file/,
+    );
     expect(row).not.toHaveTextContent('Not finished');
+  });
+
+  it('says how the disk stands now and after the originals go, counted one way, and when they go', async () => {
+    const said = async (
+      overrides: Partial<OptimizeStatus['Totals']>,
+      settings: Partial<LumenConfig> = {},
+      running = false,
+    ) => {
+      // Four files of 10 GB, each 6 GB once optimized.
+      const all = totals({ Files: 4, Before: 40 * GB, After: 24 * GB, Saved: 16 * GB, ...overrides });
+      const api = fakeApi({
+        getOptimizeStatus: vi.fn(async () => status({ Totals: all, Running: running })),
+      });
+      const { unmount } = render(<Page api={api} initial={config(settings)} />);
+      const text = (await screen.findByText(/so far$|more in use for now$/)).parentElement!.textContent;
+      unmount();
+      return text;
+    };
+    const kept = { OriginalsKept: 4, OriginalsSize: 40 * GB };
+    const stay =
+      '24 GB more in use for now 4 originals are still kept next to the optimized versions. Deleting them frees 40 GB, and these files then take 16 GB less than before optimizing. They stay until you delete them.';
+
+    expect(await said(kept)).toBe(stay);
+    // A number of days counts only while the optimizer is on and puts files in place: otherwise no run deletes any.
+    expect(await said(kept, { OptimizeOriginalsDays: 30 })).toBe(stay);
+    expect(
+      await said(kept, { OptimizeEnabled: true, OptimizeOriginalsDays: 30, OptimizeLocation: 'folder' }),
+    ).toBe(stay);
+    expect(await said(kept, { OptimizeEnabled: true, OptimizeOriginalsDays: 30 })).toMatch(
+      /by itself 30 days after its file was optimized, at the next run, unless that file has been replaced since or the list below says the original is kept longer\.$/,
+    );
+    // Deleted, the files take what was said they would.
+    expect(await said({})).toBe('16 GB saved so far The originals have been deleted.');
+    // One of four still kept: 40 GB before, 24 + 10 GB now.
+    expect(await said({ OriginalsKept: 1, OriginalsSize: 10 * GB })).toBe(
+      '6 GB saved so far 1 original is still kept next to the optimized version. Deleting it frees 10 GB, and these files then take 16 GB less than before optimizing. It stays until you delete it.',
+    );
+    // Those held to be deleted have a notice of their own, and still take up their space.
+    const held = (n: number) => ({
+      OriginalsHeld: n,
+      OriginalsHeldSize: n * 10 * GB,
+      OriginalsHeldUntil: '2026-12-25T02:00:00Z',
+    });
+    expect(await said({ ...kept, ...held(1) })).toMatch(
+      /^24 GB more in use for now 3 originals are.*frees 30 GB, and these files then take 6 GB less/,
+    );
+    expect(await said({ ...kept, ...held(3) })).toMatch(
+      /1 original is still kept.*Deleting it frees 10 GB\. It/,
+    );
+    expect(await said({ ...kept, ...held(4) })).toBe(
+      '24 GB more in use for now The originals still kept are set to be deleted, as said below.',
+    );
+    // An interrupted file's original may still be there.
+    expect(await said({ Interrupted: 1 })).toBe('16 GB saved so far ');
+    // A run counts none as interrupted while it's going, so nothing is claimed then either.
+    expect(await said({}, {}, true)).toBe('16 GB saved so far ');
+    // Two originals of 8 GB still kept: exactly what the files took before.
+    expect(await said({ OriginalsKept: 2, OriginalsSize: 16 * GB })).toMatch(
+      /^No change in space so far 2 originals are/,
+    );
+  });
+
+  it('shows a file tried several times once, by how it stands now, with the earlier attempts under it', async () => {
+    const failed = result({
+      Id: 'a1',
+      File: 'a',
+      State: 'Failed',
+      Reason: 'FFmpeg stopped responding.',
+      CanUndo: false,
+      OriginalKept: false,
+    });
+    const api = fakeApi({
+      getOptimizeStatus: vi.fn(async () =>
+        status({ Recent: [result({ Id: 'a3', File: 'a', Tries: 9 }), { ...failed, Id: 'a2' }, failed] }),
+      ),
+    });
+    render(<Page api={api} />);
+
+    const list = await screen.findByRole('list', { name: 'Latest results' });
+    expect(within(list).getAllByRole('link', { name: 'Heat (1995)' })).toHaveLength(1);
+    // It failed before and is optimized now: nothing about it is left to deal with.
+    expect(screen.queryByRole('heading', { name: 'Needs attention' })).toBeNull();
+    expect(within(list).getByText('Optimized')).toBeInTheDocument();
+    expect(within(list).getAllByRole('button')).toHaveLength(1);
+    const history = within(list).getByText('8 earlier attempts').closest('details')!;
+    expect(history.open).toBe(false);
+    expect(history.querySelectorAll('li')).toHaveLength(3);
+    expect(history).toHaveTextContent('Only the latest attempts are shown');
+    expect(history).toHaveTextContent(/Failed · 42 GB · Original untouched · FFmpeg stopped responding\./);
+  });
+
+  it('puts a file that failed first, apart, unless it will be tried again by itself', async () => {
+    const none = { CanUndo: false, OriginalKept: false };
+    const api = fakeApi({
+      getOptimizeStatus: vi.fn(async () =>
+        status({
+          Recent: [
+            result(),
+            result({ ...none, Id: 'r2', Name: 'Ronin (1998)', State: 'Failed', Retry: true }),
+            result({ ...none, Id: 'r3', Name: 'Thief (1981)', State: 'Failed', CanRetry: true }),
+            result({ ...none, Id: 'r4', Name: 'Alien (1979)', State: 'NoSaving', CanRetry: true }),
+          ],
+        }),
+      ),
+    });
+    render(<Page api={api} />);
+
+    const attention = await screen.findByRole('list', { name: 'Needs attention' });
+    expect(
+      within(attention)
+        .getAllByRole('link')
+        .map((a) => a.textContent),
+    ).toEqual(['Thief (1981)']);
+    expect(attention.compareDocumentPosition(screen.getByRole('list', { name: 'Latest results' }))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    fireEvent.click(within(attention).getByRole('button', { name: 'Try again: Thief (1981)' }));
+    await waitFor(() => expect(api.retryOptimize).toHaveBeenCalledWith('r3'));
+  });
+
+  it('leaves out of Needs attention a failed file that has since gone, and puts in one whose earlier Undo was cut off', async () => {
+    const none = { CanUndo: false, OriginalKept: false };
+    const api = fakeApi({
+      getOptimizeStatus: vi.fn(async () =>
+        status({
+          Recent: [
+            result({ ...none, Id: 'r1', State: 'Failed', Gone: true }),
+            result({ ...none, Id: 'r2', File: 'b', Name: 'Ronin (1998)', State: 'NoSaving', Tries: 2 }),
+            result({ Id: 'r3', File: 'b', Name: 'Ronin (1998)', State: 'Swapping' }),
+            // Waiting a week, which Try again ends: nothing the admin has to do.
+            result({ ...none, Id: 'r4', Name: 'Thief (1981)', State: 'Failed', Retry: true, CanRetry: true }),
+          ],
+        }),
+      ),
+    });
+    render(<Page api={api} />);
+
+    const attention = await screen.findByRole('list', { name: 'Needs attention' });
+    expect(
+      within(attention)
+        .getAllByRole('link')
+        .map((a) => a.textContent),
+    ).toEqual(['Ronin (1998)']);
+    const latest = screen.getByRole('list', { name: 'Latest results' });
+    expect(within(latest).getByRole('link', { name: 'Heat (1995)' }).closest('li')).toHaveTextContent(
+      /Failed.*has since left your library or been replaced/,
+    );
+    expect(within(latest).getByRole('button', { name: 'Try again: Thief (1981)' })).not.toHaveClass(
+      'lmna-btn--primary',
+    );
+  });
+
+  it('gives a TV remote a stop on each earlier attempt', async () => {
+    const recent = [
+      result({ Id: 'a2', File: 'a', Tries: 2 }),
+      result({ Id: 'a1', File: 'a', CanUndo: false }),
+    ];
+    const api = fakeApi({ getOptimizeStatus: vi.fn(async () => status({ Recent: recent })) });
+    const { unmount } = render(<Page api={api} />);
+    // The text beside the buttons: a stop around them would keep the remote from getting to them.
+    const attempt = async () =>
+      (await screen.findByText('1 earlier attempt')).closest('details')!.querySelector('li > div')!;
+    expect(await attempt()).not.toHaveAttribute('tabindex');
+    unmount();
+
+    document.documentElement.classList.add('layout-tv');
+    try {
+      render(<Page api={api} />);
+      expect(await attempt()).toHaveClass('focusable');
+      expect(await attempt()).toHaveAttribute('tabindex', '0');
+    } finally {
+      document.documentElement.classList.remove('layout-tv');
+    }
+  });
+
+  it('shows the earlier attempts from the start when one of them can still be undone', async () => {
+    const api = fakeApi({
+      getOptimizeStatus: vi.fn(async () =>
+        status({
+          Recent: [
+            result({
+              Id: 'new',
+              File: 'a',
+              Tries: 2,
+              State: 'NoSaving',
+              CanUndo: false,
+              OriginalKept: false,
+            }),
+            result({ Id: 'old', File: 'a' }),
+          ],
+        }),
+      ),
+    });
+    render(<Page api={api} />);
+
+    const history = (await screen.findByText('1 earlier attempt')).closest('details')!;
+    expect(history.open).toBe(true);
+    fireEvent.click(within(history).getByRole('button', { name: 'Undo Heat (1995)' }));
+    await waitFor(() => expect(api.undoOptimize).toHaveBeenCalledWith('old'));
+  });
+
+  it('keeps an opened history open when the file moves to the other list', async () => {
+    const none = { File: 'a', CanUndo: false, OriginalKept: false, State: 'Failed' as const };
+    const before = [
+      result({ ...none, Id: 'a2', Tries: 2, CanRetry: true }),
+      result({ ...none, Id: 'a1', Tries: 2 }),
+    ];
+    const after = [{ ...before[0]!, Retry: true, CanRetry: false }, before[1]!];
+    const api = fakeApi({
+      getOptimizeStatus: vi.fn(async () => status({ Recent: before })),
+      retryOptimize: vi.fn(async () => ({ ok: true as const, status: status({ Recent: after }) })),
+    });
+    render(<Page api={api} />);
+
+    const history = (await screen.findByText('1 earlier attempt')).closest('details')!;
+    expect(history.open).toBe(false);
+    history.open = true;
+    fireEvent(history, new Event('toggle'));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again: Heat (1995)' }));
+
+    const latest = await screen.findByRole('list', { name: 'Latest results' });
+    expect(screen.queryByRole('list', { name: 'Needs attention' })).toBeNull();
+    expect(within(latest).getByText('1 earlier attempt').closest('details')!.open).toBe(true);
+  });
+
+  it('asks for the results again when a scan ends, which can show that a file has gone', async () => {
+    const failed = result({ State: 'Failed', CanUndo: false, OriginalKept: false });
+    const getStatus = vi.fn(async () => status({ Recent: [failed] }));
+    const getPreview = vi.fn<AdminApi['getOptimizePreview']>(async () => ({
+      State: 'Computing',
+      Preview: preview(),
+      Error: null,
+    }));
+    render(<Page api={fakeApi({ getOptimizeStatus: getStatus, getOptimizePreview: getPreview })} />);
+    await screen.findByRole('list', { name: 'Needs attention' });
+    await waitFor(() => expect(getPreview.mock.calls.length).toBeGreaterThan(1));
+    expect(getStatus).toHaveBeenCalledTimes(1);
+
+    getStatus.mockResolvedValue(status({ Recent: [{ ...failed, Gone: true }] }));
+    getPreview.mockResolvedValue(ready(preview({ ComputedAt: '2026-12-01T11:00:00Z' })));
+
+    expect(await screen.findByRole('list', { name: 'Latest results' })).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Needs attention' })).toBeNull();
+    expect(getStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks for the results once when the last scan is still good', async () => {
+    const api = fakeApi();
+    render(<Page api={api} />);
+    await screen.findByText(/^About/);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(api.getOptimizeStatus).toHaveBeenCalledTimes(1);
   });
 
   it('counts copies made in another folder apart from space saved', async () => {
@@ -1342,7 +1619,7 @@ describe('OptimizeSettings activity', () => {
     expect((await screen.findByText('2 files')).parentElement).toHaveTextContent(
       '2 files copied to the other folder, optimized (10 GB). Nothing is saved until',
     );
-    expect(screen.queryByText(/saved by optimizing/)).toBeNull();
+    expect(screen.queryByText(/This counts only|in use for now|saved so far/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Delete kept originals…' })).toBeNull();
 
     // Undo of a copy deletes the copy, and says the library's file stays.
@@ -1364,10 +1641,10 @@ describe('OptimizeSettings activity', () => {
 
     expect(await screen.findByText(/interrupted part-way/)).toBeInTheDocument();
     expect(
-      within(screen.getByRole('list', { name: 'Latest results' }))
+      within(screen.getByRole('list', { name: 'Needs attention' }))
         .getByRole('link', { name: 'Heat (1995)' })
         .closest('li'),
-    ).toHaveTextContent('Interrupted, put right at the next run');
+    ).toHaveTextContent(/Interrupted.*Put right at the next run/);
     const start = screen.getByRole('button', { name: 'Start now' });
     expect(start).toBeEnabled();
     fireEvent.click(start);
