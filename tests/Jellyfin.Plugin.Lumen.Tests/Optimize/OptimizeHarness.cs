@@ -384,8 +384,14 @@ internal sealed class ListScanner : IStorageScanner
 {
     public List<StorageFile> Files { get; } = [];
 
-    public StorageScan Scan(CancellationToken cancellationToken) =>
-        new(new StorageAggregator().Build(TestData.Now, 0), Files.ToList());
+    /// <summary>Gets or sets what is done as a scan begins: a run is still going then.</summary>
+    public Action? Scanning { get; set; }
+
+    public StorageScan Scan(CancellationToken cancellationToken)
+    {
+        Scanning?.Invoke();
+        return new(new StorageAggregator().Build(TestData.Now, 0), Files.ToList());
+    }
 }
 
 /// <summary>The optimizer wired up over a temp-folder library, fake tools and a real journal file.</summary>

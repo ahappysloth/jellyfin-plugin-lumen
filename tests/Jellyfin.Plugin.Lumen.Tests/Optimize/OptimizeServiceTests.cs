@@ -2243,6 +2243,9 @@ public sealed class OptimizeServiceTests : IDisposable
             return false;
         };
 
+        // With nothing to optimize the run could be over before the waiting Undo gets its turn.
+        _h.Scanner.Scanning = () => undo?.Answer();
+
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
         var (found, problem) = undo!.Answer();
