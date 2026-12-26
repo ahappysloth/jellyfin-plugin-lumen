@@ -32,6 +32,26 @@ internal sealed class TempLibrary : IDisposable
 
     public static byte First(string path) => File.ReadAllBytes(path)[0];
 
+    /// <summary>Does something while nothing can be written in a folder (which someone with every right still can).</summary>
+    public static async Task WithUnwritable(string folder, Func<Task> action)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var mode = File.GetUnixFileMode(folder);
+        File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            await action();
+        }
+        finally
+        {
+            File.SetUnixFileMode(folder, mode);
+        }
+    }
+
     /// <summary>Artwork beside a film, as a library's folders usually have: the folder isn't empty without the film.</summary>
     public static void Artwork(string film) => Write(Path.Combine(Path.GetDirectoryName(film)!, "poster.jpg"), 10);
 

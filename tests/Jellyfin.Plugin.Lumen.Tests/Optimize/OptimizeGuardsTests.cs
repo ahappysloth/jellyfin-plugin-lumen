@@ -1073,16 +1073,26 @@ public sealed class OptimizeGuardsTests : IDisposable
     }
 
     [Fact]
-    public async Task AFileInterruptedWhileReplacingItsOwn_WhoseFolderIsGone_HoldsUpNoOtherFile()
+    public async Task AFileInterruptedWhileReplacingItsOwn_WhoseFolderIsGone_HoldsUpOthersOnlyUntilTheFolderIsMadeAgain()
     {
-        // Its original and Lumen's folder were removed for good: it stays open, and isn't settled by that folder
-        // being there or not.
+        // Its original and Lumen's folder may have been removed for good, or be on a drive that's offline: from here
+        // the two look the same.
         var heat = _h.Film("Heat (1995)");
         var plan = _h.Library.Plan(heat.Path!, null);
         File.Delete(heat.Path!);
         _h.Journal.Save(OptimizeFilesTests.Record(plan, OptimizeState.Swapping));
+        _h.Scanner.Files.Clear();
         var ronin = _h.Film("Ronin (1998)");
+        var work = Path.GetDirectoryName(plan.Work)!;
 
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Empty(_h.Tools.Encodes);
+        Assert.False(Directory.Exists(plan.Hidden));
+        Assert.Contains($"folder at {work} can't be seen", _h.Service.Status().Message, StringComparison.Ordinal);
+
+        // As the message says to.
+        Directory.CreateDirectory(work);
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
         Assert.Equal(OptimizeState.Swapping, _h.Journal.Find("job1")!.State);
@@ -1145,6 +1155,61 @@ public sealed class OptimizeGuardsTests : IDisposable
         Assert.Equal((byte)'N', TempLibrary.First(plan.Work));
         Assert.Equal(OptimizeState.Swapping, _h.Journal.Find("job1")!.State);
         Assert.Single(_h.Tools.Encodes);
+    }
+
+    [Theory]
+    [InlineData("swap")]
+    [InlineData("swap, original gone")]
+    [InlineData("swap, original unreadable")]
+    [InlineData("undo")]
+    public async Task NoWorkFolderIsMade_WhereAFileInterruptedInTheLibraryMayNeedIt(string interrupted)
+    {
+        if (interrupted.EndsWith("unreadable", StringComparison.Ordinal) && (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess))
+        {
+            return;
+        }
+
+        var heat = _h.Film("Heat (1995)");
+        var plan = _h.Library.Plan(heat.Path!, 400);
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Original!)!);
+        if (interrupted == "undo")
+        {
+            // The original is in the library, and there's a second one aside that can't be read.
+            File.Copy(heat.Path!, plan.Original!);
+        }
+        else
+        {
+            File.Move(heat.Path!, plan.Original!);
+            File.Copy(plan.Work, plan.Final);
+        }
+
+        _h.Journal.Save(OptimizeFilesTests.Record(plan, interrupted == "undo" ? OptimizeState.Done : OptimizeState.Swapping) with { Undoing = interrupted == "undo" });
+        var work = Path.GetDirectoryName(plan.Work)!;
+        if (interrupted.EndsWith("gone", StringComparison.Ordinal))
+        {
+            File.Delete(plan.Original!);
+        }
+        else if (interrupted.EndsWith("unreadable", StringComparison.Ordinal) && !OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(plan.Original!, UnixFileMode.None);
+        }
+
+        // An Undo's second copy goes out of sight with the rest of Lumen's folder.
+        Directory.Move(interrupted == "undo" ? plan.Hidden : work, Path.Combine(_h.Library.Base, "offline"));
+        _h.Scanner.Files.Clear();
+        var ronin = _h.Film("Ronin (1998)");
+        var thief = _h.Film("Thief (1981)");
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        var left = _h.Journal.Find("job1")!;
+        Assert.True(left.State == OptimizeState.Swapping || left.Undoing);
+        Assert.False(Directory.Exists(work));
+        Assert.Contains($"folder at {work} can't be seen", _h.Service.Status().Message, StringComparison.Ordinal);
+
+        // One is read to find that out, not every file in the library, every night.
+        Assert.Single(new[] { ronin, thief }, f => _h.Tools.Calls.Any(c => c.Contains(f.Path!)));
+        Assert.Equal((byte)'O', TempLibrary.First(ronin.Path!));
     }
 
     [Fact]

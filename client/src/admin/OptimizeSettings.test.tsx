@@ -10,6 +10,7 @@ import type {
   OptimizeStatus,
   Option,
 } from './adminApi';
+import { formatDateTime } from '../util/locale';
 import { optimizeDirty, optimizeSettings, OptimizeSettings, skipLabel } from './OptimizeSettings';
 
 /** Library ids as Jellyfin writes them: the page takes nothing else for one. */
@@ -623,6 +624,37 @@ describe('OptimizeSettings choices', () => {
     // In another folder nothing is moved out of the library, so there are no originals to keep or delete.
     expect(screen.getByRole('button', { name: /^Originals/ })).toBeDisabled();
     expect(screen.getByText(/Your library isn’t touched.*extra space.*5% free/)).toBeInTheDocument();
+  });
+
+  it('asks again where files go when the saved choice is one it doesn’t know', async () => {
+    const onUpdate = vi.fn();
+    render(<Page api={fakeApi()} initial={config({ OptimizeLocation: 'moon' })} onUpdate={onUpdate} />);
+
+    expect(screen.getByRole('button', { name: /^Optimized files go/ })).toHaveTextContent('Choose where…');
+    expect(screen.getByText(/nothing is optimized until you choose again and save/)).toBeInTheDocument();
+
+    pick('Optimized files go', 'In place of the originals');
+
+    expect(onUpdate).toHaveBeenCalledWith({ OptimizeLocation: 'library' });
+    expect(screen.queryByText(/until you choose again and save/)).toBeNull();
+    await screen.findByText('About 360 GB');
+  });
+
+  it('says until when an original is kept, only where it would otherwise be deleted for its age', async () => {
+    const until = '2026-12-20T12:00:00Z';
+    const api = fakeApi({
+      getOptimizeStatus: vi.fn(async () => status({ Recent: [result({ KeptUntil: until })] })),
+    });
+    const on = { OptimizeEnabled: true, OptimizeLibraries: [MOVIES] };
+    const { unmount } = render(<Page api={api} initial={config({ ...on, OptimizeOriginalsDays: 30 })} />);
+    expect(
+      await screen.findByText(new RegExp(`original kept until at least ${formatDateTime(new Date(until))}`)),
+    ).toBeInTheDocument();
+    unmount();
+
+    render(<Page api={api} initial={config(on)} />);
+    await screen.findByRole('button', { name: 'Undo Heat (1995)' });
+    expect(screen.queryByText(/kept until at least/)).toBeNull();
   });
 
   it('says which originals kept from before stay, when optimized files now go to another folder', async () => {
@@ -1389,11 +1421,18 @@ describe('optimizer settings model', () => {
         config({
           OptimizeCodec: 'vp9',
           OptimizeEncoder: 'magic',
-          OptimizeLocation: 'moon',
           OptimizeOriginalsDays: -3,
         }),
       ),
     ).toEqual(defaults);
+  });
+
+  it('takes a place for optimized files it doesn’t know for none, not for the library', () => {
+    expect(optimizeSettings(config({ OptimizeLocation: 'moon' })).location).toBe('');
+    // Choosing the library then is a change to save.
+    expect(optimizeDirty(config({ OptimizeLocation: 'library' }), config({ OptimizeLocation: 'moon' }))).toBe(
+      true,
+    );
   });
 
   it('is unsaved only when an optimizer setting differs', () => {

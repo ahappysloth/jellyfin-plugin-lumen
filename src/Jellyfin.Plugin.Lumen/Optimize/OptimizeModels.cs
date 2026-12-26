@@ -123,6 +123,8 @@ public sealed record OptimizeDoneDto(
 /// <param name="OriginalKept">Whether its original is still kept (and can be deleted).</param>
 /// <param name="Retry">Whether the file is going to be tried again.</param>
 /// <param name="CanRetry">Whether an admin can ask for it to be tried again.</param>
+/// <param name="KeptUntil">Until when "delete after" leaves the kept original alone, however old it is; null when only
+/// its age counts.</param>
 public sealed record OptimizeResultDto(
     string Id,
     Guid ItemId,
@@ -135,7 +137,8 @@ public sealed record OptimizeResultDto(
     bool CanUndo,
     bool OriginalKept,
     bool Retry,
-    bool CanRetry);
+    bool CanRetry,
+    DateTimeOffset? KeptUntil = null);
 
 /// <summary>The kept originals already past a number of days.</summary>
 /// <param name="Count">How many.</param>

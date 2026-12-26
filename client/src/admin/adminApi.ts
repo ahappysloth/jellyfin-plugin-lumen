@@ -261,6 +261,8 @@ export interface OptimizeResult {
   Retry: boolean;
   /** An admin can ask for it to be tried again. */
   CanRetry: boolean;
+  /** Until when "Delete after" leaves its original alone, however old it is; left out when only its age counts. */
+  KeptUntil?: string | null;
 }
 
 /** What the optimizer is doing and has done (OptimizeStatusDto). */
