@@ -1921,6 +1921,80 @@ public sealed class OptimizeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task AnUndoPressedWhileOriginalsAreBeingDeletedForTheirAge_KeepsItsOwn()
+    {
+        _h.Film("Heat (1995)");
+        _h.Film("Ronin (1998)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var records = _h.Journal.All();
+        _h.Time.Advance(TimeSpan.FromDays(40));
+        var settings = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
+        Press<(bool Found, string? Problem)>? undo = null;
+        string? wanted = null;
+        _h.ConfigStore.Current.Returns(_ =>
+        {
+            // Asked before each delete: the first has gone, and the second is next.
+            if (undo is null && records.SingleOrDefault(r => !File.Exists(r.Original)) is { } gone)
+            {
+                wanted = records.Single(r => r.Id != gone.Id).Id;
+                undo = new(() => _h.Service.Undo(wanted));
+            }
+
+            return settings;
+        });
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        // Refused while the run goes on, or done just after it: the original is there either way.
+        Assert.True(undo!.Answer().Found);
+        var kept = records.Single(r => r.Id == wanted);
+        Assert.Equal((byte)'O', TempLibrary.First(File.Exists(kept.Original) ? kept.Original! : kept.Source));
+        Assert.Null(_h.Journal.Find(kept.Id)!.OriginalDeletedAt);
+
+        // Nor does the next run take it, now that nobody is asking.
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.Equal((byte)'O', TempLibrary.First(File.Exists(kept.Original) ? kept.Original! : kept.Source));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AHeldOriginalAskedForWhileAnotherIsBeingDeleted_IsKept(bool byUndo)
+    {
+        var (first, second) = await TwoHeldAsync();
+        OptimizeRecord[] held = [first, second];
+        _h.Time.Advance(OptimizeService.HoldFor + TimeSpan.FromHours(1));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        Press<string?>? press = null;
+        OptimizeRecord? wanted = null;
+        _h.Journal.Fails = record =>
+        {
+            // Written before each delete.
+            if (press is null && held.Any(r => !File.Exists(r.Original)))
+            {
+                wanted = record;
+                press = new(() => byUndo ? _h.Service.Undo(record.Id).Problem : _h.Service.KeepHeld());
+            }
+
+            return false;
+        };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        press!.Answer();
+        Assert.Equal((byte)'O', TempLibrary.First(wanted!.Original!));
+        var after = _h.Journal.Find(wanted.Id)!;
+        Assert.Equal((false, null), (after.Held, after.OriginalDeletedAt));
+
+        // The press is over, so it stands in the way of nothing agreed to later.
+        var asked = Assert.Single(_h.Service.DeleteOriginals(wanted.Id)!.Replaced!);
+        Assert.Equal(1, _h.Service.HoldReplaced([asked]).Held);
+        _h.Time.Advance(OptimizeService.HoldFor + TimeSpan.FromHours(1));
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.False(File.Exists(wanted.Original));
+    }
+
+    [Fact]
     public async Task Undo_PutsTheOriginalBack_WhenTheTitleWasDeletedFromTheLibrary_FolderAndAll()
     {
         var film = _h.Film();
@@ -2193,6 +2267,27 @@ public sealed class OptimizeServiceTests : IDisposable
         var moved = file with { LibraryIds = libraries };
         _h.Scanner.Files[_h.Scanner.Files.IndexOf(file)] = moved;
         return moved;
+    }
+
+    /// <summary>A button pressed from another thread while the files are locked: begun, and waiting for them, once
+    /// this is made.</summary>
+    private sealed class Press<T>
+    {
+        private readonly Thread _thread;
+        private T _answer = default!;
+
+        public Press(Func<T> press)
+        {
+            _thread = new Thread(() => _answer = press()) { IsBackground = true };
+            _thread.Start();
+            Assert.True(SpinWait.SpinUntil(() => _thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(30)));
+        }
+
+        public T Answer()
+        {
+            Assert.True(_thread.Join(TimeSpan.FromSeconds(30)));
+            return _answer;
+        }
     }
 
     private sealed class Progress : IProgress<double>

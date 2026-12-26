@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Jellyfin.Plugin.Lumen.Configuration;
@@ -27,6 +28,8 @@ public sealed class OptimizeService
     /// <summary>How long a test encode may say nothing before it's taken to hang.</summary>
     internal static readonly TimeSpan EncoderTestLimit = TimeSpan.FromSeconds(30);
 
+    private const string AllHeld = "";
+
     private static readonly TimeSpan PlaybackCheck = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ScanCheck = TimeSpan.FromSeconds(1);
 
@@ -43,6 +46,11 @@ public sealed class OptimizeService
     // Originals kept after all whose record couldn't be written just then. None is deleted while this is running,
     // whatever the journal still says, and each run tries the write again.
     private readonly HashSet<string> _keptUnsaved = new(StringComparer.Ordinal);
+
+    // The originals someone is asking for right now, by result, or all the held ones (AllHeld). Deleting many holds the
+    // gate throughout, and an Undo or a "keep after all" waits for it: without this the very original it's for could be
+    // deleted while it waits.
+    private readonly ConcurrentDictionary<string, bool> _asked = new(StringComparer.Ordinal);
 
     public OptimizeService(
         ILumenConfigReader config,
@@ -234,6 +242,7 @@ public sealed class OptimizeService
     /// <returns>Whether there is such a file, and why it couldn't be undone (null when it was).</returns>
     public (bool Found, string? Problem) Undo(string id)
     {
+        using var asking = new Asking(_asked, id);
         lock (OptimizeFiles.Gate)
         {
             if (_journal.Find(id) is not { } record)
@@ -473,6 +482,7 @@ public sealed class OptimizeService
     /// <returns>Null when they're kept (or none was held), else what to tell the admin.</returns>
     public string? KeepHeld()
     {
+        using var asking = new Asking(_asked, AllHeld);
         lock (OptimizeFiles.Gate)
         {
             // With no history to read there's none to change, and the agreements in the file are in force again once
@@ -922,6 +932,12 @@ public sealed class OptimizeService
                     // write: this record, as it is, before each one. One that isn't deleted is still looked at, so
                     // that a file gone from the library ends the agreement whether or not the history can say so.
                     var delete = now >= record.OriginalDueAt && Record([record]) is null;
+                    if (delete && (_asked.ContainsKey(record.Id) || _asked.ContainsKey(AllHeld)))
+                    {
+                        // Left as it is: what's waiting takes the agreement back itself, and answers for it.
+                        continue;
+                    }
+
                     var problem = delete
                         ? OptimizeFiles.DeleteOriginal(record, record.ReplacedSeen)
                         : OptimizeFiles.ReplacedProblem(record, record.ReplacedSeen!);
@@ -1066,6 +1082,12 @@ public sealed class OptimizeService
                 if (cancellationToken.IsCancellationRequested || still?.Invoke(record) == false)
                 {
                     break;
+                }
+
+                if (_asked.ContainsKey(record.Id))
+                {
+                    problems.Add($"{record.Name}: Undo was pressed for it just now, so its original was kept.");
+                    continue;
                 }
 
                 if (OptimizeFiles.DeleteOriginal(record) is { } problem)
@@ -1216,5 +1238,22 @@ public sealed class OptimizeService
         {
             _logger.LogWarning("Lumen couldn't tell Jellyfin that {Path} changed: {Message}", record.Source, e.Message);
         }
+    }
+
+    /// <summary>Says an original is asked for, from before the gate is waited for until the answer is ready. Pressed
+    /// twice, the first to finish ends it for both: by then the history, the disk or memory says it's wanted.</summary>
+    private sealed class Asking : IDisposable
+    {
+        private readonly ConcurrentDictionary<string, bool> _asked;
+        private readonly string _what;
+
+        public Asking(ConcurrentDictionary<string, bool> asked, string what)
+        {
+            _asked = asked;
+            _what = what;
+            asked[what] = true;
+        }
+
+        public void Dispose() => _asked.TryRemove(_what, out _);
     }
 }
