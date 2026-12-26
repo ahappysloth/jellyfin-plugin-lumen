@@ -603,7 +603,9 @@ public sealed class OptimizeRecoveryTests : IDisposable
         Assert.Equal(print, OptimizeFiles.Print(source));
         Assert.Equal(print, OptimizeFiles.Print(plan.Original!));
         OptimizeFiles.FlushForTests.Value = _ => true;
-        var open = OptimizeFilesTests.Record(plan, undoing ? OptimizeState.Done : OptimizeState.Swapping, sourceSize: Size) with { SourcePrint = print, Undoing = undoing };
+        var open = OptimizeFilesTests.Record(plan, undoing ? OptimizeState.Done : OptimizeState.Swapping, sourceSize: Size) with { SourcePrint = print, OptimizedPrint = OptimizeFiles.Print(plan.Work), Undoing = undoing };
+        var optimized = undoing ? OptimizeFiles.UndoAside(open) : plan.Work;
+        File.Move(plan.Work, optimized, true);
 
         var waiting = Settle(open);
 
@@ -611,7 +613,7 @@ public sealed class OptimizeRecoveryTests : IDisposable
         Assert.Contains("aren't the same all the way through", waiting.Reason, StringComparison.Ordinal);
         Assert.True(File.Exists(source));
         Assert.True(File.Exists(plan.Original));
-        Assert.True(File.Exists(plan.Work));
+        Assert.True(File.Exists(optimized));
         Assert.Equal(waiting, Settle(waiting));
 
         // The admin takes the damaged one away, and the next run settles it with the whole one in the library.

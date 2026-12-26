@@ -28,8 +28,6 @@ public sealed class OptimizeService
     /// <summary>How long a test encode may say nothing before it's taken to hang.</summary>
     internal static readonly TimeSpan EncoderTestLimit = TimeSpan.FromSeconds(30);
 
-    private const string AllHeld = "";
-
     private static readonly TimeSpan PlaybackCheck = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ScanCheck = TimeSpan.FromSeconds(1);
 
@@ -47,10 +45,9 @@ public sealed class OptimizeService
     // whatever the journal still says, and each run tries the write again.
     private readonly HashSet<string> _keptUnsaved = new(StringComparer.Ordinal);
 
-    // The originals someone is asking for right now, by result, or all the held ones (AllHeld). Deleting many holds the
-    // gate throughout, and an Undo or a "keep after all" waits for it: without this the very original it's for could be
-    // deleted while it waits.
-    private readonly ConcurrentDictionary<string, bool> _asked = new(StringComparer.Ordinal);
+    // The presses of Undo and "keep after all" being dealt with right now. Deleting many originals holds the gate
+    // throughout, and a press waits for it: without this the very original it's for could be deleted while it waits.
+    private readonly ConcurrentDictionary<Asking, bool> _asked = new();
 
     public OptimizeService(
         ILumenConfigReader config,
@@ -482,7 +479,7 @@ public sealed class OptimizeService
     /// <returns>Null when they're kept (or none was held), else what to tell the admin.</returns>
     public string? KeepHeld()
     {
-        using var asking = new Asking(_asked, AllHeld);
+        using var asking = new Asking(_asked, null);
         lock (OptimizeFiles.Gate)
         {
             // With no history to read there's none to change, and the agreements in the file are in force again once
@@ -932,14 +929,8 @@ public sealed class OptimizeService
                     // write: this record, as it is, before each one. One that isn't deleted is still looked at, so
                     // that a file gone from the library ends the agreement whether or not the history can say so.
                     var delete = now >= record.OriginalDueAt && Record([record]) is null;
-                    if (delete && (_asked.ContainsKey(record.Id) || _asked.ContainsKey(AllHeld)))
-                    {
-                        // Left as it is: what's waiting takes the agreement back itself, and answers for it.
-                        continue;
-                    }
-
                     var problem = delete
-                        ? OptimizeFiles.DeleteOriginal(record, record.ReplacedSeen)
+                        ? OptimizeFiles.DeleteOriginal(record, record.ReplacedSeen, Wanted)
                         : OptimizeFiles.ReplacedProblem(record, record.ReplacedSeen!);
                     if (problem is not null)
                     {
@@ -1084,13 +1075,7 @@ public sealed class OptimizeService
                     break;
                 }
 
-                if (_asked.ContainsKey(record.Id))
-                {
-                    problems.Add($"{record.Name}: Undo was pressed for it just now, so its original was kept.");
-                    continue;
-                }
-
-                if (OptimizeFiles.DeleteOriginal(record) is { } problem)
+                if (OptimizeFiles.DeleteOriginal(record, wanted: Wanted) is { } problem)
                 {
                     // Asked about only when agreeing would delete it: the original itself is as it was.
                     if (replaced is not null && OptimizeFiles.ReplacedBy(record) is { } seen && OptimizeFiles.KeepsOriginal(record))
@@ -1240,20 +1225,25 @@ public sealed class OptimizeService
         }
     }
 
-    /// <summary>Says an original is asked for, from before the gate is waited for until the answer is ready. Pressed
-    /// twice, the first to finish ends it for both: by then the history, the disk or memory says it's wanted.</summary>
+    // Whether a press that keeps this original is waiting. Asked with the gate held, so none is halfway through.
+    private bool Wanted(OptimizeRecord record) => _asked.Keys.Any(press => press.Id is null ? record.Held : press.Id == record.Id);
+
+    /// <summary>One press that keeps an original, from before it waits for the gate until its answer is ready. Each is
+    /// its own, so the same button pressed twice still counts once the first has been answered.</summary>
     private sealed class Asking : IDisposable
     {
-        private readonly ConcurrentDictionary<string, bool> _asked;
-        private readonly string _what;
+        private readonly ConcurrentDictionary<Asking, bool> _asked;
 
-        public Asking(ConcurrentDictionary<string, bool> asked, string what)
+        public Asking(ConcurrentDictionary<Asking, bool> asked, string? id)
         {
             _asked = asked;
-            _what = what;
-            asked[what] = true;
+            Id = id;
+            asked[this] = true;
         }
 
-        public void Dispose() => _asked.TryRemove(_what, out _);
+        /// <summary>Gets the result whose original it's for; null for every held one.</summary>
+        public string? Id { get; }
+
+        public void Dispose() => _asked.TryRemove(this, out _);
     }
 }
