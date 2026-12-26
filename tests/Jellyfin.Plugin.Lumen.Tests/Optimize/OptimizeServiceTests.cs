@@ -1975,6 +1975,8 @@ public sealed class OptimizeServiceTests : IDisposable
             // Written before each delete.
             if (press is null && held.Any(r => !File.Exists(r.Original)))
             {
+                // Well into the run: the days it's then left alone count from the press, not from when the run began.
+                _h.Time.Advance(TimeSpan.FromMinutes(30));
                 wanted = record;
                 press = new(() => byUndo ? _h.Service.Undo(record.Id).Problem : _h.Service.KeepHeld());
             }
@@ -1984,10 +1986,21 @@ public sealed class OptimizeServiceTests : IDisposable
 
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
-        press!.Answer();
+        var answer = press!.Answer();
         Assert.Equal((byte)'O', TempLibrary.First(wanted!.Original!));
         var after = _h.Journal.Find(wanted.Id)!;
         Assert.Equal((false, null), (after.Held, after.OriginalDeletedAt));
+        Assert.Equal(_h.Time.GetUtcNow() + OptimizeFiles.SpareFor, after.OriginalDueAt);
+
+        // Undo can't put it back over the file that's there now, and says what it did do.
+        if (byUndo)
+        {
+            Assert.EndsWith("It's no longer held to be deleted.", answer, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Null(answer);
+        }
 
         // The press is over, so it stands in the way of nothing agreed to later.
         var asked = Assert.Single(_h.Service.DeleteOriginals(wanted.Id)!.Replaced!);
@@ -2064,6 +2077,29 @@ public sealed class OptimizeServiceTests : IDisposable
             Assert.Equal(0, deleted.Deleted);
             Assert.Contains("asked for just now", Assert.Single(deleted.Problems), StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task DeletingOriginals_DoesNotAskAboutAReplacedFilesOriginal_WhileUndoWaitsForIt()
+    {
+        var film = _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        TempLibrary.Write(film.Path!, 700, (byte)'U');
+        Press<(bool Found, string? Problem)> undo;
+        OptimizeDeletedDto deleted;
+        lock (OptimizeFiles.Gate)
+        {
+            undo = new(() => _h.Service.Undo(record.Id));
+            deleted = _h.Service.DeleteOriginals(null)!;
+        }
+
+        undo.Answer();
+        Assert.Equal((0, 0), (deleted.Deleted, deleted.Replaced!.Count));
+        Assert.Single(deleted.Problems);
+
+        // Answered, it's asked about like any other.
+        Assert.Single(_h.Service.DeleteOriginals(null)!.Replaced!);
     }
 
     [Fact]

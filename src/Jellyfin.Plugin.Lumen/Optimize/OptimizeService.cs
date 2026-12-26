@@ -932,6 +932,13 @@ public sealed class OptimizeService
                     var problem = delete
                         ? OptimizeFiles.DeleteOriginal(record, record.ReplacedSeen, Wanted)
                         : OptimizeFiles.ReplacedProblem(record, record.ReplacedSeen!);
+                    if (problem is not null && Wanted(record))
+                    {
+                        // Left as it is: the press that's waiting takes the agreement back itself, from the time it
+                        // does so, and says that it did.
+                        continue;
+                    }
+
                     if (problem is not null)
                     {
                         _logger.LogWarning("Lumen optimizer kept the original of {Name} after all: {Problem}", record.Name, problem);
@@ -1077,8 +1084,9 @@ public sealed class OptimizeService
 
                 if (OptimizeFiles.DeleteOriginal(record, wanted: Wanted) is { } problem)
                 {
-                    // Asked about only when agreeing would delete it: the original itself is as it was.
-                    if (replaced is not null && OptimizeFiles.ReplacedBy(record) is { } seen && OptimizeFiles.KeepsOriginal(record))
+                    // Asked about only when agreeing would delete it: the original itself is as it was, and nobody is
+                    // waiting to have it back.
+                    if (replaced is not null && !Wanted(record) && OptimizeFiles.ReplacedBy(record) is { } seen && OptimizeFiles.KeepsOriginal(record))
                     {
                         replaced.Add(new OptimizeReplacedDto(record.Id, record.Name, record.SourceSize, seen, record.Final));
                     }
