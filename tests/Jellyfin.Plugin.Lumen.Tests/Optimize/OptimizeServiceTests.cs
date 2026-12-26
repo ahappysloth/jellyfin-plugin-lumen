@@ -1957,14 +1957,17 @@ public sealed class OptimizeServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AHeldOriginalAskedForWhileAnotherIsBeingDeleted_IsKept(bool byUndo)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task AHeldOriginalAskedForWhileAnotherIsBeingDeleted_IsKept(bool byUndo, bool optimizerOn)
     {
         var (first, second) = await TwoHeldAsync();
         OptimizeRecord[] held = [first, second];
         _h.Time.Advance(OptimizeService.HoldFor + TimeSpan.FromHours(1));
-        _h.Config = new PluginConfiguration { OptimizeEnabled = false };
+        _h.Scanner.Files.Clear();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = optimizerOn, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = optimizerOn ? 1 : 0 };
         Press<string?>? press = null;
         OptimizeRecord? wanted = null;
         _h.Journal.Fails = record =>
@@ -1992,6 +1995,98 @@ public sealed class OptimizeServiceTests : IDisposable
         _h.Time.Advance(OptimizeService.HoldFor + TimeSpan.FromHours(1));
         await _h.Service.RunAsync(_progress, CancellationToken.None);
         Assert.False(File.Exists(wanted.Original));
+    }
+
+    [Theory]
+    [InlineData("age")]
+    [InlineData("held")]
+    [InlineData("held, by keeping them all")]
+    [InlineData("asked")]
+    public async Task AnOriginalAskedForWhileItIsBeingChecked_IsKept(string deletedFor)
+    {
+        // Reading the two files comes before the delete, and takes a while on a disk that was asleep.
+        OptimizeRecord record;
+        if (deletedFor.StartsWith("held", StringComparison.Ordinal))
+        {
+            (_, record, _) = await HeldAsync();
+            _h.Time.Advance(OptimizeService.HoldFor + TimeSpan.FromHours(1));
+        }
+        else
+        {
+            _h.Film();
+            await _h.Service.RunAsync(_progress, CancellationToken.None);
+            record = _h.Journal.All().Single();
+            _h.Time.Advance(TimeSpan.FromDays(40));
+        }
+
+        _h.Scanner.Files.Clear();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = deletedFor == "age" ? 30 : 0 };
+
+        // A run writes the record just before; the library's file is the last one read.
+        var next = deletedFor == "asked";
+        Press<string?>? press = null;
+        _h.Journal.Fails = _ =>
+        {
+            next = true;
+            return false;
+        };
+        OptimizeFiles.PrintedForTests.Value = path =>
+        {
+            if (next && press is null && path == record.Final)
+            {
+                press = new(() => deletedFor == "held, by keeping them all" ? _h.Service.KeepHeld() : _h.Service.Undo(record.Id).Problem);
+            }
+        };
+
+        OptimizeDeletedDto? deleted = null;
+        try
+        {
+            if (deletedFor == "asked")
+            {
+                deleted = _h.Service.DeleteOriginals(null);
+            }
+            else
+            {
+                await _h.Service.RunAsync(_progress, CancellationToken.None);
+            }
+        }
+        finally
+        {
+            OptimizeFiles.PrintedForTests.Value = null;
+        }
+
+        press!.Answer();
+        Assert.Equal((byte)'O', TempLibrary.First(File.Exists(record.Original) ? record.Original! : record.Source));
+        var after = _h.Journal.Find(record.Id)!;
+        Assert.Equal((false, null), (after.Held, after.OriginalDeletedAt));
+        if (deleted is not null)
+        {
+            Assert.Equal(0, deleted.Deleted);
+            Assert.Contains("asked for just now", Assert.Single(deleted.Problems), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task UndoPressedTwice_StillCounts_OnceTheFirstPressIsAnswered()
+    {
+        _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        Press<(bool Found, string? Problem)> second;
+        lock (OptimizeFiles.Gate)
+        {
+            second = new(() => _h.Service.Undo(record.Id));
+            Assert.True(_h.Activity.TryBegin());
+            Assert.Contains("Stop the optimizer first", _h.Service.Undo(record.Id).Problem, StringComparison.Ordinal);
+            _h.Activity.End(null);
+
+            // Deleting on request doesn't go by the days a refused Undo gives an original: only the press still waiting
+            // keeps it.
+            Assert.Equal(0, _h.Service.DeleteOriginals(null)!.Deleted);
+        }
+
+        Assert.Equal((true, null), second.Answer());
+        Assert.Equal((byte)'O', TempLibrary.First(record.Source));
     }
 
     [Fact]

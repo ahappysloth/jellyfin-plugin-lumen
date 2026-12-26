@@ -415,8 +415,14 @@ public sealed class OptimizeRunner
                 return Save(failed! with { Retry = true }) with { Unwritable = unwritable };
             }
 
-            if (refused is not null && !(await _tools.RunAsync(ffmpeg, OptimizeEncoders.ProbeCommand(refused), null, OptimizeService.EncoderTestLimit, cancellationToken).ConfigureAwait(false)).Ok)
+            if (refused is not null && !await WorksAsync(refused).ConfigureAwait(false))
             {
+                if (refused != encoder && await WorksAsync(encoder).ConfigureAwait(false))
+                {
+                    // The processor can't take over just now, but the graphics card still does the files it can.
+                    return Save(failed! with { Retry = true });
+                }
+
                 Save(failed! with { Retry = true });
                 throw new OptimizeStopException($"The encoder ({refused.Name}) stopped working part-way through the run, so the run stopped. {failed!.Reason}");
             }
@@ -447,6 +453,10 @@ public sealed class OptimizeRunner
                 OptimizeFiles.DiscardWork(plan);
             }
         }
+
+        // Whether an encoder still encodes anything at all.
+        async Task<bool> WorksAsync(OptimizeEncoder tried) =>
+            (await _tools.RunAsync(ffmpeg, OptimizeEncoders.ProbeCommand(tried), null, OptimizeService.EncoderTestLimit, cancellationToken).ConfigureAwait(false)).Ok;
 
         // Why the new file couldn't be put in place, or null when nothing is in its way.
         string? Blocked()

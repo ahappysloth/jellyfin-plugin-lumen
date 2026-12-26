@@ -130,7 +130,7 @@ picture looks. Watch an optimized file before its original is deleted: until the
 - **Activity** lists what became of each file. A file that failed or saved nothing isn't tried again unless you press
   **Try again**; one a run was stopped on, or where FFmpeg didn't start or hung, or whose checks couldn't be run, is
   tried again by itself, after the files not yet tried. After three such tries in a row Lumen waits a week before trying that file again (**Try again**
-  ends the wait). If the encoder stops working altogether part-way through a run (a driver updated under Jellyfin, say),
+  ends the wait). If no encoder it could use works any more part-way through a run (a driver updated under Jellyfin, say),
   the run stops and says so, rather than fail every file left. Where Lumen can't use its folder in one library
   folder (it can't be written to, say), that folder's files wait for the next run, which the run says, and the others are optimized. **Undo**
   and **Delete kept originals…** keep working with the optimizer turned off. Turning it off and saving ends a run: an

@@ -62,6 +62,8 @@ public static class OptimizeFiles
     // Before a job's id, for the note that its held original is kept after all.
     private const string KeepPrefix = "keep-";
 
+    private const string AskedFor = "It was asked for just now, so its original was kept.";
+
     /// <summary>
     /// Gets the one lock every change to a media file is made under, held from reading a job's record, through its
     /// moves, to saving the record again: a run's swap, an Undo and a delete can't then interleave.
@@ -720,8 +722,10 @@ public static class OptimizeFiles
     /// <param name="seen">Set when the admin has agreed to delete the original of a file that was since replaced in
     /// the library: what <see cref="ReplacedBy"/> answered when they were asked. The original is then deleted only if
     /// that same file is still there, so a file that changed again after they looked is not what they agreed to.</param>
+    /// <param name="wanted">Asked last of all, once the files have been read, which can take a while: whether someone
+    /// has asked for this original meanwhile.</param>
     /// <returns>Null when it's deleted; otherwise why not, with nothing changed.</returns>
-    public static string? DeleteOriginal(OptimizeRecord record, string? seen = null)
+    public static string? DeleteOriginal(OptimizeRecord record, string? seen = null, Func<OptimizeRecord, bool>? wanted = null)
     {
         if (record.Undoing)
         {
@@ -753,6 +757,11 @@ public static class OptimizeFiles
                     return problem;
                 }
 
+                if (wanted?.Invoke(record) == true)
+                {
+                    return AskedFor;
+                }
+
                 File.Delete(record.Original!);
                 Prune(Path.GetDirectoryName(record.Original!)!, Path.GetDirectoryName(Path.GetDirectoryName(record.Work)!)!);
                 return null;
@@ -774,6 +783,11 @@ public static class OptimizeFiles
                 return File.Exists(record.Final)
                     ? "The optimized file is changed or no smaller, or the original changed just now, so the original was kept."
                     : $"Lumen can't find the optimized file at {record.Final}, so its original may be the only copy and was kept. If that file was moved, renamed or deleted, Undo puts the original back in the library.";
+            }
+
+            if (wanted?.Invoke(record) == true)
+            {
+                return AskedFor;
             }
 
             File.Delete(record.Original!);

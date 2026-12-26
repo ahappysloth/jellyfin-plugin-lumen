@@ -518,11 +518,30 @@ public sealed class OptimizeRunnerTests : IDisposable
         _h.Tools.EncoderHangs = encoder => encoder != "libx265";
         _h.Tools.EncoderWorks = _ => false;
         _h.Tools.X265TestPasses = false;
+        _h.Tools.HardwareTestPasses = false;
 
         var stop = await Assert.ThrowsAsync<OptimizeStopException>(() => Run(film, choice: WithFallback));
 
         Assert.Contains("libx265", stop.Message, StringComparison.Ordinal);
         Assert.True(Assert.Single(_h.Journal.Saves).Retry);
+    }
+
+    [Fact]
+    public async Task AProcessorThatNoLongerEncodes_DoesNotStopTheRun_WhileTheGraphicsCardDoes()
+    {
+        // The card's file lost its captions, and the processor can't make one either. The next file may have none.
+        var film = _h.Film();
+        _h.Tools.SourceCaptions = true;
+        _h.Tools.KeepsCaptions = encoder => encoder == "libx265";
+        _h.Tools.EncoderWorks = encoder => encoder != "libx265";
+        _h.Tools.X265TestPasses = false;
+
+        var outcome = await Run(film, choice: WithFallback);
+
+        // Nothing it says of the file, so it's tried again once the processor may be back.
+        Assert.Equal((OptimizeState.Failed, true), (outcome.Record!.State, outcome.Record.Retry));
+        Assert.Null(outcome.Unwritable);
+        AssertOriginalInPlace(film);
     }
 
     [Theory]
