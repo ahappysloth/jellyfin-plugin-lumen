@@ -545,9 +545,9 @@ public sealed class OptimizeService
         OptimizeEncoder? Pooled(OptimizeEncoder? encoder) => encoder?.Name == OptimizeEncoders.X265 ? encoder with { Pool = Processors } : encoder;
     }
 
-    private static string? Summary(int optimized, int noSaving, int failed, int passedOver)
+    private static string? Summary(int optimized, int noSaving, int failed, int noRoom, int passedOver)
     {
-        if (optimized + noSaving + failed + passedOver == 0)
+        if (optimized + noSaving + failed + noRoom + passedOver == 0)
         {
             return null;
         }
@@ -563,12 +563,18 @@ public sealed class OptimizeService
             parts.Add($"{failed} failed (originals untouched)");
         }
 
+        if (noRoom > 0)
+        {
+            parts.Add($"{noRoom} waiting for free disk space");
+        }
+
         if (passedOver > 0)
         {
             parts.Add($"{passedOver} left for next time");
         }
 
-        return string.Join(", ", parts) + ".";
+        var summary = string.Join(", ", parts) + ".";
+        return noRoom > 0 ? summary + " A file needs its own size free on its disk, on top of the 5% (512 MB to 50 GB) Lumen leaves." : summary;
     }
 
     // Counted from when the file was optimized, so days chosen later cover the originals kept before that too. One held
@@ -680,7 +686,7 @@ public sealed class OptimizeService
             .ToList();
         _activity.Total(candidates.Count);
 
-        int optimized = 0, noSaving = 0, failed = 0, passedOver = 0;
+        int optimized = 0, noSaving = 0, failed = 0, noRoom = 0, passedOver = 0;
         string? ended = null;
         for (var i = 0; i < candidates.Count && ended is null; i++)
         {
@@ -730,6 +736,13 @@ public sealed class OptimizeService
                     failed++;
                     break;
                 default:
+                    // Only counted: on a disk that stays full, a line for each would be thousands every night.
+                    if (outcome.NoRoom)
+                    {
+                        noRoom++;
+                        break;
+                    }
+
                     passedOver++;
                     if (_logger.IsEnabled(LogLevel.Information))
                     {
@@ -740,7 +753,7 @@ public sealed class OptimizeService
             }
         }
 
-        var summary = Summary(optimized, noSaving, failed, passedOver);
+        var summary = Summary(optimized, noSaving, failed, noRoom, passedOver);
         return ended is null ? summary : $"{ended} {summary}".TrimEnd();
     }
 

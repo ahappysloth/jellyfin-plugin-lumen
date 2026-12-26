@@ -608,7 +608,7 @@ export function OptimizeSettings({
               label="Originals"
               hint={
                 settings.location !== 'folder'
-                  ? `The original is what Undo puts back. Space is only freed once it’s deleted.${settings.days > 0 ? ' The days count from when each file was optimized, so this covers originals you already keep.' : ''}`
+                  ? `The original is what Undo puts back. Until it’s deleted, each optimized file takes up extra space. A new file is only started if its disk would still have 5% free (512 MB to 50 GB).${settings.days > 0 ? ' The days count from when each file was optimized, so this covers originals you already keep.' : ''}`
                   : (status?.Totals.OriginalsKept ?? 0) - heldCount > 0
                     ? `In another folder the originals stay in your library, so there’s nothing to delete. The ones kept from before stay until you delete them yourself${heldCount > 0 ? ', apart from those already set to be deleted' : ''}.`
                     : 'In another folder the originals stay in your library, so there’s nothing to delete.'
@@ -627,7 +627,7 @@ export function OptimizeSettings({
               label="Optimized files go"
               hint={
                 settings.location === 'folder'
-                  ? 'Your library isn’t touched. Nothing is saved until you switch to the new files yourself.'
+                  ? 'Your library isn’t touched. The new files take up extra space, and nothing is saved until you switch to them yourself. A new file is only started if its disk would still have 5% free (512 MB to 50 GB).'
                   : 'Each original moves to a hidden .lumen folder in the same library folder. A file that isn’t MKV or MP4 gets a new name (.mkv, or .mp4 for M4V and MOV), which Jellyfin lists as a new item.'
               }
             >

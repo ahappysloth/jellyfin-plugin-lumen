@@ -20,7 +20,7 @@ public class OptimizePartsTests
             [
                 "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats", "-max_error_rate", "0",
                 "-fflags", "+genpts", "-i", "/m/in.mkv", "-map", "0", "-map", "-0:d",
-                "-c", "copy", "-c:v:0", "libx265", "-crf", "24",
+                "-c", "copy", "-c:v:0", "libx265", "-crf", "24", "-a53cc:v:0", "1",
                 "-fps_mode", "passthrough", "-enc_time_base:v:0", "demux",
                 "-c:a", "copy", "-c:s", "copy",
                 "-metadata", "lumen_optimized=hevc",
@@ -52,6 +52,19 @@ public class OptimizePartsTests
 
         Assert.Equal("20", args[args.IndexOf("-crf") + 1]);
         Assert.DoesNotContain("-tag:v:0", args);
+    }
+
+    [Theory]
+    [InlineData("libx265", "hevc", true)]
+    [InlineData("libx264", "h264", false)]
+    [InlineData("hevc_vaapi", "hevc", false)]
+    public void CaptionsInsideTheVideo_AreAskedForOnlyOfX265(string encoder, string codec, bool asked)
+    {
+        // The film is the second video stream here, after a cover.
+        var args = string.Join(' ', OptimizeCommand.Build(new OptimizeJob("/m/in.mkv", "/m/out.mkv", codec, new OptimizeEncoder(encoder), 8, 0, codec, VideoOrdinal: 1)));
+
+        Assert.Equal(asked, args.Contains("-a53cc:v:1 1", StringComparison.Ordinal));
+        Assert.Equal(asked, args.Contains("a53cc", StringComparison.Ordinal));
     }
 
     [Theory]

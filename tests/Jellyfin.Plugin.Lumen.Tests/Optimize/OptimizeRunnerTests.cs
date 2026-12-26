@@ -325,18 +325,68 @@ public sealed class OptimizeRunnerTests : IDisposable
         Assert.Empty(_h.Tools.Calls);
     }
 
-    [Fact]
-    public async Task WithoutRoomOnTheDisk_NoEncodeStarts()
+    [Theory]
+    [InlineData(1L << 30, 512L << 20)] // A small disk: 5% of it would be next to nothing.
+    [InlineData(200L << 30, 10L << 30)]
+    [InlineData(8L << 40, 50L << 30)] // A big one: 5% of it would be hundreds of gigabytes.
+    public async Task ADiskIsNeverFilledPastItsReserve_WhateverItsSize(long total, long reserve)
     {
         var film = _h.Film();
-        _h.Runner.FreeSpace = _ => 1000 + OptimizeRunner.SpaceMargin - 1;
+        string? asked = null;
+        _h.Runner.DiskSpace = folder =>
+        {
+            asked = folder;
+            return (1000 + reserve - 1, total);
+        };
 
         var outcome = await Run(film);
 
+        // Passed over before any tool reads it, and asked of a folder that's there: Lumen's own isn't made yet.
         Assert.Null(outcome.Record);
+        Assert.True(outcome.NoRoom);
         Assert.Contains("free space", outcome.PassedOver, StringComparison.Ordinal);
-        Assert.Empty(_h.Tools.Encodes);
+        Assert.Empty(_h.Tools.Calls);
+        Assert.Equal(_h.Library.Root, asked);
         AssertOriginalInPlace(film);
+
+        // One byte more, and there's room for the new file with the reserve left over.
+        _h.Runner.DiskSpace = _ => (1000 + reserve, total);
+        Assert.Equal(OptimizeState.Done, (await Run(film)).Record!.State);
+    }
+
+    [Fact]
+    public async Task OnAFullDisk_WhatMoreRoomWouldNotSettle_IsStillWhatsSaid()
+    {
+        var film = _h.Film();
+        _h.Runner.DiskSpace = _ => (0, 1L << 40);
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_h.Library.Base, "elsewhere")).FullName;
+        Directory.CreateSymbolicLink(Path.Combine(_h.Library.Root, ".lumen"), elsewhere);
+
+        var outcome = await Run(film);
+
+        Assert.False(outcome.NoRoom);
+        Assert.Contains("is a link", outcome.PassedOver, StringComparison.Ordinal);
+        Assert.Empty(_h.Tools.Calls);
+        AssertOriginalInPlace(film);
+    }
+
+    [Fact]
+    public async Task ADiskThatDoesNotSayHowBigItIs_HoldsNothingUp()
+    {
+        var film = _h.Film();
+        _h.Runner.DiskSpace = _ => null;
+
+        Assert.Equal(OptimizeState.Done, (await Run(film)).Record!.State);
+    }
+
+    [Fact]
+    public void TheRealDisksRoom_IsReadFromAnyFolderOnIt()
+    {
+        var runner = new OptimizeRunner(_h.Host, _h.Tools, _h.Journal, _h.Time, new ListLogger<OptimizeRunner>());
+
+        var disk = runner.DiskSpace(_h.Library.Root);
+
+        Assert.True(disk is { Free: > 0 } && disk.Value.Total >= disk.Value.Free);
     }
 
     [Theory]

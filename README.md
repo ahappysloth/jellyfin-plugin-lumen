@@ -64,7 +64,9 @@ picture looks. Watch an optimized file before its original is deleted: until the
 - Turned on and saved, a run starts every night at 2:00 as Jellyfin's "Optimize library" scheduled task (change the
   time there), or from **Start now**. It takes one file at a time with Jellyfin's own FFmpeg at low priority, and
   starts no new file while anyone is watching. Only the video is re-encoded: audio, subtitles and chapters are kept
-  (data tracks such as camera timecode are dropped). HDR, Dolby Vision and interlaced video are never touched (checked
+  (data tracks such as camera timecode are dropped). Closed captions carried inside the video, as in some TV
+  recordings, are kept by the processor and by NVIDIA and VAAPI cards; Apple's encoder loses them in HEVC, and Intel
+  Quick Sync and AMD's own encoder are untested. HDR, Dolby Vision and interlaced video are never touched (checked
   again on the file itself just before it's encoded, in case Jellyfin's record of it is out of date), and neither is
   an MP4 with subtitles a re-encoded MP4 couldn't keep (Blu-ray picture subtitles; DVD ones are kept), nor a DVD-style
   file (VOB, MPG) or disc image, in which FFmpeg can miss a track that starts late.
@@ -79,7 +81,11 @@ picture looks. Watch an optimized file before its original is deleted: until the
   when each file was optimized, so choosing them later covers the originals already kept too: before saving, Lumen says
   how many are past them, and the next run deletes those. An original moves
   to a hidden `.lumen` folder inside the same library folder, and **Undo** puts it back. Space is only freed once the
-  original is deleted, and Lumen deletes one by itself only while its smaller optimized file is still in place. Lumen notes a
+  original is deleted: until then each optimized file takes up extra space, so the library grows first. Lumen
+  starts a file only if its disk would still have 5% free with a new file as big as the original on it (at least
+  512 MB, at most 50 GB); one there's no room for waits, and the run says how many are waiting. It looks once, before
+  the encode, and can't where the system doesn't say how big the disk is (as for a Windows network share). Lumen deletes an original by itself
+  only while its smaller optimized file is still in place. Lumen notes a
   fingerprint of both files (their size and samples taken from start to end, not every byte) when it swaps them,
   and afterwards moves or deletes either one only if it still matches: a different file at the same path, even one
   of the same size, is left alone.
@@ -97,7 +103,8 @@ picture looks. Watch an optimized file before its original is deleted: until the
   or tells you when it can't do that either, and deletes nothing held while its history can't be written); and
   if that file goes missing or changes in the meantime (an import that fell through), the original is kept, and
   once nothing is in its place Undo can put it back. Keep the ones you're asked about and the next ask moves on to the ones after them.
-  Where `.lumen` is on a different disk from the file, a move is a copy, and the first file is removed only once the
+  Where `.lumen` is on a different disk from the file, a move is a copy (so that disk briefly holds the new file and
+  the original, which the check for free space doesn't allow for), and the first file is removed only once the
   copy is whole and safely on that disk (on Linux and macOS; on Windows, keep a library folder on one volume).
 - **Optimized files go** in place of the originals, or in another folder: then your library isn't touched at all, and
   the copies are counted apart from space saved, since nothing is freed until you use them instead. While they go to

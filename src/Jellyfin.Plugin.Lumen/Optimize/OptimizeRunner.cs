@@ -7,7 +7,8 @@ namespace Jellyfin.Plugin.Lumen.Optimize;
 /// <param name="Record">What was written to the journal; null when the file was passed over without a trace, to be
 /// looked at again next run.</param>
 /// <param name="PassedOver">Why it was passed over, when it was.</param>
-public sealed record FileOutcome(OptimizeRecord? Record, string? PassedOver = null);
+/// <param name="NoRoom">Whether that was for want of free space on its disk.</param>
+public sealed record FileOutcome(OptimizeRecord? Record, string? PassedOver = null, bool NoRoom = false);
 
 /// <summary>Stops the whole run: going on would be unsafe or pointless for every file, not just this one.</summary>
 public sealed class OptimizeStopException : Exception
@@ -36,8 +37,11 @@ public sealed class OptimizeStopException : Exception
 /// </summary>
 public sealed class OptimizeRunner
 {
-    /// <summary>Room left on the disk beyond the new file itself.</summary>
-    internal const long SpaceMargin = 512L * 1024 * 1024;
+    /// <summary>The least room left on a disk beyond the new file itself, however small the disk.</summary>
+    internal const long LeastReserve = 512L * 1024 * 1024;
+
+    /// <summary>The most room left on a disk beyond the new file itself, however big the disk.</summary>
+    internal const long MostReserve = 50L * 1024 * 1024 * 1024;
 
     private const string NotChosen = "It isn't in the folders of a library the optimizer works in.";
 
@@ -60,12 +64,13 @@ public sealed class OptimizeRunner
         _logger = logger;
     }
 
-    /// <summary>Seam for tests: the free bytes on the disk a folder is on; null when it can't be told.</summary>
-    internal Func<string, long?> FreeSpace { get; set; } = folder =>
+    /// <summary>Seam for tests: the free and total bytes of the disk a folder is on; null when it can't be told.</summary>
+    internal Func<string, (long Free, long Total)?> DiskSpace { get; set; } = folder =>
     {
         try
         {
-            return new DriveInfo(folder).AvailableFreeSpace;
+            var disk = new DriveInfo(folder);
+            return (disk.AvailableFreeSpace, disk.TotalSize);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -123,6 +128,19 @@ public sealed class OptimizeRunner
             return new FileOutcome(null, "It has changed since Jellyfin last read it.");
         }
 
+        // Kept originals pile up beside the new files, so a run left alone would fill the disk Jellyfin and everything
+        // else on it write to. The new file is never let grow past the original, so the original's size is the most it
+        // can need. Looked at before the file is read: on a disk that stays full, every file comes this way each night.
+        // What more room wouldn't settle is named first (a link, or a drive that's offline, may not be the disk meant).
+        var replacing = plan.Original is not null;
+        var workFolder = Path.GetDirectoryName(plan.Work)!;
+        if (DiskSpace(Existing(workFolder)) is { } disk && disk.Free < stamp.Size + Reserve(disk.Total))
+        {
+            return Blocked() is { } otherwise
+                ? new FileOutcome(null, otherwise)
+                : new FileOutcome(null, "There isn't enough free space on its disk to optimize it and leave some over.", NoRoom: true);
+        }
+
         // The file as it is before the hours of encoding: another one of the same size and date put there meanwhile
         // (a sync or an import that keeps dates) is not the file this encode was made from.
         if (OptimizeFiles.Print(plan.Source) is not { } sourceBefore)
@@ -177,31 +195,9 @@ public sealed class OptimizeRunner
         }
 
         // What would stop the new file being put in place is looked for now, not after hours of encoding.
-        var replacing = plan.Original is not null;
-        if (replacing && File.Exists(plan.Original))
+        if (Blocked() is { } blocked)
         {
-            return new FileOutcome(null, $"An earlier original of it is still kept at {plan.Original}. Delete it or put it back first.");
-        }
-
-        if (File.Exists(plan.Final) && !(replacing && OptimizePaths.Same(plan.Final, plan.Source)))
-        {
-            return new FileOutcome(null, $"There's already a file at {plan.Final}.");
-        }
-
-        if ((OptimizeFiles.Link(plan.Hidden, plan.Work) ?? (replacing ? OptimizeFiles.Link(plan.Hidden, plan.Original!) : null)) is { } link)
-        {
-            return new FileOutcome(null, $"{link} is a link to another folder, so Lumen won't work in it.");
-        }
-
-        // A file interrupted on its way to another folder is waiting on its work file in this folder, and the folder
-        // can't be seen: a drive that's offline leaves an empty folder in its place. Made again here it would be on
-        // the wrong disk, and recovery would take the folder being there for that work file being gone. (A file
-        // replaced in the library isn't settled by whether this folder is there, and holds nothing up.) The folder is
-        // the same one however it's reached; where that can't be found out, it's taken to be.
-        var workFolder = Path.GetDirectoryName(plan.Work)!;
-        if (!Directory.Exists(workFolder) && _journal.All().Any(r => r is { State: OptimizeState.Swapping, Original: null } && OptimizeFiles.SameFolder(Path.GetDirectoryName(r.Work)!, workFolder)))
-        {
-            return new FileOutcome(null, $"Lumen's folder at {workFolder} can't be seen, as when a drive is offline, and an interrupted file is waiting on it.");
+            return new FileOutcome(null, blocked);
         }
 
         try
@@ -212,12 +208,6 @@ public sealed class OptimizeRunner
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             throw new OptimizeStopException($"Jellyfin can't write to {plan.Hidden}: {e.Message}", e);
-        }
-
-        // The new file is never let grow past the original, so the original's size is the most it can need.
-        if (FreeSpace(workFolder) is { } free && free < stamp.Size + SpaceMargin)
-        {
-            return new FileOutcome(null, "There isn't enough free space on its disk to optimize it safely.");
         }
 
         var keepWork = false;
@@ -375,6 +365,34 @@ public sealed class OptimizeRunner
             }
         }
 
+        // Why the new file couldn't be put in place, or null when nothing is in its way.
+        string? Blocked()
+        {
+            if (replacing && File.Exists(plan.Original))
+            {
+                return $"An earlier original of it is still kept at {plan.Original}. Delete it or put it back first.";
+            }
+
+            if (File.Exists(plan.Final) && !(replacing && OptimizePaths.Same(plan.Final, plan.Source)))
+            {
+                return $"There's already a file at {plan.Final}.";
+            }
+
+            if ((OptimizeFiles.Link(plan.Hidden, plan.Work) ?? (replacing ? OptimizeFiles.Link(plan.Hidden, plan.Original!) : null)) is { } link)
+            {
+                return $"{link} is a link to another folder, so Lumen won't work in it.";
+            }
+
+            // A file interrupted on its way to another folder is waiting on its work file in this folder, and the folder
+            // can't be seen: a drive that's offline leaves an empty folder in its place. Made again here it would be on
+            // the wrong disk, and recovery would take the folder being there for that work file being gone. (A file
+            // replaced in the library isn't settled by whether this folder is there, and holds nothing up.) The folder
+            // is the same one however it's reached; where that can't be found out, it's taken to be.
+            return !Directory.Exists(workFolder) && _journal.All().Any(r => r is { State: OptimizeState.Swapping, Original: null } && OptimizeFiles.SameFolder(Path.GetDirectoryName(r.Work)!, workFolder))
+                ? $"Lumen's folder at {workFolder} can't be seen, as when a drive is offline, and an interrupted file is waiting on it."
+                : null;
+        }
+
         FileOutcome TurnedOff()
         {
             // Noted like a stop: it's tried again, after the files no run has got to yet.
@@ -478,6 +496,20 @@ public sealed class OptimizeRunner
 
             return new FileOutcome(done);
         }
+    }
+
+    /// <summary>What's left free on a disk of this size: 5% of it, within bounds.</summary>
+    private static long Reserve(long total) => Math.Clamp(total / 20, LeastReserve, MostReserve);
+
+    // The folder itself, or the nearest one above it there is: the disk it would be made on.
+    private static string Existing(string folder)
+    {
+        while (!Directory.Exists(folder) && Path.GetDirectoryName(folder) is { Length: > 0 } above)
+        {
+            folder = above;
+        }
+
+        return folder;
     }
 
     // Killed outright, the tool gave no account of itself, and what it last printed is only where it had got to.

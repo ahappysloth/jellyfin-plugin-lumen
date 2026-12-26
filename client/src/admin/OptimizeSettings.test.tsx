@@ -606,6 +606,8 @@ describe('OptimizeSettings choices', () => {
     expect(screen.queryByText(/covers originals you already keep/)).toBeNull();
     pick('Originals', 'Delete after 30 days');
     expect(screen.getByText(/covers originals you already keep/)).toBeInTheDocument();
+    // Space use rises first either way, and stops short of filling the disk.
+    expect(screen.getByText(/The original is what Undo puts back.*extra space.*5% free/)).toBeInTheDocument();
     pick('Optimized files go', 'In another folder');
     fireEvent.input(screen.getByRole('textbox', { name: 'Folder' }), {
       target: { value: '/media/optimized' },
@@ -620,7 +622,7 @@ describe('OptimizeSettings choices', () => {
     ]);
     // In another folder nothing is moved out of the library, so there are no originals to keep or delete.
     expect(screen.getByRole('button', { name: /^Originals/ })).toBeDisabled();
-    expect(screen.getByText(/Your library isn’t touched/)).toBeInTheDocument();
+    expect(screen.getByText(/Your library isn’t touched.*extra space.*5% free/)).toBeInTheDocument();
   });
 
   it('says which originals kept from before stay, when optimized files now go to another folder', async () => {
