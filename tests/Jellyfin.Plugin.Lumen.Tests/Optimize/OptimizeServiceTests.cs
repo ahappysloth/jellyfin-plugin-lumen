@@ -234,16 +234,14 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.Equal(1, _h.Service.OriginalsDue(7)!.Count);
         _h.Journal.Save(all[0]);
 
-        // One whose disk was away for a while, and is back: the run would find it again, and delete it.
+        // One whose disk was away for a while, and is back: the run finds it again, and keeps it a week longer.
         _h.Journal.Save(all[0] with { OriginalDeletedAt = _h.Time.GetUtcNow() });
-        Assert.Equal(2, _h.Service.OriginalsDue(7)!.Count);
-        _h.Journal.Save(all[0] with { OriginalDeletedAt = _h.Time.GetUtcNow(), Original = all[0].Original + ".gone" });
         Assert.Equal(1, _h.Service.OriginalsDue(7)!.Count);
         _h.Journal.Save(all[0]);
 
-        // One whose Undo was cut off: the run finishes that, or leaves the original kept and as old as it was.
+        // One whose Undo was cut off: the run finishes that, or keeps the original a week longer.
         _h.Journal.Save(all[0] with { Undoing = true });
-        Assert.Equal(2, _h.Service.OriginalsDue(7)!.Count);
+        Assert.Equal(1, _h.Service.OriginalsDue(7)!.Count);
         _h.Journal.Save(all[0]);
 
         // With no history to read it isn't "none".
@@ -1155,6 +1153,221 @@ public sealed class OptimizeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task AStoredPlaceNoVersionOffers_StopsTheRun_BeforeAnythingIsReplacedOrDeletedForItsAge()
+    {
+        _h.Film("Ronin (1998)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        var heat = _h.Film("Heat (1995)");
+        _h.Time.Advance(TimeSpan.FromDays(60));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30, OptimizeLocation = "moon" };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Contains(OptimizeSettings.UnknownLocation, _h.Service.Status().Message, StringComparison.Ordinal);
+        Assert.True(File.Exists(record.Original));
+        Assert.Equal((byte)'O', TempLibrary.First(heat.Path!));
+        Assert.Single(_h.Tools.Encodes);
+    }
+
+    [Theory]
+    [InlineData("refused")]
+    [InlineData("a run is going")]
+    [InlineData("cut off")]
+    public async Task AnOriginalAnUndoDidNotGetBack_IsNotDeletedForItsAge_ForAWeek(string how)
+    {
+        if (how == "cut off" && (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess))
+        {
+            return;
+        }
+
+        // Optimized long ago, and "delete after" set: the next run would have deleted it minutes after the Undo failed.
+        var ronin = _h.Film("Ronin (1998)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        _h.Scanner.Files.Clear();
+        _h.Time.Advance(TimeSpan.FromDays(60));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
+        Assert.Equal(1, _h.Service.OriginalsDue(30)!.Count);
+        Assert.Null(Assert.Single(_h.Service.Status().Recent).KeptUntil);
+        TempLibrary.Write(ronin.Path!, 700, (byte)'U');
+
+        switch (how)
+        {
+            case "refused":
+                Assert.NotNull(_h.Service.Undo(record.Id).Problem);
+                break;
+            case "a run is going":
+                Assert.True(_h.Activity.TryBegin());
+                Assert.Contains("Stop the optimizer first", _h.Service.Undo(record.Id).Problem, StringComparison.Ordinal);
+                _h.Activity.End(null);
+                break;
+            default:
+                // The run that finishes it can't set the optimized file aside, and closes it with nothing changed.
+                TempLibrary.Write(ronin.Path!, 400, (byte)'N');
+                _h.Journal.Save(record with { Undoing = true });
+                await TempLibrary.WithUnwritable(Path.GetDirectoryName(record.Work)!, () => _h.Service.RunAsync(_progress, CancellationToken.None));
+                Assert.False(_h.Journal.Find(record.Id)!.Undoing);
+                break;
+        }
+
+        // Lumen's own file again, as when an import is rolled back: only its day keeps the original now.
+        TempLibrary.Write(ronin.Path!, 400, (byte)'N');
+        Assert.Equal(_h.Time.GetUtcNow() + OptimizeFiles.SpareFor, Assert.Single(_h.Service.Status().Recent).KeptUntil);
+        Assert.Equal(0, _h.Service.OriginalsDue(30)!.Count);
+        _h.Time.Advance(TimeSpan.FromDays(6));
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
+
+        _h.Time.Advance(TimeSpan.FromDays(1));
+        Assert.Null(Assert.Single(_h.Service.Status().Recent).KeptUntil);
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.False(File.Exists(record.Original));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFailedUndo_KeepsTheOriginalFromGoingForItsAge_ThoughTheHistoryCouldNotTakeItDown(bool restarted)
+    {
+        var ronin = _h.Film("Ronin (1998)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        _h.Scanner.Files.Clear();
+        _h.Time.Advance(TimeSpan.FromDays(60));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
+        TempLibrary.Write(ronin.Path!, 700, (byte)'U');
+        _h.Journal.Fails = _ => true;
+        if (!restarted)
+        {
+            // No note can be left either: only memory has it, until Jellyfin restarts.
+            Directory.CreateDirectory(OptimizeFiles.KeepNote(record));
+        }
+
+        var told = _h.Service.Undo(record.Id).Problem;
+
+        Assert.Contains(restarted ? "left a note" : "once Jellyfin has restarted", told, StringComparison.Ordinal);
+        Assert.DoesNotContain("Keep after all", told, StringComparison.Ordinal);
+        if (!restarted)
+        {
+            Directory.Delete(OptimizeFiles.KeepNote(record));
+        }
+
+        // The import is rolled back, and the history can be written again: the next run gives the original its week.
+        _h.Journal.Fails = null;
+        TempLibrary.Write(ronin.Path!, 400, (byte)'N');
+        var service = restarted ? _h.Restarted() : _h.Service;
+        await service.RunAsync(_progress, CancellationToken.None);
+        Assert.True(File.Exists(record.Original));
+        Assert.Equal(_h.Time.GetUtcNow() + OptimizeFiles.SpareFor, _h.Journal.Find(record.Id)!.OriginalDueAt);
+        Assert.False(File.Exists(OptimizeFiles.KeepNote(record)));
+
+        _h.Time.Advance(OptimizeFiles.SpareFor);
+        await service.RunAsync(_progress, CancellationToken.None);
+        Assert.False(File.Exists(record.Original));
+    }
+
+    [Fact]
+    public async Task NoOriginalGoesForItsAge_WhileTheHistoryCannotBeWritten()
+    {
+        // It may not have taken down that this one is to be left alone, and a restart since then forgot it.
+        _h.Film("Ronin (1998)");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        var record = _h.Journal.All().Single();
+        _h.Scanner.Files.Clear();
+        _h.Time.Advance(TimeSpan.FromDays(60));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
+        _h.Journal.Fails = _ => true;
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.True(File.Exists(record.Original));
+
+        _h.Journal.Fails = null;
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.False(File.Exists(record.Original));
+    }
+
+    [Fact]
+    public async Task AgreeingToDeleteAnOriginal_AndThenKeepingItAfterAll_DoesNotShortenTheWeekItHad()
+    {
+        var (_, record, asked) = await HeldAsync();
+        Assert.Null(_h.Service.KeepHeld());
+        Assert.NotNull(_h.Service.Undo(record.Id).Problem);
+        var promised = _h.Journal.Find(record.Id)!.OriginalDueAt!.Value;
+        Assert.Equal(_h.Time.GetUtcNow() + OptimizeFiles.SpareFor, promised);
+
+        _h.Time.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(1, _h.Service.HoldReplaced([asked]).Held);
+        Assert.Null(_h.Service.KeepHeld());
+
+        Assert.True(_h.Journal.Find(record.Id)!.OriginalDueAt >= promised);
+    }
+
+    [Fact]
+    public async Task AFolderForOptimizedFilesThatCannotBeWritten_IsTriedOnce_AndSaidSo()
+    {
+        var folder = Path.Combine(_h.Library.Base, "Optimized");
+        TempLibrary.Write(Path.Combine(folder, OptimizePaths.HiddenFolder), 1);
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeLocation = OptimizeSettings.InFolder, OptimizeFolder = folder };
+        _h.Film("Heat (1995)");
+        _h.Film("Ronin (1998)");
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Empty(_h.Tools.Encodes);
+        Assert.Empty(_h.Journal.All());
+        Assert.Single(_h.Tools.Calls, c => c[^1].StartsWith(_h.Library.Root, StringComparison.Ordinal));
+        Assert.StartsWith("0 files optimized, 2 left for next time.", _h.Service.Status().Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALibraryFolderThatCannotBeWritten_HoldsUpOnlyItsOwnFiles(bool cannotBeMade)
+    {
+        if (!cannotBeMade && (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess))
+        {
+            return;
+        }
+
+        // Two films in a library folder Lumen can't write in, bigger and so ahead of the one in the other.
+        var closed = Path.Combine(_h.Library.Base, "Closed");
+        _h.Host.Folders.Add(closed);
+        foreach (var name in new[] { "Ronin (1998)", "Thief (1981)" })
+        {
+            var film = _h.Film(name, 2000);
+            var path = Path.Combine(closed, name, name + ".mkv");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.Move(film.Path!, path);
+            _h.Scanner.Files[_h.Scanner.Files.IndexOf(film)] = film with { Path = path };
+        }
+
+        var heat = _h.Film("Heat (1995)");
+        var hidden = Path.Combine(closed, OptimizePaths.HiddenFolder);
+        var work = Path.Combine(hidden, "work");
+        if (cannotBeMade)
+        {
+            TempLibrary.Write(hidden, 1);
+            await _h.Service.RunAsync(_progress, CancellationToken.None);
+        }
+        else
+        {
+            Directory.CreateDirectory(work);
+            await TempLibrary.WithUnwritable(work, () => _h.Service.RunAsync(_progress, CancellationToken.None));
+        }
+
+        Assert.Equal((byte)'N', TempLibrary.First(heat.Path!));
+        Assert.Single(_h.Tools.Encodes);
+        Assert.Equal(heat.Path, Assert.Single(_h.Journal.All()).Source);
+        var message = _h.Service.Status().Message;
+        Assert.StartsWith("1 file optimized, 2 left for next time.", message, StringComparison.Ordinal);
+        Assert.Contains($"can't write to {work}", message, StringComparison.Ordinal);
+
+        // The second wasn't even opened: with a whole library of them that would be read every night.
+        Assert.Single(_h.Tools.Calls, c => c[^1].StartsWith(closed, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ANoteThatCannotBeLookedFor_CountsAsThere()
     {
         if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
@@ -1440,10 +1653,11 @@ public sealed class OptimizeServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task AHeldOriginalThatWasOutOfReachForAWhile_IsStillNotDeletedByAge_UntilItsDayIsOver()
+    public async Task AHeldOriginalThatWasOutOfReachForAWhile_IsStillNotDeletedByAge_UntilAWeekAfterItIsBack()
     {
         // Out of reach at one run, so its agreement is dropped; back at the next, with the import rolled back to
-        // Lumen's own file and the original old enough for "delete after". The day it was promised still stands.
+        // Lumen's own file and the original old enough for "delete after". Nobody could undo it meanwhile, so it stays
+        // a week from when it's back.
         var (ronin, record, _) = await HeldAsync();
         var old = _h.Journal.Find(record.Id)!;
         _h.Journal.Save(old with { At = old.At.AddDays(-60) });
@@ -1464,7 +1678,11 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.Equal((true, false), (_h.Journal.Find(record.Id)!.OriginalKept, _h.Journal.Find(record.Id)!.Held));
         Assert.Equal((byte)'O', TempLibrary.First(record.Original!));
 
-        _h.Time.Advance(TimeSpan.FromHours(23));
+        _h.Time.Advance(TimeSpan.FromDays(6));
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.True(File.Exists(record.Original));
+
+        _h.Time.Advance(TimeSpan.FromDays(1));
         await _h.Service.RunAsync(_progress, CancellationToken.None);
         Assert.False(File.Exists(record.Original));
     }
@@ -1522,11 +1740,11 @@ public sealed class OptimizeServiceTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AHeldOriginalKeptAfterAll_IsNotDeletedByAgeEither_UntilItsDayIsOver(bool keptByTheAdmin)
+    public async Task AHeldOriginalKeptAfterAll_IsNotDeletedByAgeEither_ForAWeek(bool keptByTheAdmin)
     {
         // The import was rolled back to Lumen's own optimized file inside the day: the hold is off (taken back by
-        // the admin, or by the run that saw it), and the original is old enough for "delete after". It stays until
-        // the day is over all the same, at every run: the admin was told it's kept a day.
+        // the admin, or by the run that saw it), and the original is old enough for "delete after". It stays a week all
+        // the same, at every run, as after a failed Undo.
         var (ronin, record, _) = await HeldAsync();
         if (keptByTheAdmin)
         {
@@ -1540,7 +1758,7 @@ public sealed class OptimizeServiceTests : IDisposable
         _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeOriginalsDays = 30 };
         _h.Scanner.Files.Clear();
 
-        foreach (var hours in new[] { 1, 1, 21 })
+        foreach (var hours in new[] { 1, 1, (6 * 24) + 21 })
         {
             _h.Time.Advance(TimeSpan.FromHours(hours));
             await _h.Service.RunAsync(_progress, CancellationToken.None);
@@ -1549,7 +1767,7 @@ public sealed class OptimizeServiceTests : IDisposable
             Assert.Equal((true, false), (_h.Journal.Find(record.Id)!.OriginalKept, _h.Journal.Find(record.Id)!.Held));
         }
 
-        // Past the day it's an original like any other, and the admin's own "delete after" applies.
+        // Past the week it's an original like any other, and the admin's own "delete after" applies.
         _h.Time.Advance(TimeSpan.FromHours(2));
         await _h.Service.RunAsync(_progress, CancellationToken.None);
         Assert.False(File.Exists(record.Original));

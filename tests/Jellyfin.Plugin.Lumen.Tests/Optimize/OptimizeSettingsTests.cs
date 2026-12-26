@@ -21,12 +21,30 @@ public class OptimizeSettingsTests
         {
             OptimizeCodec = "vp9",
             OptimizeEncoder = "magic",
-            OptimizeLocation = "moon",
             OptimizeOriginalsDays = 9999,
             OptimizeFolder = "  ",
         });
 
         Assert.Equal(new OptimizeSettings(false, "hevc", "auto", OptimizeSettings.MaxOriginalsDays, "library", null), settings);
+    }
+
+    [Fact]
+    public void AStoredPlaceThatIsNoLongerAChoice_IsNotTakenForTheLibrary()
+    {
+        // The default replaces the files in the library, which is not what was asked for.
+        Assert.Equal("moon", OptimizeSettings.From(new PluginConfiguration { OptimizeLocation = "moon" }).Location);
+        Assert.Equal("library", OptimizeSettings.From(new PluginConfiguration { OptimizeLocation = null! }).Location);
+        Assert.Equal("library", OptimizeSettings.From(new PluginConfiguration()).Location);
+    }
+
+    [Fact]
+    public void APlaceThatIsNoChoice_HasNoPlan()
+    {
+        using var library = new TempLibrary();
+        var film = library.Film();
+
+        Assert.NotNull(OptimizePaths.Plan(film, [library.Root], library.InFolder, "job1"));
+        Assert.Null(OptimizePaths.Plan(film, [library.Root], library.InFolder with { Location = "moon" }, "job1"));
     }
 
     [Fact]

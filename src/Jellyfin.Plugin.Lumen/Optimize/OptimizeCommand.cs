@@ -153,7 +153,8 @@ public static class OptimizeCommand
         {
             // Closed captions carried inside the video (TV recordings, some discs) are dropped by x265 unless asked
             // for. x264, NVENC and VAAPI keep them by default; HEVC from Apple's encoder loses them and has no option
-            // to keep them. An FFmpeg whose x265 has no such option only warns.
+            // to keep them. An FFmpeg whose x265 has no such option only warns. The runner looks for them in what
+            // any encoder made.
             args.AddRange([$"-a53cc:{video}", "1"]);
         }
 
@@ -237,6 +238,44 @@ public static class OptimizeCommand
         "-v", "error", "-select_streams", "v:" + videoOrdinal.ToString(CultureInfo.InvariantCulture),
         "-count_packets", "-show_entries", "stream=nb_read_packets", "-print_format", "json", path,
     ];
+
+    /// <summary>
+    /// Has ffprobe print a line for each picture of a file's video with what it carries beside itself: closed captions of
+    /// TV recordings travel there and not in a track of their own, so nothing else ffprobe says shows them.
+    /// <see cref="OptimizeCaptions"/> reads the lines.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="videoOrdinal">Which of its video streams, cover art counted.</param>
+    /// <param name="stretches">The parts of it to look at; null for all of it.</param>
+    /// <remarks>Pictures ahead of the first whole one count too (<c>showall</c>): a recording can go longer between two
+    /// of those than a stretch lasts, and would otherwise show nothing. The time is the one FFmpeg works out: H.264 in
+    /// AVI has none of its own.</remarks>
+    public static IReadOnlyList<string> LookForCaptions(string path, int videoOrdinal, IReadOnlyList<(double From, double To)>? stretches) =>
+    [
+        "-v", "error", "-flags2", "+showall",
+        "-select_streams", "v:" + videoOrdinal.ToString(CultureInfo.InvariantCulture),
+        .. stretches is null
+            ? Array.Empty<string>()
+            : ["-read_intervals", string.Join(',', stretches.Select(s => string.Create(CultureInfo.InvariantCulture, $"{s.From:0.###}%{s.To:0.###}")))],
+        "-show_frames", "-show_entries", "frame=best_effort_timestamp_time:frame_side_data=side_data_type", "-print_format", "compact", path,
+    ];
+
+    /// <summary>The few seconds of a file looked at for closed captions, spread over it: a recording can begin or end
+    /// without any, or have none through an advert. In whole milliseconds, as ffprobe is given them.</summary>
+    /// <param name="facts">The file the places are measured on.</param>
+    /// <param name="start">The time the file they're looked for in starts at: the same moments of a new file, which
+    /// needn't start where the original does.</param>
+    public static IReadOnlyList<(double From, double To)> CaptionStretches(MediaFacts facts, double start)
+    {
+        const double Length = 2;
+        var whole = facts.Seconds ?? facts.VideoSeconds ?? 0;
+        double[] places = [0.1, 0.3, 0.5, 0.7, 0.9];
+        return whole <= places.Length * Length
+            ? [At(0, Math.Max(whole, Length))]
+            : [.. places.Select(p => At(whole * p, Length))];
+
+        (double From, double To) At(double offset, double length) => (Math.Round(start + offset, 3), Math.Round(start + offset + length, 3));
+    }
 
     /// <summary>What ffprobe is asked for: the container and every stream, as JSON.</summary>
     public static IReadOnlyList<string> Probe(string path) =>

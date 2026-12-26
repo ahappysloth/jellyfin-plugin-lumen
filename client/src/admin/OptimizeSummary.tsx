@@ -65,7 +65,9 @@ export function OptimizeSummary({
       ? 'The optimizer is on with no library turned on, so nothing is optimized.'
       : here === 0
         ? 'The optimizer is on, but no library turned on for it is in Jellyfin any more, so nothing is optimized.'
-        : `The optimizer is on for ${here} ${here === 1 ? 'library' : 'libraries'}.`;
+        : settings.location === ''
+          ? 'The optimizer is on, but the saved choice of where optimized files go isn’t one Lumen knows, so nothing is optimized.'
+          : `The optimizer is on for ${here} ${here === 1 ? 'library' : 'libraries'}.`;
 
   return (
     <Card

@@ -78,8 +78,10 @@ public interface IOptimizeJournal
 /// <param name="Undoing">Whether an Undo of this job was begun and isn't known to have finished: like a swap, it's on
 /// record before a file moves, and is settled from what's on disk if it's still here at the next run.</param>
 /// <param name="OriginalDueAt">Set when an admin agreed to delete this original although its optimized file was since
-/// replaced in the library: from when a run may delete it. Until then it's only held, and can be kept after all. It
-/// stays when the agreement is taken back, and no original is deleted for its age before it either.</param>
+/// replaced in the library: from when a run may delete it. Until then it's only held, and can be kept after all.
+/// With no agreement it's the day until which no run deletes the original for its age: set when an agreement is taken
+/// back, when an Undo asked for the original and didn't get it back, and when it turned up again after being on record
+/// as deleted (<see cref="OptimizeFiles.SparedUntil"/>).</param>
 /// <param name="ReplacedSeen">The agreement itself: the <see cref="OptimizeFiles.ReplacedBy"/> of the file the admin
 /// agreed for. The original goes only while that same file is still the one in the library; null once the agreement
 /// is taken back.</param>

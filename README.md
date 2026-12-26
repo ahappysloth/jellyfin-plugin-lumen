@@ -66,7 +66,10 @@ picture looks. Watch an optimized file before its original is deleted: until the
   starts no new file while anyone is watching. Only the video is re-encoded: audio, subtitles and chapters are kept
   (data tracks such as camera timecode are dropped). Closed captions carried inside the video, as in some TV
   recordings, are kept by the processor and by NVIDIA and VAAPI cards; Apple's encoder loses them in HEVC, and Intel
-  Quick Sync and AMD's own encoder are untested. HDR, Dolby Vision and interlaced video are never touched (checked
+  Quick Sync and AMD's own encoder are untested. Lumen looks for them in five short stretches of the original before
+  the encode (in all of it, where one of those shows no picture), and when it finds some, in the new file: where the
+  graphics card lost them, the processor makes the file instead, and with **Graphics card** chosen the original stays
+  as it is. Captions only outside those stretches aren't noticed. HDR, Dolby Vision and interlaced video are never touched (checked
   again on the file itself just before it's encoded, in case Jellyfin's record of it is out of date), and neither is
   an MP4 with subtitles a re-encoded MP4 couldn't keep (Blu-ray picture subtitles; DVD ones are kept), nor a DVD-style
   file (VOB, MPG) or disc image, in which FFmpeg can miss a track that starts late.
@@ -84,7 +87,8 @@ picture looks. Watch an optimized file before its original is deleted: until the
   original is deleted: until then each optimized file takes up extra space, so the library grows first. Lumen
   starts a file only if its disk would still have 5% free with a new file as big as the original on it (at least
   512 MB, at most 50 GB); one there's no room for waits, and the run says how many are waiting. It looks once, before
-  the encode, and can't where the system doesn't say how big the disk is (as for a Windows network share). Lumen deletes an original by itself
+  the encode, and can't where the system doesn't say how big the disk is (as for a Windows network share, or a network
+  mount that answers 0). A file whose disk fills up during the encode is tried again later. Lumen deletes an original by itself
   only while its smaller optimized file is still in place. Lumen notes a
   fingerprint of both files (their size and samples taken from start to end, not every byte) when it swaps them,
   and afterwards moves or deletes either one only if it still matches: a different file at the same path, even one
@@ -98,17 +102,22 @@ picture looks. Watch an optimized file before its original is deleted: until the
   and Lumen never deletes that original by itself; **Delete kept originals** names those titles and their files (ten at
   a time) and asks about them separately, since Lumen hasn't checked the file that's there now. Only the ones named
   are deleted, and not at once: Lumen keeps each one more day, then deletes it at its next nightly run only if the
-  file you were asked about is still the one in the library. Until then **Keep them after all** takes it back (if
+  file you were asked about is still the one in the library. Until then **Keep them after all** takes it back, and "delete after" leaves them alone for at least 7 more days (if
   Lumen can't save that to its history, it leaves a `keep-…` note in that library folder's `.lumen` folder instead,
   or tells you when it can't do that either, and deletes nothing held while its history can't be written); and
   if that file goes missing or changes in the meantime (an import that fell through), the original is kept, and
   once nothing is in its place Undo can put it back. Keep the ones you're asked about and the next ask moves on to the ones after them.
+  Where an **Undo** couldn't put an original back, or one listed as deleted turns up again (its disk was away),
+  "delete after" leaves that original alone for at least 7 more days, and Activity says until when. While Lumen's
+  history can't be written, "delete after" deletes nothing.
   Where `.lumen` is on a different disk from the file, a move is a copy (so that disk briefly holds the new file and
   the original, which the check for free space doesn't allow for), and the first file is removed only once the
   copy is whole and safely on that disk (on Linux and macOS; on Windows, keep a library folder on one volume).
 - **Optimized files go** in place of the originals, or in another folder: then your library isn't touched at all, and
   the copies are counted apart from space saved, since nothing is freed until you use them instead. While they go to
-  another folder, no original is deleted after a number of days: ones kept from before stay until you delete them.
+  another folder, no original is deleted after a number of days: ones kept from before stay until you delete them. A
+  saved choice this version doesn't know (after going back to an older one, say) stops the run, before it optimizes
+  anything or deletes an original for its age, until you choose again. Originals you agreed to delete still go.
 - **A file that isn't MKV or MP4 gets a new name.** M4V and MOV come back as `.mp4`, and anything else (AVI, WMV,
   MPEG-TS) as `.mkv`, which can hold what those can't. In place of the original, that is a new path: Jellyfin, Sonarr
   and Radarr see the old file gone and another beside it, so Jellyfin lists it as a new item, and what was tied to
@@ -121,7 +130,9 @@ picture looks. Watch an optimized file before its original is deleted: until the
 - **Activity** lists what became of each file. A file that failed or saved nothing isn't tried again unless you press
   **Try again**; one a run was stopped on, or where FFmpeg didn't start or hung, or whose checks couldn't be run, is
   tried again by itself, after the files not yet tried. After three such tries in a row Lumen waits a week before trying that file again (**Try again**
-  ends the wait). **Undo**
+  ends the wait). If the encoder stops working altogether part-way through a run (a driver updated under Jellyfin, say),
+  the run stops and says so, rather than fail every file left. Where Lumen can't use its folder in one library
+  folder (it can't be written to, say), that folder's files wait for the next run, which the run says, and the others are optimized. **Undo**
   and **Delete kept originals…** keep working with the optimizer turned off. Turning it off and saving ends a run: an
   encode is stopped at once, and the file it was on is left as it is unless its swap had already begun. Saving
   another format, encoding method or place for optimized files ends a run the same way, and the next run goes by the
@@ -131,7 +142,8 @@ picture looks. Watch an optimized file before its original is deleted: until the
   off: the swap is finished if the new file had arrived whole, and the original is put back if it hadn't. An **Undo**
   that was cut off is finished the same way. Only a leftover Lumen can show to be its own (byte for byte the start of
   the file it was moving, or an empty file) is deleted to do that; with any other file in the way, the card says
-  where the original is instead. Beyond that settling, a nightly run with the optimizer off changes no file but
+  where the original is instead. Where a power cut leaves the same original in two places and the two differ, both are
+  kept, and the card asks you to delete the one that doesn't play. Beyond that settling, a nightly run with the optimizer off changes no file but
   one kind: an original you agreed to delete, once it has been held its day, is still deleted. It also
   corrects a result that says an original is gone when its disk was only offline (so does running "Optimize
   library" from Jellyfin's Scheduled Tasks).

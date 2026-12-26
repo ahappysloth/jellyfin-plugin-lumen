@@ -49,7 +49,7 @@ public static class OptimizePaths
         }
 
         var extension = OptimizeCommand.OutputExtension(source);
-        if (settings.Location != OptimizeSettings.InFolder)
+        if (settings.Location == OptimizeSettings.InLibrary)
         {
             var hidden = Path.Combine(root, HiddenFolder);
             return new OptimizePlan(
@@ -60,7 +60,7 @@ public static class OptimizePaths
                 hidden);
         }
 
-        if (OptimizeSettings.FolderProblem(settings.Folder) is not null)
+        if (settings.Location != OptimizeSettings.InFolder || OptimizeSettings.FolderProblem(settings.Folder) is not null)
         {
             return null;
         }

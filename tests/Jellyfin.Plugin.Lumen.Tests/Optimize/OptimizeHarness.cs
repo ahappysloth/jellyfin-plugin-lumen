@@ -118,6 +118,30 @@ internal sealed class FakeTools : IOptimizeTools
     /// "count" or "decode"; null for none.</summary>
     public string? Killed { get; set; }
 
+    /// <summary>Whether the original's pictures carry closed captions; null when ffprobe reads none of them.</summary>
+    public bool? SourceCaptions { get; set; } = false;
+
+    /// <summary>Whether an encoder keeps the closed captions it's given.</summary>
+    public Func<string, bool> KeepsCaptions { get; set; } = _ => true;
+
+    /// <summary>Gets the stretches of the original that show no picture at all, by their place among them.</summary>
+    public HashSet<int> EmptyStretches { get; } = [];
+
+    /// <summary>Whether the captions a file has are all outside the stretches looked at.</summary>
+    public bool CaptionsOutsideStretches { get; set; }
+
+    /// <summary>Where reading a whole file for closed captions breaks off, in seconds, ending well all the same.</summary>
+    public double? WholeLookEndsAt { get; set; }
+
+    /// <summary>How many looks for closed captions were stopped before their end.</summary>
+    public int LooksStopped { get; private set; }
+
+    /// <summary>Runs as a picture is printed in a look for closed captions, told whether it's the original's.</summary>
+    public Action<bool>? DuringCaptionLook { get; set; }
+
+    /// <summary>Whether the look for closed captions never starts: "source", "output", or null for neither.</summary>
+    public string? CaptionLookNeverStarts { get; set; }
+
     /// <summary>Runs once the encode has written its file, before it reports progress.</summary>
     public Action? DuringEncode { get; set; }
 
@@ -157,6 +181,55 @@ internal sealed class FakeTools : IOptimizeTools
             return SourcePackets is { } packets
                 ? new ToolResult(0, $"{{\"streams\":[{{\"nb_read_packets\":\"{packets.ToString(CultureInfo.InvariantCulture)}\"}}]}}", CountMeetsErrors ? "Error reading packet" : string.Empty, CountMeetsErrors ? 1 : 0, false)
                 : new ToolResult(1, string.Empty, "Invalid data found when processing input", 1, false);
+        }
+
+        if (program == Ffprobe && args.Contains("-show_frames"))
+        {
+            var made = args[^1].Contains(OptimizePaths.HiddenFolder, StringComparison.Ordinal);
+            if (CaptionLookNeverStarts == (made ? "output" : "source"))
+            {
+                return new ToolResult(ToolResult.NotRun, string.Empty, "ffprobe couldn't be started", 0, false);
+            }
+
+            if ((made ? KeepsCaptions(Encodes[^1]) : SourceCaptions) is not { } has)
+            {
+                return new ToolResult(0, string.Empty, string.Empty, 0, false);
+            }
+
+            if (!args.Contains("-read_intervals"))
+            {
+                Picture(null, false);
+                Picture(WholeLookEndsAt ?? 119.96, has && WholeLookEndsAt is null);
+                Picture(null, false);
+                Stopped();
+                return new ToolResult(0, string.Empty, string.Empty, 0, false);
+            }
+
+            // A picture a little before each stretch too, as real reading gives: always with captions, never counted.
+            var stretches = args[args.IndexOf("-read_intervals") + 1].Split(',').Select(s => double.Parse(s.Split('%')[0], CultureInfo.InvariantCulture)).ToList();
+            for (var i = 0; i < stretches.Count; i++)
+            {
+                Picture(stretches[i] - 1, true);
+                if (made || !EmptyStretches.Contains(i))
+                {
+                    Picture(stretches[i], has && !CaptionsOutsideStretches);
+                }
+            }
+
+            Stopped();
+            return new ToolResult(0, string.Empty, string.Empty, 0, false);
+
+            void Stopped()
+            {
+                LooksStopped += cancellationToken.IsCancellationRequested ? 1 : 0;
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            void Picture(double? at, bool captions)
+            {
+                DuringCaptionLook?.Invoke(!made);
+                onOutput!($"frame|best_effort_timestamp_time={at?.ToString(CultureInfo.InvariantCulture) ?? "N/A"}|side_datum/x:side_data_type={(captions ? "ATSC A53 Part 4 Closed Captions" : "H.26[45] User Data Unregistered SEI message")}");
+            }
         }
 
         if (program == Ffprobe)

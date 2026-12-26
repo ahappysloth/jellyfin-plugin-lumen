@@ -27,6 +27,9 @@ public sealed record MediaFacts(
     /// and FFmpeg counts it when a stream is named by its position.</summary>
     public int VideoOrdinal { get; init; }
 
+    /// <summary>Gets the time the file starts at: broadcast recordings seldom start at 0.</summary>
+    public double StartSeconds { get; init; }
+
     /// <summary>Gets how long the main video stream itself runs, where the container says; null when it doesn't.</summary>
     public double? VideoSeconds { get; init; }
 
@@ -107,11 +110,13 @@ public static partial class OptimizeProbe
             }
 
             double? seconds = null;
+            var start = 0d;
             var marked = false;
             var programStream = false;
             if (root.TryGetProperty("format", out var format) && format.ValueKind == JsonValueKind.Object)
             {
                 seconds = Seconds(Text(format, "duration"));
+                start = Time(Text(format, "start_time")) ?? 0;
 
                 // "mpeg" is the program stream; a transport stream is "mpegts", which names its tracks up front.
                 programStream = (Text(format, "format_name") ?? string.Empty).Split(',').Contains("mpeg", StringComparer.OrdinalIgnoreCase);
@@ -127,6 +132,7 @@ public static partial class OptimizeProbe
             return new MediaFacts(seconds, videoCodec, width, height, bitDepth, audio, subtitles.Count, marked)
             {
                 VideoOrdinal = videoOrdinal,
+                StartSeconds = start,
                 VideoSeconds = videoSeconds,
                 VideoFrames = videoFrames,
                 FrameRate = frameRate,
@@ -185,6 +191,9 @@ public static partial class OptimizeProbe
 
     private static double? Seconds(string? text) =>
         double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d) && d > 0 ? d : null;
+
+    private static double? Time(string? text) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d) ? d : null;
 
     /// <summary>ffprobe gives a rate as a fraction: <c>24000/1001</c>, or <c>0/0</c> when it has none.</summary>
     private static double? Rate(string? text)

@@ -395,6 +395,14 @@ real phone shows what the installer and the launch do.
       question. On OK nothing is deleted yet: the page shows it held to be deleted, with when, and **Keep it after
       all** takes that back. Left held, the first nightly run a day later deletes the original and never touches
       the file now in the library.
+- [ ] Optimize, test copies only, with "Delete after" set to fewer days than a kept original's age: replace its
+      optimized file in the library, then press **Undo** (refused). The result says "original kept until at least" a
+      day a week away, and the next run doesn't delete that original, even with Lumen's own file put back.
+- [ ] Optimize, test copies only, with two library folders: put an empty file named `.lumen` in one of them and run.
+      The other folder's files are optimized, and the run says how many were left and which folder can't be written.
+- [ ] Optimize on a Mac server with VideoToolbox, HEVC and **Automatic**: a TV recording with closed captions still has
+      them afterwards (the processor made the file). With **Graphics card**, it's listed as failed ("lost the closed
+      captions") and is unchanged.
 - [ ] Optimize, test copies only: hold an original as above, then remove the replacement file from the library
       (an import that fell through). The next nightly run keeps the original (Jellyfin's log says why), it's no
       longer shown as held, and **Undo** puts it back in the library.

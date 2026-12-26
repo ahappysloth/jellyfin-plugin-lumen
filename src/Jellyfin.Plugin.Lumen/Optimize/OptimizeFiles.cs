@@ -52,6 +52,10 @@ public static class OptimizeFiles
     /// <summary>The file Jellyfin reads as "don't scan this folder".</summary>
     public const string IgnoreFile = ".ignore";
 
+    /// <summary>How long "delete after" leaves an original alone once an Undo of it failed, or once it turned up again
+    /// after being on record as deleted.</summary>
+    public static readonly TimeSpan SpareFor = TimeSpan.FromDays(7);
+
     // Before a work file's name, for the optimized file an Undo sets aside.
     private const string UndoPrefix = "undo-";
 
@@ -251,6 +255,12 @@ public static class OptimizeFiles
         }
     }
 
+    /// <summary>The day an original is left alone until by "delete after", from now: one that an Undo asked for and
+    /// didn't get back, or that was on record as deleted and turned up again. Never sooner than a day it was already
+    /// promised.</summary>
+    public static DateTimeOffset SparedUntil(OptimizeRecord record, DateTimeOffset now) =>
+        record.OriginalDueAt is { } promised && promised > now + SpareFor ? promised : now + SpareFor;
+
     /// <summary>Where an Undo sets a job's optimized file aside while the original goes back.</summary>
     public static string UndoAside(OptimizeRecord record) =>
         Path.Combine(Path.GetDirectoryName(record.Work)!, UndoPrefix + Path.GetFileName(record.Work));
@@ -299,24 +309,7 @@ public static class OptimizeFiles
     /// </summary>
     public static bool KeptByNote(OptimizeRecord record)
     {
-        if (!IsId(record.Id))
-        {
-            return false;
-        }
-
-        try
-        {
-            _ = File.GetAttributes(KeepNote(record));
-            return true;
-        }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return false;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return true;
-        }
+        return IsId(record.Id) && Exists(KeepNote(record)) != false;
     }
 
     /// <summary>Takes the note away again, once the history says what it said (or the admin agreed afresh). Never
@@ -380,6 +373,37 @@ public static class OptimizeFiles
         if (Link(plan.Hidden, plan.Work) is null)
         {
             Discard(plan.Work);
+        }
+    }
+
+    /// <summary>Why no work file can be written in a job's folder, found out by writing one; null when it can. Never
+    /// throws. Under a name of its own: a leftover something else has open would read as a folder that can't be
+    /// written. It's named as a work file is, so one that can't be taken away again is swept like them.</summary>
+    public static string? WorkProblem(OptimizePlan plan)
+    {
+        if (Link(plan.Hidden, plan.Work) is { } link)
+        {
+            return $"{link} is a link to another folder.";
+        }
+
+        var trial = Path.Combine(Path.GetDirectoryName(plan.Work)!, Guid.NewGuid().ToString("N") + Path.GetExtension(plan.Work));
+        try
+        {
+            using (var stream = new FileStream(trial, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.WriteByte(0);
+                stream.Flush(true);
+            }
+
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return e.Message;
+        }
+        finally
+        {
+            Discard(trial);
         }
     }
 
@@ -966,7 +990,10 @@ public static class OptimizeFiles
 
         // Closed without the original going back: the result says why, where a later look can find it.
         // An agreement to delete the original, given before the Undo, is not in force again either.
-        return outcome.Open ? record with { Reason = outcome.Problem } : record with { Undoing = false, ReplacedSeen = null, Reason = outcome.Problem };
+        // The admin wanted this original back, so its age alone doesn't have it deleted before they've seen this.
+        return outcome.Open
+            ? record with { Reason = outcome.Problem }
+            : record with { Undoing = false, ReplacedSeen = null, OriginalDueAt = SparedUntil(record, now), Reason = outcome.Problem };
     }
 
     /// <summary>
@@ -993,8 +1020,8 @@ public static class OptimizeFiles
             // the record was made. It's kept after all, and Undo works again; all the more needed if the optimized
             // file has gone meanwhile.
             // An agreement to delete it doesn't come back with it: that was given for the files as they then were.
-            // The day it was promised does stay on the record, for "delete after" to leave it until then.
-            return IsOriginal(record, record.Original) ? record with { OriginalDeletedAt = null, ReplacedSeen = null } : record;
+            // "Delete after" leaves it alone for some days: the page has said until now that it was gone.
+            return IsOriginal(record, record.Original) ? record with { OriginalDeletedAt = null, ReplacedSeen = null, OriginalDueAt = SparedUntil(record, now) } : record;
         }
 
         // Lumen's folder itself out of reach says nothing about what's in it.
@@ -1033,7 +1060,8 @@ public static class OptimizeFiles
                 return new(Unrecognized(record, aside), true);
             }
 
-            if (!IsOriginal(record, record.Source))
+            var home = IsOriginal(record, record.Source);
+            if (!home)
             {
                 if (!IsOriginal(record, record.Original!))
                 {
@@ -1057,9 +1085,15 @@ public static class OptimizeFiles
                         File.Delete(aside);
                     }
 
+                    // Not made again here: an interrupted file may be waiting on this folder, which is on a drive that's
+                    // offline, and would take its being there for its own work file being gone.
+                    if (Path.GetDirectoryName(aside) is { } work && !Directory.Exists(work))
+                    {
+                        return new($"Lumen's folder at {work}, where it sets the optimized file aside, can't be seen, as when a drive is offline, so nothing was changed. Try again once the drive is back. If you removed the folder yourself (and only then), make an empty folder there and try again.");
+                    }
+
                     try
                     {
-                        Directory.CreateDirectory(Path.GetDirectoryName(aside)!);
                         Move(record.Final, aside);
                     }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -1158,6 +1192,11 @@ public static class OptimizeFiles
 
                 File.Delete(record.Original!);
             }
+            else if ((home || File.Exists(record.Original!)) && Differs(record) is { } differs)
+            {
+                // (With the original seen aside and moved home just now, none being left there is no riddle.)
+                return new(differs, true);
+            }
 
             // Part of the optimized file, where returning it to a path of its own was cut off.
             if (!OptimizePaths.Same(record.Final, record.Source) && IsPartOf(record.Final, aside))
@@ -1204,15 +1243,20 @@ public static class OptimizeFiles
         // all there is of this title, so nothing is discarded and the job stays open, saying where that file is.
         // Nor is the work file taken for gone while its folder can't be seen (a drive that's offline shows an empty
         // folder in its place): closed then, the job's work file would be swept as a leftover once the drive is back.
-        if (!IsOriginal(record, record.Source) && (File.Exists(record.Work) || !Directory.Exists(Path.GetDirectoryName(record.Work))))
+        // Nor while the system won't say whether it's there (a folder Jellyfin may no longer read).
+        var made = Exists(record.Work);
+        if (!IsOriginal(record, record.Source) && (made != false || !Directory.Exists(Path.GetDirectoryName(record.Work))))
         {
             var lead = $"Jellyfin stopped while this file was being optimized, and the library's own file is no longer at {record.Source} as it was.";
             return record with
             {
                 // The folder that can't be seen may be one the admin removed, and that has to have a way out too.
-                Reason = File.Exists(record.Work)
-                    ? $"{lead} The optimized file Lumen made is kept at {record.Work}: move it to where you want it, or put the library's file back, and this is cleared at the next run."
-                    : $"{lead} The optimized file Lumen made was at {record.Work}, in a folder that can't be seen now, as when a drive is offline. Once the drive is back, move that file to where you want it and this is cleared at the next run. If you removed the folder yourself (and only then: not while a drive is offline), make an empty folder at {Path.GetDirectoryName(record.Work)} again and this is cleared at the next run.",
+                Reason = made switch
+                {
+                    true => $"{lead} The optimized file Lumen made is kept at {record.Work}: move it to where you want it, or put the library's file back, and this is cleared at the next run.",
+                    null => $"{lead} The optimized file Lumen made was at {record.Work}, where Lumen isn't allowed to look now, or couldn't. Let Jellyfin read that folder, then move that file to where you want it, and this is cleared at the next run.",
+                    false => $"{lead} The optimized file Lumen made was at {record.Work}, in a folder that can't be seen now, as when a drive is offline. Once the drive is back, move that file to where you want it and this is cleared at the next run. If you removed the folder yourself (and only then: not while a drive is offline), make an empty folder at {Path.GetDirectoryName(record.Work)} again and this is cleared at the next run.",
+                },
             };
         }
 
@@ -1246,6 +1290,10 @@ public static class OptimizeFiles
 
                 File.Delete(record.Original!);
                 Prune(Path.GetDirectoryName(record.Original!)!, Path.GetDirectoryName(Path.GetDirectoryName(record.Work)!)!);
+            }
+            else if (Differs(record) is { } differs)
+            {
+                return Open(differs);
             }
 
             return Fail(record, now, "Jellyfin stopped while this file was being optimized. The original is in place.");
@@ -1330,10 +1378,44 @@ public static class OptimizeFiles
     }
 
     /// <summary>
+    /// Says so when the original is both in the library and aside, each what was recorded as far as a fingerprint
+    /// tells (which only samples a file), yet not the same all the way through; null when they aren't both there. A
+    /// power cut can leave the copy a move made its full length with part of it never written. Which way the move was
+    /// going isn't known, so neither is which of them is whole: both stay, and so does the optimized file. Asked once
+    /// the two were read against each other and differed. Taking either away settles it at the next run.
+    /// <para>One that can't be read just now may still be that second original, so it's said of it too: only a file
+    /// known to be another one (an earlier original) is no matter.</para>
+    /// </summary>
+    private static string? Differs(OptimizeRecord record)
+    {
+        var there = Exists(record.Original!);
+        if (there == false)
+        {
+            // Nor is one taken for gone while Lumen's folder can't be seen, as when that is on a drive that's offline.
+            var work = Path.GetDirectoryName(record.Work)!;
+            return Directory.Exists(work)
+                ? null
+                : $"This file's original is at {record.Source}, but Lumen's folder at {work}, beside which there may be another copy to check it against, can't be seen, as when a drive is offline. This is put right at the next run once the drive is back. If you removed the folder yourself (and only then: not while a drive is offline), make an empty folder there again.";
+        }
+
+        var stamp = there == true ? FileStamp.Of(record.Original!) : null;
+        var print = stamp?.Size == record.SourceSize ? Print(record.Original!) : null;
+        if (stamp is null || (stamp.Value.Size == record.SourceSize && print is null))
+        {
+            return $"This file's original is at {record.Source}, and there's a file at {record.Original} that Lumen couldn't read to tell whether it's the same one, so both are kept. Let Jellyfin read it, or move it to another folder, and this is put right at the next run.";
+        }
+
+        return stamp.Value.Size == record.SourceSize && (record.SourcePrint is null || string.Equals(print, record.SourcePrint, StringComparison.Ordinal))
+            ? $"This file's original is at {record.Source} and also at {record.Original}, but the two aren't the same all the way through, or one of them couldn't be read. That can happen after a power cut, so both are kept. Delete whichever one doesn't play through, and this is put right at the next run. If you can't tell which, keep both until you can."
+            : null;
+    }
+
+    /// <summary>
     /// Why an interrupted job's work file can't go yet though the optimized file is in place, or null when it can.
     /// Between two disks a move is a copy, and one Jellyfin stopped at the end of may never have been written through:
     /// the work file is then the only other copy of the new file, and goes only once the disk has all of the one in
-    /// place. With no work file left (a rename, or a copy that finished) there's nothing to wait for.
+    /// place. With no work file left (a rename, or a copy that finished) there's nothing to wait for; but one isn't
+    /// taken for gone while its folder can't be seen, as when that is on a drive of its own that's offline.
     /// <para>After a power cut, writing it through shows nothing: the file in place can be its full length with part
     /// of it never written, and a fingerprint only samples it. So while the work file is here the two are read against
     /// each other to the end, and both stay where they differ: which of them is whole isn't Lumen's to guess. Taking
@@ -1342,9 +1424,14 @@ public static class OptimizeFiles
     /// </summary>
     private static string? Unwritten(OptimizeRecord record)
     {
-        if (!File.Exists(record.Work))
+        switch (Exists(record.Work))
         {
-            return null;
+            case false when Directory.Exists(Path.GetDirectoryName(record.Work)):
+                return null;
+            case false:
+                return $"The optimized file is at {record.Final}, but Lumen's folder at {Path.GetDirectoryName(record.Work)}, which may hold another copy to check it against, can't be seen, as when a drive is offline. This is put right at the next run once the drive is back. If you removed the folder yourself (and only then: not while a drive is offline), make an empty folder there again.";
+            case null:
+                return $"The optimized file is at {record.Final}, but Lumen isn't allowed to look at its own copy of it at {record.Work}, or couldn't. Let Jellyfin read that folder and this is put right at the next run.";
         }
 
         // The same length first: the compare alone would pass a work file that only starts with the one in place.
@@ -1356,6 +1443,25 @@ public static class OptimizeFiles
         return Flush(record.Final)
             ? null
             : $"The optimized file is at {record.Final} but couldn't be written through to the disk yet, so its copy at {record.Work} is kept for now.";
+    }
+
+    /// <summary>Whether there is a file at a path: null when the system won't say, as for a folder Jellyfin may not
+    /// read. <see cref="File.Exists"/> answers "no" to that, which would have a file taken for gone.</summary>
+    private static bool? Exists(string path)
+    {
+        try
+        {
+            _ = File.GetAttributes(path);
+            return true;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>An interrupted job, settled with the original in the library: tried again at a later run.</summary>

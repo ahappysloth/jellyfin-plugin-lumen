@@ -30,6 +30,9 @@ public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder
     /// <summary>What an admin is told when the optimizer is on with no library to work in.</summary>
     public const string NoLibraries = "Choose at least one library for the optimizer to work in.";
 
+    /// <summary>What an admin is told when the stored place for optimized files is none this version knows.</summary>
+    public const string UnknownLocation = "The saved choice of where optimized files go isn't one this version of Lumen knows. Choose it again on the Optimize tab and save.";
+
     /// <summary>The longest a replaced original can be set to stay before it's deleted.</summary>
     public const int MaxOriginalsDays = 365;
 
@@ -44,7 +47,10 @@ public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder
         IsCodec(config.OptimizeCodec) ? config.OptimizeCodec : Hevc,
         IsEncoder(config.OptimizeEncoder) ? config.OptimizeEncoder : EncoderAuto,
         Math.Clamp(config.OptimizeOriginalsDays, 0, MaxOriginalsDays),
-        IsLocation(config.OptimizeLocation) ? config.OptimizeLocation : InLibrary,
+
+        // Kept as it is even when it's none of the choices: read as "in the library", it would have files replaced and
+        // originals deleted that nobody chose that for. A run stops at it instead.
+        config.OptimizeLocation ?? InLibrary,
         string.IsNullOrWhiteSpace(config.OptimizeFolder) ? null : config.OptimizeFolder.Trim(),
         LibrariesOf(config.OptimizeLibraries));
 

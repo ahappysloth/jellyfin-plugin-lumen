@@ -579,6 +579,284 @@ public sealed class OptimizeRecoveryTests : IDisposable
         Assert.Equal(OptimizeState.Failed, OptimizeFiles.Recover(waiting, TestData.Now).State);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void TwoOriginalsThatOnlyLookTheSame_AreBothKept_UntilOneIsTakenAway(bool undoing, bool keepTheOneInPlace)
+    {
+        // As a power cut can leave a move between two disks: both at full length, one with a stretch that never
+        // reached the disk, between the blocks a fingerprint samples.
+        const int Size = 3 * 1024 * 1024;
+        var source = _library.Film(Size);
+        var plan = _library.Plan(source, 400);
+        var print = OptimizeFiles.Print(source);
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Original!)!);
+        File.Copy(source, plan.Original!);
+        using (var damaged = new FileStream(keepTheOneInPlace ? plan.Original! : source, FileMode.Open, FileAccess.Write))
+        {
+            damaged.Position = 80_000;
+            damaged.WriteByte(0);
+        }
+
+        Assert.Equal(print, OptimizeFiles.Print(source));
+        Assert.Equal(print, OptimizeFiles.Print(plan.Original!));
+        OptimizeFiles.FlushForTests.Value = _ => true;
+        var open = OptimizeFilesTests.Record(plan, undoing ? OptimizeState.Done : OptimizeState.Swapping, sourceSize: Size) with { SourcePrint = print, Undoing = undoing };
+
+        var waiting = Settle(open);
+
+        Assert.Equal((open.State, undoing), (waiting.State, waiting.Undoing));
+        Assert.Contains("aren't the same all the way through", waiting.Reason, StringComparison.Ordinal);
+        Assert.True(File.Exists(source));
+        Assert.True(File.Exists(plan.Original));
+        Assert.True(File.Exists(plan.Work));
+        Assert.Equal(waiting, Settle(waiting));
+
+        // The admin takes the damaged one away, and the next run settles it with the whole one in the library.
+        File.Delete(keepTheOneInPlace ? plan.Original! : source);
+        TempLibrary.Artwork(source);
+        var settled = Settle(waiting);
+
+        Assert.Equal((undoing ? OptimizeState.Undone : OptimizeState.Failed, false), (settled.State, settled.Undoing));
+        Assert.False(File.Exists(plan.Original));
+        Assert.All(File.ReadAllBytes(source), b => Assert.Equal((byte)'O', b));
+
+        OptimizeRecord Settle(OptimizeRecord record) => undoing ? OptimizeFiles.RecoverUndo(record, TestData.Now) : OptimizeFiles.Recover(record, TestData.Now);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASecondOriginalThatCannotBeRead_KeepsTheJobOpen_WithTheOptimizedFile(bool undoing)
+    {
+        // Someone with every right (root) can read it all the same.
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            return;
+        }
+
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400);
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Original!)!);
+        File.Copy(source, plan.Original!);
+        var open = OptimizeFilesTests.Record(plan, undoing ? OptimizeState.Done : OptimizeState.Swapping) with { SourcePrint = OptimizeFiles.Print(source), OptimizedPrint = OptimizeFiles.Print(plan.Work), Undoing = undoing };
+        var optimized = undoing ? OptimizeFiles.UndoAside(open) : plan.Work;
+        File.Move(plan.Work, optimized, true);
+        OptimizeFiles.FlushForTests.Value = _ => true;
+        var mode = File.GetUnixFileMode(plan.Original!);
+        File.SetUnixFileMode(plan.Original!, UnixFileMode.None);
+
+        var waiting = Settle(open);
+
+        // Closed here, nothing would say any more that the two differ, or which of them to keep.
+        Assert.Equal((open.State, undoing), (waiting.State, waiting.Undoing));
+        Assert.Contains("couldn't read to tell", waiting.Reason, StringComparison.Ordinal);
+        Assert.True(File.Exists(plan.Original));
+        Assert.True(File.Exists(optimized));
+
+        File.SetUnixFileMode(plan.Original!, mode);
+        var settled = Settle(waiting);
+
+        Assert.Equal((undoing ? OptimizeState.Undone : OptimizeState.Failed, false), (settled.State, settled.Undoing));
+        Assert.Equal((byte)'O', TempLibrary.First(source));
+        Assert.False(File.Exists(plan.Original));
+
+        OptimizeRecord Settle(OptimizeRecord record) => undoing ? OptimizeFiles.RecoverUndo(record, TestData.Now) : OptimizeFiles.Recover(record, TestData.Now);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASecondOriginalOnADriveThatIsOffline_IsNotTakenForGone(bool undoing)
+    {
+        // Lumen's folder is on a disk of its own, with the only whole original: the one in the library was cut short
+        // by the power going, at its full length.
+        const int Size = 3 * 1024 * 1024;
+        var source = _library.Film(Size);
+        var plan = _library.Plan(source, 400);
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Original!)!);
+        File.Copy(source, plan.Original!);
+        using (var damaged = new FileStream(source, FileMode.Open, FileAccess.Write))
+        {
+            damaged.Position = 80_000;
+            damaged.WriteByte(0);
+        }
+
+        OptimizeFiles.FlushForTests.Value = _ => true;
+        var open = OptimizeFilesTests.Record(plan, undoing ? OptimizeState.Done : OptimizeState.Swapping, sourceSize: Size) with { SourcePrint = OptimizeFiles.Print(source), Undoing = undoing };
+        var away = Path.Combine(_library.Base, "offline");
+        Directory.Move(plan.Hidden, away);
+
+        var waiting = Settle(open);
+
+        Assert.Equal((open.State, undoing), (waiting.State, waiting.Undoing));
+        Assert.Contains("can't be seen", waiting.Reason, StringComparison.Ordinal);
+
+        Directory.Move(away, plan.Hidden);
+        Assert.Contains("aren't the same all the way through", Settle(waiting).Reason, StringComparison.Ordinal);
+
+        // Or the folder was removed on purpose, and is made again.
+        Directory.Delete(plan.Hidden, true);
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Work)!);
+        Assert.Equal(undoing ? OptimizeState.Undone : OptimizeState.Failed, Settle(waiting).State);
+
+        OptimizeRecord Settle(OptimizeRecord record) => undoing ? OptimizeFiles.RecoverUndo(record, TestData.Now) : OptimizeFiles.Recover(record, TestData.Now);
+    }
+
+    [Fact]
+    public void Undo_DoesNotMakeLumensFolderAgain_WhereAnotherFileMayBeWaitingOnIt()
+    {
+        var (record, plan) = Optimized();
+        var work = Path.GetDirectoryName(plan.Work)!;
+        Directory.Delete(work, true);
+
+        Assert.Contains($"folder at {work}", OptimizeFiles.Undo(record).Problem, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(work));
+        Assert.Equal((byte)'N', TempLibrary.First(plan.Final));
+
+        Directory.CreateDirectory(work);
+        Assert.Null(OptimizeFiles.Undo(record).Problem);
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+    }
+
+    [Fact]
+    public void Undo_OfATitleThatIsGone_IsDone_ThoughLumensWorkFolderIsGoneToo()
+    {
+        // Nothing to set aside, and the only other copy was moved home by this very Undo.
+        var (record, plan) = Optimized();
+        File.Delete(plan.Final);
+        Directory.Delete(Path.GetDirectoryName(plan.Work)!, true);
+        TempLibrary.Write(Path.Combine(Path.GetDirectoryName(plan.Source)!, "poster.jpg"), 10);
+
+        var outcome = OptimizeFiles.Undo(record);
+
+        Assert.Equal((null, false), (outcome.Problem, outcome.Open));
+        Assert.Equal((byte)'O', TempLibrary.First(plan.Source));
+        Assert.False(File.Exists(plan.Original));
+    }
+
+    [Fact]
+    public void AnEarlierOriginalAside_IsNoReasonToKeepAJobOpen()
+    {
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400);
+        TempLibrary.Write(plan.Original!, 1000, (byte)'E');
+        var open = OptimizeFilesTests.Record(plan, OptimizeState.Swapping) with { SourcePrint = OptimizeFiles.Print(source) };
+
+        Assert.Equal(OptimizeState.Failed, OptimizeFiles.Recover(open, TestData.Now).State);
+        Assert.Equal((byte)'E', TempLibrary.First(plan.Original!));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Recover_WithTheOptimizedFileInPlace_WaitsForAWorkFolderThatCannotBeSeen(bool inLibrary)
+    {
+        // The work folder is on a disk of its own, offline: what's in place may be a copy the power cut damaged, and
+        // the whole one is on that disk.
+        const int Size = 3 * 1024 * 1024;
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, Size, inLibrary ? null : _library.InFolder);
+        Directory.CreateDirectory(Path.GetDirectoryName(plan.Final)!);
+        if (inLibrary)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(plan.Original!)!);
+            File.Move(source, plan.Original!);
+        }
+
+        File.Copy(plan.Work, plan.Final);
+        using (var damaged = new FileStream(plan.Final, FileMode.Open, FileAccess.Write))
+        {
+            damaged.Position = 80_000;
+            damaged.WriteByte(0);
+        }
+
+        // A fingerprint doesn't tell them apart.
+        Assert.Equal(OptimizeFiles.Print(plan.Work), OptimizeFiles.Print(plan.Final));
+        OptimizeFiles.FlushForTests.Value = _ => true;
+        var work = Path.GetDirectoryName(plan.Work)!;
+        var away = Path.Combine(_library.Base, "offline");
+        Directory.Move(work, away);
+        var open = OptimizeFilesTests.Record(plan, OptimizeState.Swapping, optimizedSize: Size) with { OptimizedPrint = OptimizeFiles.Print(plan.Final) };
+
+        var waiting = OptimizeFiles.Recover(open, TestData.Now);
+
+        Assert.Equal(OptimizeState.Swapping, waiting.State);
+        Assert.Contains($"folder at {work}", waiting.Reason, StringComparison.Ordinal);
+
+        Directory.Move(away, work);
+        var back = OptimizeFiles.Recover(waiting, TestData.Now);
+        Assert.Equal(OptimizeState.Swapping, back.State);
+        Assert.Contains("isn't the same all the way through", back.Reason, StringComparison.Ordinal);
+
+        // Or the folder was removed on purpose, and is made again: the one in place stands.
+        Directory.Delete(work, true);
+        Directory.CreateDirectory(work);
+        Assert.Equal(OptimizeState.Done, OptimizeFiles.Recover(waiting, TestData.Now).State);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Recover_DoesNotTakeAWorkFileForGone_WhereItMayNotLook(bool optimizedInPlace)
+    {
+        // Someone with every right (root) can look all the same.
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            return;
+        }
+
+        var source = _library.Film(1000);
+        var plan = _library.Plan(source, 400, _library.InFolder);
+        if (optimizedInPlace)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(plan.Final)!);
+            File.Copy(plan.Work, plan.Final);
+        }
+        else
+        {
+            File.Delete(source);
+        }
+
+        OptimizeFiles.FlushForTests.Value = _ => true;
+        var folder = Path.GetDirectoryName(plan.Work)!;
+        var mode = File.GetUnixFileMode(folder);
+        File.SetUnixFileMode(folder, UnixFileMode.None);
+        OptimizeRecord waiting;
+        try
+        {
+            waiting = OptimizeFiles.Recover(OptimizeFilesTests.Record(plan, OptimizeState.Swapping), TestData.Now);
+        }
+        finally
+        {
+            File.SetUnixFileMode(folder, mode);
+        }
+
+        // Closed here, its work file would be cleared as a leftover once the folder can be read again.
+        Assert.Equal(OptimizeState.Swapping, waiting.State);
+        Assert.Contains("isn't allowed to look", waiting.Reason, StringComparison.Ordinal);
+        Assert.Equal((byte)'N', TempLibrary.First(plan.Work));
+
+        var readable = OptimizeFiles.Recover(waiting, TestData.Now);
+        Assert.Equal(optimizedInPlace ? OptimizeState.Done : OptimizeState.Swapping, readable.State);
+        Assert.Equal(!optimizedInPlace, File.Exists(plan.Work));
+    }
+
+    [Fact]
+    public void AnOriginalThatTurnedUpAgain_IsSparedAWeek_AndNeverLessThanItWasPromised()
+    {
+        var (record, _) = Optimized();
+        var week = TestData.Now + OptimizeFiles.SpareFor;
+
+        var back = OptimizeFiles.Reconcile(record with { OriginalDeletedAt = TestData.Now }, TestData.Now);
+        Assert.Equal((true, week), (back.OriginalKept, back.OriginalDueAt));
+
+        var promised = week.AddDays(3);
+        Assert.Equal(promised, OptimizeFiles.Reconcile(record with { OriginalDeletedAt = TestData.Now, OriginalDueAt = promised }, TestData.Now).OriginalDueAt);
+    }
+
     [Fact]
     public void Undo_DoesNotMakeATitlesFolder_WhereADriveLooksOffline()
     {

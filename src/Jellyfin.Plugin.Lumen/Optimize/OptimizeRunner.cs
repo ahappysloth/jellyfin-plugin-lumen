@@ -8,7 +8,9 @@ namespace Jellyfin.Plugin.Lumen.Optimize;
 /// looked at again next run.</param>
 /// <param name="PassedOver">Why it was passed over, when it was.</param>
 /// <param name="NoRoom">Whether that was for want of free space on its disk.</param>
-public sealed record FileOutcome(OptimizeRecord? Record, string? PassedOver = null, bool NoRoom = false);
+/// <param name="Unwritable">Set when Lumen's folder for this file can't be written, saying so: no other file that goes
+/// through that folder can be optimized either.</param>
+public sealed record FileOutcome(OptimizeRecord? Record, string? PassedOver = null, bool NoRoom = false, string? Unwritable = null);
 
 /// <summary>Stops the whole run: going on would be unsafe or pointless for every file, not just this one.</summary>
 public sealed class OptimizeStopException : Exception
@@ -134,9 +136,11 @@ public sealed class OptimizeRunner
         // What more room wouldn't settle is named first (a link, or a drive that's offline, may not be the disk meant).
         var replacing = plan.Original is not null;
         var workFolder = Path.GetDirectoryName(plan.Work)!;
-        if (DiskSpace(Existing(workFolder)) is { } disk && disk.Free < stamp.Size + Reserve(disk.Total))
+        if (!HasRoom(workFolder, stamp.Size))
         {
-            return Blocked() is { } otherwise
+            return Awaited() is { } waited
+                ? new FileOutcome(null, waited, Unwritable: waited)
+                : Blocked() is { } otherwise
                 ? new FileOutcome(null, otherwise)
                 : new FileOutcome(null, "There isn't enough free space on its disk to optimize it and leave some over.", NoRoom: true);
         }
@@ -195,24 +199,40 @@ public sealed class OptimizeRunner
         }
 
         // What would stop the new file being put in place is looked for now, not after hours of encoding.
+        if (Awaited() is { } awaited)
+        {
+            return new FileOutcome(null, awaited, Unwritable: awaited);
+        }
+
         if (Blocked() is { } blocked)
         {
             return new FileOutcome(null, blocked);
         }
 
-        try
+        // Found out before the hours of encoding, and no reason to hold up the files that go through another folder.
+        if (Unwritable(make: true) is { } unusable)
         {
-            OptimizeFiles.Hide(plan.Hidden);
-            Directory.CreateDirectory(workFolder);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            throw new OptimizeStopException($"Jellyfin can't write to {plan.Hidden}: {e.Message}", e);
+            return new FileOutcome(null, unusable, Unwritable: unusable);
         }
 
         var keepWork = false;
         try
         {
+            // Captions inside the video are in no track the checks below count, and not every encoder keeps them.
+            // Looked for before the encode: a file they can't be looked for in would only be encoded for nothing.
+            var (captioned, unlooked, stopped) = await CaptionedAsync(ffprobe, plan.Source, source, source, stillOn, cancellationToken).ConfigureAwait(false);
+            if (stopped)
+            {
+                return TurnedOff();
+            }
+
+            if (captioned is null)
+            {
+                // As for a count that can't be made: a look that never ran is made again, and one that ran and showed
+                // nothing would do the same another night.
+                return Save(Record(OptimizeState.Failed, "Lumen couldn't look for closed captions in the original, so a new file couldn't be shown to keep them. The original was left as it is.", retry: unlooked));
+            }
+
             // The graphics card first, when there is one; then the processor, which takes what the card can't (an odd
             // picture size or format) and gets right what the card got wrong (a result that fails its checks).
             OptimizeEncoder[] attempts = choice.Fallback is { } fallback ? [encoder, fallback] : [encoder];
@@ -223,6 +243,9 @@ public sealed class OptimizeRunner
             var passing = false;
             var whole = source;
             var countSettled = source.VideoFrames is not null;
+
+            // The last encoder, when it was FFmpeg that failed with it (or hung) and not a check of what it made.
+            OptimizeEncoder? refused = null;
             foreach (var with in attempts)
             {
                 // Made a link since the run looked: nothing more is written or deleted through it.
@@ -232,10 +255,19 @@ public sealed class OptimizeRunner
                 }
 
                 OptimizeFiles.DiscardWork(plan);
+                if (failed is not null && File.Exists(plan.Work))
+                {
+                    // Something else has the last encoder's file open (a virus scanner, say), or the folder no longer
+                    // takes changes: neither says anything about this file.
+                    return Save(failed with { Retry = true }) with { Unwritable = Unwritable(make: false) };
+                }
+
                 if (!stillOn())
                 {
                     return TurnedOff();
                 }
+
+                refused = null;
 
                 // Each encoder starts the file's bar, and the timing of it, from nothing: the one before may have got
                 // part-way, or hung without getting anywhere.
@@ -273,8 +305,23 @@ public sealed class OptimizeRunner
                             ? SystemStopped("FFmpeg part-way")
                             : $"FFmpeg couldn't encode the file: {encoded.LastError}";
                     failed = Record(OptimizeState.Failed, why, used: with.Name, retry: encoded.Unrun);
-                    passing |= failed.Retry;
                     Log(with, plan, failed.Reason!);
+
+                    // Said by FFmpeg itself, or seen by the disk once what this encode wrote is off it again (some disks
+                    // don't say how big they are). No other encoder would have room either, and it isn't the file.
+                    OptimizeFiles.DiscardWork(plan);
+                    if (!encoded.Unrun && OutOfSpace(encoded))
+                    {
+                        return Save(failed with { Reason = "Its disk filled up while it was being optimized, so the original was kept.", Retry = true });
+                    }
+
+                    if (!encoded.Unrun && !HasRoom(workFolder, stamp.Size))
+                    {
+                        return Save(failed with { Reason = $"{why} Its disk has since run short of free space, so it's tried again once there's room.", Retry = true });
+                    }
+
+                    passing |= failed.Retry;
+                    refused = with;
                     continue;
                 }
 
@@ -333,9 +380,45 @@ public sealed class OptimizeRunner
                     continue;
                 }
 
+                // Only when there are some to lose.
+                if (captioned == true)
+                {
+                    (var kept, unlooked, stopped) = await CaptionedAsync(ffprobe, plan.Work, output!, source, stillOn, cancellationToken).ConfigureAwait(false);
+                    if (stopped)
+                    {
+                        return TurnedOff();
+                    }
+
+                    if (kept != true)
+                    {
+                        var why = kept == false
+                            ? "The new file lost the closed captions the original has inside its video, so the original was kept."
+                            : "Lumen couldn't look for closed captions in the new file, so it can't be shown to have kept the original's. The original was kept.";
+                        failed = Record(OptimizeState.Failed, why, used: with.Name, retry: unlooked);
+                        passing |= failed.Retry;
+                        Log(with, plan, failed.Reason!);
+                        continue;
+                    }
+                }
+
                 // As for a file coming out no smaller part-way: this encoder's size, found only once its file was
                 // whole, says nothing of the one an earlier encoder made and no check got to run on.
                 return Swap(with, written, passing ? failed! with { Retry = true } : null);
+            }
+
+            // Before the file is given up on: what failed may be the folder or the encoder, which would fail every file
+            // after it the same way. Asked too when this file is tried again as it is: an encoder that hung before the
+            // last one failed says nothing about either.
+            OptimizeFiles.DiscardWork(plan);
+            if (Unwritable(make: false) is { } unwritable)
+            {
+                return Save(failed! with { Retry = true }) with { Unwritable = unwritable };
+            }
+
+            if (refused is not null && !(await _tools.RunAsync(ffmpeg, OptimizeEncoders.ProbeCommand(refused), null, OptimizeService.EncoderTestLimit, cancellationToken).ConfigureAwait(false)).Ok)
+            {
+                Save(failed! with { Retry = true });
+                throw new OptimizeStopException($"The encoder ({refused.Name}) stopped working part-way through the run, so the run stopped. {failed!.Reason}");
             }
 
             return Save(passing ? failed! with { Retry = true } : failed!);
@@ -378,19 +461,46 @@ public sealed class OptimizeRunner
                 return $"There's already a file at {plan.Final}.";
             }
 
-            if ((OptimizeFiles.Link(plan.Hidden, plan.Work) ?? (replacing ? OptimizeFiles.Link(plan.Hidden, plan.Original!) : null)) is { } link)
+            return (OptimizeFiles.Link(plan.Hidden, plan.Work) ?? (replacing ? OptimizeFiles.Link(plan.Hidden, plan.Original!) : null)) is { } link
+                ? $"{link} is a link to another folder, so Lumen won't work in it."
+                : null;
+        }
+
+        // Why Lumen's folder for this file mustn't be made just now, or null when it's there or may be. It's the same
+        // for every other file that goes through it.
+        string? Awaited()
+        {
+            // An interrupted swap or Undo has its work file in this folder, or a second copy beside it, and the folder
+            // can't be seen: a drive that's offline leaves nothing, or an empty folder, in its place. Made again here it
+            // would be on the wrong disk, and recovery would take its being there for what was in it being gone.
+            // Whether that file still needs the folder isn't guessed at from what can be read just now; the message
+            // says what to do where the folder is gone for good. The folder is the same one however it's reached;
+            // where that can't be found out, it's taken to be.
+            return !Directory.Exists(workFolder) && _journal.All().Any(r => (r.State == OptimizeState.Swapping || r.Undoing) && OptimizeFiles.SameFolder(Path.GetDirectoryName(r.Work)!, workFolder))
+                ? $"Lumen's folder at {workFolder} can't be seen, as when a drive is offline, and an interrupted file is waiting on it. If you removed the folder yourself (and only then), make an empty folder there again."
+                : null;
+        }
+
+        // Why nothing can be written in Lumen's folder for this file, or null when it can.
+        string? Unwritable(bool make)
+        {
+            string? why;
+            try
             {
-                return $"{link} is a link to another folder, so Lumen won't work in it.";
+                if (make)
+                {
+                    OptimizeFiles.Hide(plan.Hidden);
+                    Directory.CreateDirectory(workFolder);
+                }
+
+                why = OptimizeFiles.WorkProblem(plan);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                why = e.Message;
             }
 
-            // A file interrupted on its way to another folder is waiting on its work file in this folder, and the folder
-            // can't be seen: a drive that's offline leaves an empty folder in its place. Made again here it would be on
-            // the wrong disk, and recovery would take the folder being there for that work file being gone. (A file
-            // replaced in the library isn't settled by whether this folder is there, and holds nothing up.) The folder
-            // is the same one however it's reached; where that can't be found out, it's taken to be.
-            return !Directory.Exists(workFolder) && _journal.All().Any(r => r is { State: OptimizeState.Swapping, Original: null } && OptimizeFiles.SameFolder(Path.GetDirectoryName(r.Work)!, workFolder))
-                ? $"Lumen's folder at {workFolder} can't be seen, as when a drive is offline, and an interrupted file is waiting on it."
-                : null;
+            return why is null ? null : $"Jellyfin can't write to {workFolder}: {why}";
         }
 
         FileOutcome TurnedOff()
@@ -515,12 +625,21 @@ public sealed class OptimizeRunner
     // Killed outright, the tool gave no account of itself, and what it last printed is only where it had got to.
     private static string SystemStopped(string what) => $"The system stopped {what}, most often because the server ran short of memory or was restarting.";
 
+    // The system's own words for a full disk or quota, which FFmpeg passes on.
+    private static bool OutOfSpace(ToolResult result) =>
+        result.Errors.Contains("No space left on device", StringComparison.OrdinalIgnoreCase) || result.Errors.Contains("quota exceeded", StringComparison.OrdinalIgnoreCase);
+
     private static string NoSaving(SizeVerdict verdict) => verdict switch
     {
         SizeVerdict.Larger => "New version was larger.",
         SizeVerdict.Equal => "New version was the same size.",
         _ => "The file sizes couldn't be read to compare them.",
     };
+
+    // Room for a new file as big as the original, and the reserve on top. A disk that doesn't say how big it is holds
+    // nothing up: some network and FUSE mounts answer 0 for both, which isn't a full disk.
+    private bool HasRoom(string folder, long size) =>
+        DiskSpace(Existing(folder)) is not { Total: > 0 } disk || disk.Free >= size + Reserve(disk.Total);
 
     private void Log(OptimizeEncoder with, OptimizePlan plan, string why)
     {
@@ -609,6 +728,94 @@ public sealed class OptimizeRunner
         var limit = ProbeLimit + TimeSpan.FromSeconds(size / SlowestBytesPerSecond);
         var result = await _tools.RunAsync(ffprobe, OptimizeCommand.CountFrames(path, videoOrdinal), null, limit, cancellationToken).ConfigureAwait(false);
         return (result.Ok && result.ErrorLines == 0 ? OptimizeProbe.Packets(result.Output) : null, result.Unrun, result.Killed);
+    }
+
+    /// <summary>
+    /// Whether a file has closed captions inside its video; null when that couldn't be found out, with whether it's
+    /// worth asking again. A few stretches are looked at first. Where one of the original's had no picture to look at,
+    /// or a new file shows none of the captions the original has, the whole file is read before anything is said of it.
+    /// </summary>
+    /// <param name="ffprobe">ffprobe's path.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="facts">What ffprobe said of it.</param>
+    /// <param name="original">What it said of the original (itself, for the original): the same moments are looked at in
+    /// both.</param>
+    /// <param name="stillOn">Whether the optimizer is still turned on: reading a whole file can take long.</param>
+    /// <param name="cancellationToken">Stops ffprobe.</param>
+    private async Task<(bool? Captioned, bool Unrun, bool Off)> CaptionedAsync(string ffprobe, string path, MediaFacts facts, MediaFacts original, Func<bool> stillOn, CancellationToken cancellationToken)
+    {
+        var stretches = OptimizeCommand.CaptionStretches(original, facts.StartSeconds);
+        var (captions, result, off) = await Look(stretches).ConfigureAwait(false);
+        var whole = !off && !captions.Found && !result.Unrun && (!captions.Complete || !result.Ok || !ReferenceEquals(facts, original));
+        if (whole)
+        {
+            (captions, result, off) = await Look(null).ConfigureAwait(false);
+        }
+
+        if (captions.Found || off)
+        {
+            return (captions.Found ? true : null, false, off);
+        }
+
+        // Errors printed on the way are no matter: starting in the middle of a file commonly prints some. But ffprobe
+        // ends as if all was well where reading broke off (a share that dropped out): no captions up to there says
+        // nothing of the rest, and another night may get through.
+        const double Enough = 0.9;
+        if (whole && result.Ok && captions.Complete && (facts.VideoSeconds ?? facts.Seconds) is { } length && !(captions.Last >= facts.StartSeconds + (length * Enough)))
+        {
+            return (null, true, false);
+        }
+
+        return (result.Ok && captions.Complete ? false : null, result.Unrun, false);
+
+        async Task<(OptimizeCaptions Captions, ToolResult Result, bool Off)> Look(IReadOnlyList<(double From, double To)>? parts)
+        {
+            var reader = new OptimizeCaptions(parts);
+            var turnedOff = !stillOn();
+            var none = new ToolResult(ToolResult.NotRun, string.Empty, string.Empty, 0, false);
+            if (turnedOff)
+            {
+                return (reader, none, true);
+            }
+
+            var looked = _time.GetTimestamp();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            try
+            {
+                var done = await _tools.RunAsync(
+                    ffprobe,
+                    OptimizeCommand.LookForCaptions(path, facts.VideoOrdinal, parts),
+                    line =>
+                    {
+                        if (reader.Found || turnedOff)
+                        {
+                            return;
+                        }
+
+                        reader.Read(line);
+                        if (_time.GetElapsedTime(looked) >= GrowthCheck)
+                        {
+                            looked = _time.GetTimestamp();
+                            turnedOff = !stillOn();
+                        }
+
+                        // One picture with captions answers it: the rest of a long file needn't be read.
+                        if (reader.Found || turnedOff)
+                        {
+                            stop.Cancel();
+                        }
+                    },
+                    EncodeQuietLimit,
+                    stop.Token).ConfigureAwait(false);
+
+                // Once more at the end: what isn't found with settings that no longer hold isn't held against the file.
+                return (reader, done, turnedOff || !stillOn());
+            }
+            catch (OperationCanceledException) when ((reader.Found || turnedOff) && !cancellationToken.IsCancellationRequested)
+            {
+                return (reader, none, turnedOff);
+            }
+        }
     }
 
     /// <summary>What a full decode found: how many errors it printed (null when it didn't run to the end), how many

@@ -24,9 +24,13 @@ export const START_WATCH_MS = 15_000;
 
 export type Codec = 'hevc' | 'h264';
 type Encoder = 'auto' | 'hardware' | 'software';
-type Location = 'library' | 'folder';
+type Location = 'library' | 'folder' | '';
 
-/** The optimizer's settings as the card shows them: a server without them, or with a value it no longer offers, gets the defaults. */
+/**
+ * The optimizer's settings as the card shows them: a server without them, or with a value it no longer offers, gets the
+ * defaults. Not so where files go: read as "in place of the originals", a value nobody here knows would have files
+ * replaced and originals deleted, so it's '' (nothing chosen) and the optimizer stops at it too.
+ */
 export function optimizeSettings(config: LumenConfig): {
   enabled: boolean;
   codec: Codec;
@@ -44,10 +48,14 @@ export function optimizeSettings(config: LumenConfig): {
         ? config.OptimizeEncoder
         : 'auto',
     days: Math.max(0, config.OptimizeOriginalsDays ?? 0),
-    location: config.OptimizeLocation === 'folder' ? 'folder' : 'library',
+    location: locationOf(config.OptimizeLocation ?? 'library'),
     folder: config.OptimizeFolder ?? '',
     libraries: libraryKeys(config.OptimizeLibraries),
   };
+}
+
+function locationOf(value: string): Location {
+  return value === 'folder' || value === 'library' ? value : '';
 }
 
 /** Whether the optimizer's settings differ from the saved ones: Start waits for a save, and the save bar says where. */
@@ -120,6 +128,8 @@ const LOCATION_OPTIONS: { value: Location; label: string }[] = [
   { value: 'library', label: 'In place of the originals' },
   { value: 'folder', label: 'In another folder' },
 ];
+
+const NO_LOCATION = { value: '' as const, label: 'Choose where…', disabled: true };
 
 /** Why files are left alone, in the page's words (OptimizeSkip). */
 export function skipLabel(reason: string, codec: string): string {
@@ -626,16 +636,18 @@ export function OptimizeSettings({
             <Field
               label="Optimized files go"
               hint={
-                settings.location === 'folder'
-                  ? 'Your library isn’t touched. The new files take up extra space, and nothing is saved until you switch to them yourself. A new file is only started if its disk would still have 5% free (512 MB to 50 GB).'
-                  : 'Each original moves to a hidden .lumen folder in the same library folder. A file that isn’t MKV or MP4 gets a new name (.mkv, or .mp4 for M4V and MOV), which Jellyfin lists as a new item.'
+                settings.location === ''
+                  ? 'The saved choice isn’t one this version of Lumen knows, so nothing is optimized until you choose again and save.'
+                  : settings.location === 'folder'
+                    ? 'Your library isn’t touched. The new files take up extra space, and nothing is saved until you switch to them yourself. A new file is only started if its disk would still have 5% free (512 MB to 50 GB).'
+                    : 'Each original moves to a hidden .lumen folder in the same library folder. A file that isn’t MKV or MP4 gets a new name (.mkv, or .mp4 for M4V and MOV), which Jellyfin lists as a new item.'
               }
             >
               <Dropdown
                 label="Optimized files go"
                 hideLabel
                 value={settings.location}
-                options={LOCATION_OPTIONS}
+                options={settings.location === '' ? [NO_LOCATION, ...LOCATION_OPTIONS] : LOCATION_OPTIONS}
                 onChange={(v) => update({ OptimizeLocation: v })}
               />
             </Field>
@@ -789,6 +801,10 @@ export function OptimizeSettings({
                           r.State === 'Done' && !r.OriginalKept && !r.CanUndo ? 'original deleted' : null,
                           r.Retry && r.State !== 'Failed' ? 'will be tried again' : null,
                           r.Reason,
+                          // Only said where a run would otherwise delete it for its age.
+                          r.KeptUntil && deletesAfter(saved ?? config) < Infinity
+                            ? `original kept until at least ${formatDateTime(new Date(r.KeptUntil))}`
+                            : null,
                           formatDateTime(new Date(r.At)),
                         ]
                           .filter(Boolean)

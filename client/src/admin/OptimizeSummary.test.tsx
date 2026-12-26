@@ -181,6 +181,13 @@ describe('OptimizeSummary', () => {
     expect(card).toHaveTextContent('no space is freed until you switch to the new ones yourself');
   });
 
+  it('says nothing is optimized while where files go isn’t a choice it knows', async () => {
+    show(saved({ OptimizeEnabled: true, OptimizeLibraries: [MOVIES], OptimizeLocation: 'moon' }), async () =>
+      ready(1, 2 * GB, GB),
+    );
+    expect(await screen.findByText(/where optimized files go isn’t one Lumen knows/)).toBeInTheDocument();
+  });
+
   it('counts only chosen libraries that are still in Jellyfin', async () => {
     const gone = 'dddddddd000000000000000000000009';
     const { set } = show(saved({ OptimizeEnabled: true, OptimizeLibraries: [MOVIES, gone] }), async () =>

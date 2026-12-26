@@ -126,13 +126,23 @@ public sealed class OptimizeFfmpegTests : IDisposable
         Assert.Equal(hash, Hash(film.Path!));
     }
 
-    [Fact]
-    public async Task ClosedCaptionsInsideTheVideo_AreStillThereAfterwards()
+    [Theory]
+    [InlineData("libx265")]
+    [InlineData("hevc_videotoolbox")] // Loses them, and has no option to keep them: the processor makes the file. On a Mac only.
+    public async Task ClosedCaptionsInsideTheVideo_AreStillThereAfterwards(string encoder)
     {
         if (await Clip(".mkv", "-qp", "0", "-bf", "0") is not { } film)
         {
             return;
         }
+
+        var first = new OptimizeEncoder(encoder);
+        if (encoder != "libx265" && !(await _tools.RunAsync(Ffmpeg!, OptimizeEncoders.ProbeCommand(first), null, Limit, CancellationToken.None)).Ok)
+        {
+            return;
+        }
+
+        Assert.False(await Look(film.Path!));
 
         // The clip again, with a caption message put before each picture, as a TV recording has it.
         var bare = Path.Combine(_library.Base, "bare.h264");
@@ -144,22 +154,50 @@ public sealed class OptimizeFfmpegTests : IDisposable
         film = film with { Size = new FileInfo(film.Path!).Length };
         var before = await Captions(film.Path!);
         Assert.True(before > 0, "The test clip has no captions.");
+        Assert.True(await Look(film.Path!));
 
-        var outcome = await _runner.RunAsync(film, TempLibrary.InLibrary, OptimizeHarness.Software, _ => { }, CancellationToken.None);
+        var choice = encoder == "libx265" ? OptimizeHarness.Software : new EncoderChoice(first, new OptimizeEncoder("libx265"), null);
+        var outcome = await _runner.RunAsync(film, TempLibrary.InLibrary, choice, _ => { }, CancellationToken.None);
 
         Assert.True(outcome.Record!.State == OptimizeState.Done, outcome.Record.Reason);
+        Assert.Equal("libx265", outcome.Record.Encoder);
         Assert.Equal(before, await Captions(film.Path!));
 
-        async Task Make(params string[] args)
+        async Task<bool?> Look(string path)
         {
-            var made = await _tools.RunAsync(Ffmpeg!, ["-hide_banner", "-nostdin", "-y", "-v", "error", .. args], null, Limit, CancellationToken.None);
-            Assert.True(made.Ok, $"FFmpeg couldn't make the captioned clip: {made.LastError}");
+            var reader = await Stretches(path);
+            return reader.Found ? true : reader.Complete ? false : null;
         }
 
         async Task<int> Captions(string path)
         {
             var frames = await _tools.RunAsync(Ffprobe!, ["-v", "error", "-select_streams", "v", "-show_frames", "-show_entries", "frame_side_data=side_data_type", path], null, Limit, CancellationToken.None);
             return frames.Output.Split('\n').Count(l => l.Contains("Closed Captions", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData(".avi", "2")] // H.264 in it has no times of its own.
+    [InlineData(".ts", "0")] // Ten seconds from one whole picture to the next, longer than any stretch looked at.
+    public async Task ClosedCaptionsAreSeen_InEveryStretchOfARecordingThatIsHardToStartInTheMiddleOf(string extension, string bFrames)
+    {
+        if (await Clip(".mkv", "-qp", "0") is null)
+        {
+            return;
+        }
+
+        var bare = Path.Combine(_library.Base, "bare.h264");
+        await Make("-f", "lavfi", "-i", "testsrc2=s=160x120:r=25:d=60", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-bf", bFrames, "-g", "250", "-keyint_min", "250", "-sc_threshold", "0", bare);
+        var captioned = Path.Combine(_library.Base, "captioned.h264");
+        await File.WriteAllBytesAsync(captioned, WithCaptions(await File.ReadAllBytesAsync(bare)));
+        foreach (var (stream, captions) in new[] { (bare, false), (captioned, true) })
+        {
+            var film = Path.Combine(_library.Base, "recording" + extension);
+            await Make("-fflags", "+genpts", "-r", "25", "-i", stream, "-c", "copy", film);
+
+            var look = await Stretches(film);
+
+            Assert.Equal((captions, true), (look.Found, look.Complete));
         }
     }
 
@@ -232,6 +270,22 @@ public sealed class OptimizeFfmpegTests : IDisposable
         }
 
         return [.. made];
+    }
+
+    private async Task Make(params string[] args)
+    {
+        var made = await _tools.RunAsync(Ffmpeg!, ["-hide_banner", "-nostdin", "-y", "-v", "error", .. args], null, Limit, CancellationToken.None);
+        Assert.True(made.Ok, $"FFmpeg couldn't make the clip: {made.LastError}");
+    }
+
+    /// <summary>What a look at a file's stretches alone shows, as the runner first makes it.</summary>
+    private async Task<OptimizeCaptions> Stretches(string path)
+    {
+        var facts = OptimizeProbe.Parse((await _tools.RunAsync(Ffprobe!, OptimizeCommand.Probe(path), null, Limit, CancellationToken.None)).Output)!;
+        var stretches = OptimizeCommand.CaptionStretches(facts, facts.StartSeconds);
+        var look = new OptimizeCaptions(stretches);
+        Assert.True((await _tools.RunAsync(Ffprobe!, OptimizeCommand.LookForCaptions(path, facts.VideoOrdinal, stretches), look.Read, Limit, CancellationToken.None)).Ok);
+        return look;
     }
 
     private async Task<StorageFile?> Clip(string extension, params string[] quality)
