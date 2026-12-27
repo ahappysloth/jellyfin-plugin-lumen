@@ -2,6 +2,23 @@
 
 All notable changes to Lumen are documented here. Versions follow SemVer; Jellyfin sees them as `MAJOR.MINOR.PATCH.0`.
 
+## [0.7.1] - 2026-12-27
+
+### Added
+- **Compare with original** plays about 20 seconds of an optimized title and its original in step, and switches between them. It's in the title's More menu and in Optimize's Activity, for administrators, while the original is kept.
+- Choose how much picture quality the optimizer keeps: Standard (as before, the default), Higher or Highest. Higher and Highest keep more detail and save less space.
+- **Files to optimize** sets how large a video must be to be re-encoded. Pick one of four choices, or **Custom** for your own data rates at 1080p and 4K.
+- **Redo** in Activity makes a file again at the quality saved now, in one press, while its original is kept.
+- Lumen has its own entry in the Dashboard's sidebar, under Plugins.
+
+### Changed
+- By default the optimizer now takes only videos over 8 Mbps at 1080p, 16 at 4K and 4 at 720p and smaller. If you already use it, it picks fewer files than before; choose "Any file that would shrink" under Files to optimize to keep it as it was. Files already optimized stay as they are.
+- **Libraries to optimize** is sorted by name and leaves out libraries without video, such as music and books.
+
+### Fixed
+- When a drive attached inside a library folder is offline, the optimizer leaves the original in `.lumen` until the drive is back, then puts it back. Before, the film could stay hidden behind the drive.
+- The settings page no longer jumps when the save bar goes away, and Save is gone once the settings are saved.
+
 ## [0.7.0] - 2026-12-26
 
 ### Added
