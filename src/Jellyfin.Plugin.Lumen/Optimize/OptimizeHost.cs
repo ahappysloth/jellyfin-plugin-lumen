@@ -37,6 +37,10 @@ public interface IOptimizeHost
     /// <summary>Where a title's file is; null when Jellyfin has no such title, or it has no file.</summary>
     string? PathOf(Guid itemId);
 
+    /// <summary>How big Jellyfin has a file on record, a title's other versions and parts included; null when it has no
+    /// such file, or no size for it.</summary>
+    long? SizeOf(string path);
+
     /// <summary>Whether anyone is watching or listening to something right now.</summary>
     bool AnyonePlaying();
 
@@ -92,6 +96,8 @@ public sealed class JellyfinOptimizeHost : IOptimizeHost
             .ToList();
 
     public string? PathOf(Guid itemId) => _libraries.GetItemById(itemId)?.Path;
+
+    public long? SizeOf(string path) => _libraries.FindByPath(path, isFolder: false)?.Size;
 
     public bool AnyonePlaying() => _sessions.Sessions.Any(s => s.NowPlayingItem is not null);
 

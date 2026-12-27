@@ -130,6 +130,12 @@ const QUALITY_OPTIONS: { value: Quality; label: string }[] = [
   { value: 'highest', label: 'Highest: biggest files' },
 ];
 
+const QUALITY_NAMES: Record<Quality, string> = {
+  standard: 'Standard',
+  higher: 'Higher',
+  highest: 'Highest',
+};
+
 const QUALITY_HINTS: Record<Quality, string> = {
   standard: 'Smallest files, with a little detail lost.',
   higher: 'Bigger files than Standard, with less detail lost.',
@@ -156,7 +162,7 @@ function qualityHint({
     QUALITY_HINTS[quality],
     // The other combinations weren't measured, so they get no numbers.
     codec === 'hevc' && encoder !== 'hardware' ? QUALITY_MEASURED[quality] : null,
-    'Used for files optimized from now on. To redo one whose original is kept, press Undo, then Try again.',
+    'Used for files optimized from now on. Once saved, files already made in this format can be redone under Activity, while their original is kept.',
   ]
     .filter(Boolean)
     .join(' ');
@@ -422,7 +428,8 @@ export function OptimizeSettings({
       if (s.Running) watchUntil.current = 0;
       return s.Running || Date.now() < watchUntil.current;
     },
-    showAll ? 'status-all' : 'status',
+    // Which files can be made again goes by the saved settings, so a save asks anew.
+    `${showAll ? 'status-all' : 'status'}|${saved ? JSON.stringify(optimizeSettings(saved)) : ''}`,
     pollMs,
   );
   // The end of a scan can settle results: a failed file that has left the library is only known to be gone from it.
@@ -488,14 +495,38 @@ export function OptimizeSettings({
     if (confirm(message)) void act(() => api.undoOptimize(result.Id));
   };
 
+  // What Redo makes files at: the server goes by what's saved.
+  const redoAt = QUALITY_NAMES[qualityOf(saved?.OptimizeQuality)];
+  const redo = (result: OptimizeResult): void => {
+    if (
+      confirm(
+        `Make “${result.Name}” again at ${redoAt} quality? Its original is put back and the optimized file is deleted. ` +
+          'The optimizer then starts with this file and goes on with any others waiting. If the new file comes out no smaller, the original stays.',
+      )
+    )
+      void act(() => api.redoOptimize(result.Id), true);
+  };
+
+  // A swap that was interrupted is put right by a run even with the optimizer off.
+  const cannotStart =
+    !saved?.OptimizeEnabled && !activity.value?.Totals.Interrupted
+      ? 'Turn the optimizer on and save to start it.'
+      : unsaved
+        ? 'Save your changes first.'
+        : '';
+
   // By file, so that one opened stays open when what was pressed in it moves the file to the other list.
   const openHistories = useRef(new Map<string, boolean>());
   const results = {
     disabled: acting || running,
+    redoAt,
+    // It starts a run, so it waits for what Start waits for.
+    cannotRedo: busy || !!cannotStart,
     openHistories: openHistories.current,
     // Only said where a run would otherwise delete it for its age.
     sayKeptUntil: deletesAfter(saved ?? config) < Infinity,
     onUndo: undo,
+    onRedo: redo,
     onCompare: (result: OptimizeResult, button: Element) => api.compareOptimized(result.Id, button),
     onRetry: (result: OptimizeResult) => void act(() => api.retryOptimize(result.Id)),
   };
@@ -601,14 +632,6 @@ export function OptimizeSettings({
       value: String(days),
       label: days === 0 ? 'Keep until I delete them' : `Delete after ${days} ${days === 1 ? 'day' : 'days'}`,
     }));
-
-  // A swap that was interrupted is put right by a run even with the optimizer off.
-  const cannotStart =
-    !saved?.OptimizeEnabled && !activity.value?.Totals.Interrupted
-      ? 'Turn the optimizer on and save to start it.'
-      : unsaved
-        ? 'Save your changes first.'
-        : '';
 
   return (
     <Card
@@ -988,10 +1011,14 @@ function keptOriginals(
 
 interface ResultActions {
   disabled: boolean;
+  /** The quality Redo makes a file at, as its button says it. */
+  redoAt: string;
+  cannotRedo: boolean;
   /** The files whose earlier attempts the admin opened or closed, kept across both lists. */
   openHistories: Map<string, boolean>;
   sayKeptUntil: boolean;
   onUndo: (result: OptimizeResult) => void;
+  onRedo: (result: OptimizeResult) => void;
   onCompare: (result: OptimizeResult, button: Element) => void;
   onRetry: (result: OptimizeResult) => void;
 }
@@ -1086,7 +1113,10 @@ function detailsOf(r: OptimizeResult, sayKeptUntil: boolean): string {
 function ResultButtons({
   result,
   disabled,
+  redoAt,
+  cannotRedo,
   onUndo,
+  onRedo,
   onCompare,
   onRetry,
 }: { result: OptimizeResult } & ResultActions) {
@@ -1094,8 +1124,20 @@ function ResultButtons({
   // menu (views/itemMenu/itemMenu.ts).
   const comparable =
     result.State === 'Done' && (result.OriginalKept || result.CanUndo) && getLayout() !== 'tv';
+  if (!comparable && !result.CanRedo && !result.CanUndo && !result.CanRetry) return null;
   return (
-    <>
+    <div class="lmna-optimize__acts">
+      {result.CanRedo && (
+        <button
+          type="button"
+          class="lmna-btn lmna-optimize__act"
+          disabled={disabled || cannotRedo}
+          aria-label={`Redo at ${redoAt}: ${result.Name}`}
+          onClick={() => onRedo(result)}
+        >
+          Redo at {redoAt}
+        </button>
+      )}
       {comparable && (
         <button
           type="button"
@@ -1128,7 +1170,7 @@ function ResultButtons({
           Try again
         </button>
       )}
-    </>
+    </div>
   );
 }
 
@@ -1153,7 +1195,9 @@ function Running({ status }: { status: OptimizeStatus }) {
             ? `Waiting for playback to end${of}`
             : status.Current
               ? `Optimizing ${status.Current}${of}`
-              : 'Getting ready…'}
+              : status.Message
+                ? `${status.Message}…`
+                : 'Getting ready…'}
         </span>
         {/* The line sits in a region read aloud as it changes, and this changes every minute: the bar's own value
             carries it for a screen reader instead. */}

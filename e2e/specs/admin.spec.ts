@@ -723,7 +723,7 @@ test('TV layout: the D-pad moves through a file’s earlier attempts in the opti
   await expect(history).toHaveJSProperty('open', false);
   await page.keyboard.press('Enter');
   await expect(history).toHaveJSProperty('open', true);
-  const attempts = root.locator('.lmna-optimize__history li > div');
+  const attempts = root.locator('.lmna-optimize__history .lmna-optimize__told');
   await expect(attempts).toHaveCount(5);
   for (let i = 0; i < 5; i++) {
     await page.keyboard.press('ArrowDown');

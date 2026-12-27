@@ -123,6 +123,27 @@ public sealed class OptimizeController : ControllerBase
         return problem is null ? _optimizer.Status() : Conflict(new ValidationErrorsDto([problem]));
     }
 
+    /// <summary>Puts a finished file's original back and starts a run that makes it again, at the quality saved now.</summary>
+    /// <param name="id">The result's id, from <see cref="Status"/>.</param>
+    /// <param name="cancellationToken">Stops looking whether it can be made again.</param>
+    [HttpPost("Results/{id}/Redo")]
+    public async Task<ActionResult<OptimizeStatusDto>> Redo([FromRoute] string id, CancellationToken cancellationToken)
+    {
+        var (found, problem) = await _optimizer.RedoAsync(id, cancellationToken).ConfigureAwait(false);
+        if (!found)
+        {
+            return NotFound();
+        }
+
+        if (problem is not null)
+        {
+            return Conflict(new ValidationErrorsDto([problem]));
+        }
+
+        _tasks.QueueIfNotRunning<OptimizeTask>();
+        return _optimizer.Status();
+    }
+
     /// <summary>Which result a title in the library can be compared by, for its page's menu: none for most.</summary>
     /// <param name="itemId">The title's item id.</param>
     [HttpGet("Items/{itemId:guid}/Comparable")]

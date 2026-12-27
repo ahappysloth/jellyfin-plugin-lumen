@@ -35,6 +35,12 @@ internal sealed class FakeHost : IOptimizeHost
     /// <summary>Gets where each title's file is, for the titles there are.</summary>
     public Dictionary<Guid, string> Titles { get; } = [];
 
+    /// <summary>Gets how big Jellyfin has each file on record.</summary>
+    public Dictionary<string, long> Sizes { get; } = [];
+
+    /// <summary>Runs as a file's size is asked for.</summary>
+    public Action? DuringSizeOf { get; set; }
+
     public bool HasEncoder(string name) => !MissingEncoders.Contains(name);
 
     public IReadOnlyList<string> LibraryFolders() => Folders;
@@ -43,6 +49,12 @@ internal sealed class FakeHost : IOptimizeHost
         Folders.Where(f => LibrariesOf.GetValueOrDefault(f, [OptimizeTestData.Movies]).Any(libraries.Contains)).ToList();
 
     public string? PathOf(Guid itemId) => Titles.GetValueOrDefault(itemId);
+
+    public long? SizeOf(string path)
+    {
+        DuringSizeOf?.Invoke();
+        return Sizes.TryGetValue(path, out var size) ? size : null;
+    }
 
     public bool AnyonePlaying() => Playing;
 
