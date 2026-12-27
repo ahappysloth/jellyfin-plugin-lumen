@@ -25,7 +25,7 @@ It is a single, self-contained server plugin, with no other plugins required. Wh
 1. Dashboard → Plugins → Manage Repositories → **+**, then add
    `https://raw.githubusercontent.com/ahappysloth/jellyfin-plugin-lumen/main/manifest.json`.
 2. Dashboard → Plugins → Catalog → **Lumen** → Install. Restart Jellyfin.
-3. Dashboard → Plugins → **Lumen** to configure the hero and home sections.
+3. **Lumen**, under Plugins in the Dashboard's sidebar, to configure the hero and home sections.
 
 To update, use **Check for Lumen updates** on the Plugins page (or **Check for updates** on Lumen's page). It reads
 Lumen's releases on GitHub straight away (no waiting for Jellyfin's daily plugin update task), installs the new version

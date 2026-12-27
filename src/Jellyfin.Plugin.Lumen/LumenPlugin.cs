@@ -50,6 +50,10 @@ public class LumenPlugin : BasePlugin<PluginConfiguration>, IHasWebPages
             Name = Name,
             DisplayName = "Lumen",
             EmbeddedResourcePath = $"{GetType().Namespace}.Configuration.configPage.html",
+
+            // Its own entry in the Dashboard's sidebar, under Plugins: that's where Jellyfin puts a plugin's.
+            EnableInMainMenu = true,
+            MenuIcon = "wb_incandescent",
         },
     ];
 

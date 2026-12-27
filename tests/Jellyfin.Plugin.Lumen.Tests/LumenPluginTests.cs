@@ -35,6 +35,9 @@ public class LumenPluginTests
         var page = Assert.Single(plugin.GetPages());
 
         Assert.Equal("Lumen", page.Name);
+
+        // In the Dashboard's sidebar, with an icon of its own.
+        Assert.Equal((true, "Lumen", "wb_incandescent"), (page.EnableInMainMenu, page.DisplayName, page.MenuIcon));
         Assert.NotNull(typeof(LumenPlugin).Assembly.GetManifestResourceStream(page.EmbeddedResourcePath));
     }
 
