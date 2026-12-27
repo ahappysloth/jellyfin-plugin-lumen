@@ -12,7 +12,10 @@
   box-sizing: border-box;
   max-width: 920px;
   margin: 0 auto;
-  padding: 8px 0 96px;
+  /* Room at the end for the save bar, whether or not it's up: it never covers the last controls, and the page's length
+     doesn't change as it comes and goes, which moved a page scrolled to its end. */
+  padding: 8px 0 136px;
+  padding-bottom: calc(136px + env(safe-area-inset-bottom));
   /* Lumen's type (lumen.css, on every page), not the Dashboard's, whether or not the stock pages are restyled. */
   font-family: var(--lmn-font, inherit);
   font-size: 14px;
@@ -835,11 +838,6 @@ html.layout-tv .lmn-admin .lmna-sections-wrap input:focus {
 .lmn-admin__header h1:focus {
   outline: none;
 }
-/* While the save bar is up, the form ends far enough below it that it never covers the last controls. */
-.lmn-admin.has-savebar {
-  padding-bottom: 136px;
-  padding-bottom: calc(136px + env(safe-area-inset-bottom));
-}
 
 /* Save bar: fixed to the bottom of the window, lined up with the settings column (AdminApp.tsx measures it; until
    then it spans the window less a gutter). Hidden, it waits below the window, invisible and out of the tab order;
@@ -854,6 +852,8 @@ html.layout-tv .lmn-admin .lmna-sections-wrap input:focus {
   display: flex;
   align-items: center;
   gap: 12px;
+  /* As tall without its buttons, once saved, as with them (on phones they have a line of their own, and it goes). */
+  min-height: 64px;
   margin: 0;
   padding: 12px 12px 12px 16px;
   border: 1px solid var(--a-line-strong);
@@ -1435,6 +1435,9 @@ html.layout-tv .lmn-admin .lmna-sections-wrap input:focus {
 .lmn-admin .lmna-optimize__libraries legend {
   padding: 0;
   font-weight: 600;
+}
+.lmn-admin .lmna-optimize__libraries .lmna-storage__when {
+  margin-bottom: 12px;
 }
 .lmn-admin .lmna-optimize__list {
   margin: 12px 0 0;

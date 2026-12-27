@@ -757,7 +757,7 @@ describe('AdminApp', () => {
       const group = await screen.findByRole('group', { name: 'Libraries to optimize' });
 
       expect(group).toHaveTextContent('Couldn’t load the libraries to choose from');
-      expect(group).not.toHaveTextContent('Jellyfin has no libraries');
+      expect(group).not.toHaveTextContent('Jellyfin has no video libraries');
     });
 
     it('still fails the page when the section types fail', async () => {
@@ -895,7 +895,6 @@ describe('AdminApp save bar', () => {
   const expectShown = (container: Element): void => {
     expect(bar(container)).toHaveClass('is-shown');
     expect(bar(container)).not.toHaveAttribute('aria-hidden');
-    expect(container.querySelector('form')).toHaveClass('has-savebar');
   };
 
   it('stays down with nothing to save, comes up with a change, says saved, then goes down again', async () => {
@@ -908,7 +907,6 @@ describe('AdminApp save bar', () => {
     const { container } = render(<AdminApp api={api} savedFor={50} />);
     await screen.findByText('Genre rows');
     expectHidden(container);
-    expect(container.querySelector('form')).not.toHaveClass('has-savebar');
     // Reset to defaults doesn't need the bar.
     expect(screen.getByRole('button', { name: 'Reset to defaults' })).toBeEnabled();
 
@@ -925,6 +923,8 @@ describe('AdminApp save bar', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Settings saved.');
     expect(bar(container).querySelector('.lmn-icon, svg')).not.toBeNull();
     expectShown(container);
+    // Nothing left to save.
+    expect(bar(container).querySelector('button')).toBeNull();
     await waitFor(() => expectHidden(container));
   });
 

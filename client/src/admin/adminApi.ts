@@ -128,6 +128,8 @@ export interface UnmappedUser {
 export interface Option {
   id: string;
   name: string;
+  /** What a library holds, as Jellyfin has it ("movies", "music"); absent for a mixed one. */
+  type?: string | null;
 }
 
 /** Lumen against its latest release (UpdateStatusDto). */
@@ -552,9 +554,14 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
     url: (path, params) => client.getUrl(path, params),
     fetch: (url, init) => window.fetch(url, init),
     getLibraries: async () =>
-      (await getJson<{ Name: string; ItemId: string }[]>('Library/VirtualFolders')).map((f) => ({
+      (
+        await getJson<{ Name: string; ItemId: string; CollectionType?: string | null }[]>(
+          'Library/VirtualFolders',
+        )
+      ).map((f) => ({
         id: f.ItemId,
         name: f.Name,
+        type: f.CollectionType,
       })),
     getCollections: () => items('BoxSet'),
     getPlaylists: () => items('Playlist'),

@@ -27,6 +27,9 @@ type Encoder = 'auto' | 'hardware' | 'software';
 type Quality = 'standard' | 'higher' | 'highest';
 type Location = 'library' | 'folder' | '';
 
+/** The kinds of library Jellyfin reads no video in. Any other is offered, one Lumen doesn't know too. */
+const WITHOUT_VIDEO: ReadonlySet<string> = new Set(['music', 'books', 'boxsets', 'playlists']);
+
 /**
  * The optimizer's settings as the card shows them: a server without them, or with a value it no longer offers, gets the
  * defaults. Not so where files go: read as "in place of the originals", a value nobody here knows would have files
@@ -400,12 +403,19 @@ export function OptimizeSettings({
     const rest = settings.libraries.filter((l) => l !== key);
     update({ OptimizeLibraries: on && key ? [...rest, key].sort() : rest });
   };
-  // A library Jellyfin gave no id can't be chosen, so it isn't offered.
-  const offered = libraries.filter((l) => libraryKey(l.id) !== '');
+  // By name: Jellyfin's own order is its folders'. A library Jellyfin gave no id can't be chosen, so it isn't offered,
+  // nor is one of music or books, unless it was chosen when all were: it stays until a save without it.
+  const savedLibraries = libraryKeys(saved?.OptimizeLibraries);
+  const offered = libraries
+    .filter((l) => {
+      const key = libraryKey(l.id);
+      return key !== '' && (!WITHOUT_VIDEO.has(l.type ?? '') || savedLibraries.includes(key));
+    })
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   // Chosen, and no longer in Jellyfin: shown so they can be turned off, which nothing else would do.
   const gone = librariesFailed
     ? []
-    : settings.libraries.filter((key) => !offered.some((l) => libraryKey(l.id) === key));
+    : settings.libraries.filter((key) => !libraries.some((l) => libraryKey(l.id) === key));
   // What each library would save, for its row. Only once the answer is for the format and quality picked now.
   const answered =
     preview.value?.Preview?.Codec === settings.codec && preview.value.quality === settings.quality
@@ -692,7 +702,9 @@ export function OptimizeSettings({
                 again.
               </p>
             ) : (
-              offered.length === 0 && <p class="lmna-empty">Jellyfin has no libraries to choose from.</p>
+              offered.length === 0 && (
+                <p class="lmna-empty">Jellyfin has no video libraries to choose from.</p>
+              )
             )}
             {offered.map((l) => {
               const saves = savings.get(libraryKey(l.id));

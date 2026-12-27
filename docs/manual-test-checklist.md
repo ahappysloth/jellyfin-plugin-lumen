@@ -340,7 +340,7 @@ real phone shows what the installer and the launch do.
       error names it as the list does, with its row: "Trakt list (row 4): …".
 - [ ] On a phone (320 px wide too): every Home section's name shows whole, on two lines or more if it must, and the
       "Choose a section to add…" list stays inside the screen.
-- [ ] The save bar slides up with the first change and stays at the bottom of the window wherever you scroll, on a phone too (clear of the home indicator); after Save it says "Settings saved." and slides away. A failed save keeps it up.
+- [ ] The save bar slides up with the first change and stays at the bottom of the window wherever you scroll, on a phone too (clear of the home indicator); after Save it says "Settings saved.", with no buttons, and slides away. At the very end of the page, nothing moves as it comes and goes. A failed save keeps it up.
 - [ ] Settings in two browser tabs: change and Save in one, then change something else and Save in the other without
       reloading it. The second save is refused with "settings were changed somewhere else", its changes stay in the
       form, and the first tab's values are still the saved ones. Reload it: saving works again. Resetting Web Push's
@@ -350,7 +350,7 @@ real phone shows what the installer and the launch do.
 - [ ] Optimize tab, switch off: "What you'd save" shows an estimate for HEVC, by library, with the biggest
       savings and the files left alone; picking H.264 changes it before saving. No file's modified time changes, and no
       `.lumen` folder appears in any library folder. **Start now** is disabled.
-- [ ] Optimize, **Libraries to optimize**: every library is listed, off, with what it would save. Turning the
+- [ ] Optimize, **Libraries to optimize**: every library that can hold video is listed by name, off, with what it would save. Turning the
       optimizer on with none turned on can't be saved ("Choose at least one library"). Turn on only the test
       library: "What you'd save" drops to that library's files and lists the rest as "In a library that isn't turned
       on below". After a run, no file outside that library has changed and no `.lumen` folder is in any other
