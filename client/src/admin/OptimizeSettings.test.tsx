@@ -149,6 +149,7 @@ type OptimizeApi = Pick<
   | 'startOptimize'
   | 'stopOptimize'
   | 'undoOptimize'
+  | 'compareOptimized'
   | 'retryOptimize'
   | 'deleteOptimizeOriginals'
   | 'holdReplacedOriginals'
@@ -162,6 +163,7 @@ function fakeApi(overrides: Partial<OptimizeApi> = {}) {
     startOptimize: vi.fn(async () => ({ ok: true as const, status: status({ Running: true }) })),
     stopOptimize: vi.fn(async () => ({ ok: true as const, status: status() })),
     undoOptimize: vi.fn<AdminApi['undoOptimize']>(async () => ({ ok: true as const, status: status() })),
+    compareOptimized: vi.fn<AdminApi['compareOptimized']>(),
     retryOptimize: vi.fn<AdminApi['retryOptimize']>(async () => ({ ok: true as const, status: status() })),
     deleteOptimizeOriginals: vi.fn<AdminApi['deleteOptimizeOriginals']>(async () => ({
       Deleted: 0,
@@ -874,6 +876,29 @@ describe('OptimizeSettings activity', () => {
     await waitFor(() => expect(api.undoOptimize).toHaveBeenCalledWith('r1'));
   });
 
+  it('compares a result with its original while that is there: kept, or the library’s own file', async () => {
+    const api = fakeApi({
+      getOptimizeStatus: vi.fn(async () =>
+        status({
+          Recent: [
+            result(),
+            result({ Id: 'copy', Name: 'Ronin (1998)', OriginalKept: false }),
+            result({ Id: 'deleted', Name: 'Thief (1981)', OriginalKept: false, CanUndo: false }),
+            result({ Id: 'failed', Name: 'Tenet (2020)', State: 'Failed', CanUndo: false }),
+          ],
+        }),
+      ),
+    });
+    render(<Page api={api} />);
+
+    const compare = await screen.findByRole('button', { name: 'Compare Heat (1995) with its original' });
+    expect(screen.getAllByRole('button', { name: /^Compare / })).toHaveLength(2);
+    fireEvent.click(compare);
+    expect(api.compareOptimized).toHaveBeenCalledWith('r1', compare);
+    fireEvent.click(screen.getByRole('button', { name: 'Compare Ronin (1998) with its original' }));
+    expect(api.compareOptimized).toHaveBeenCalledWith('copy', expect.anything());
+  });
+
   it('asks for the results again when an action is refused, since the page may be behind', async () => {
     const getStatus = vi.fn(async () => status({ Recent: [result()] }));
     const api = fakeApi({
@@ -1435,7 +1460,7 @@ describe('OptimizeSettings activity', () => {
     // It failed before and is optimized now: nothing about it is left to deal with.
     expect(screen.queryByRole('heading', { name: 'Needs attention' })).toBeNull();
     expect(within(list).getByText('Optimized')).toBeInTheDocument();
-    expect(within(list).getAllByRole('button')).toHaveLength(1);
+    expect(within(list).getAllByRole('button', { name: /^(Undo|Try again)/ })).toHaveLength(1);
     const history = within(list).getByText('8 earlier attempts').closest('details')!;
     expect(history.open).toBe(false);
     expect(history.querySelectorAll('li')).toHaveLength(3);

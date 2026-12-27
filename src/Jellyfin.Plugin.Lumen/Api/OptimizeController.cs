@@ -22,14 +22,16 @@ public sealed class OptimizeController : ControllerBase
     private readonly OptimizeService _optimizer;
     private readonly IOptimizeJournal _journal;
     private readonly ITaskManager _tasks;
+    private readonly OptimizeCompare _compare;
 
-    public OptimizeController(StorageReportService storage, ILumenConfigStore config, OptimizeService optimizer, IOptimizeJournal journal, ITaskManager tasks)
+    public OptimizeController(StorageReportService storage, ILumenConfigStore config, OptimizeService optimizer, IOptimizeJournal journal, ITaskManager tasks, OptimizeCompare compare)
     {
         _storage = storage;
         _config = config;
         _optimizer = optimizer;
         _journal = journal;
         _tasks = tasks;
+        _compare = compare;
     }
 
     /// <summary>
@@ -112,6 +114,50 @@ public sealed class OptimizeController : ControllerBase
         }
 
         return problem is null ? _optimizer.Status() : Conflict(new ValidationErrorsDto([problem]));
+    }
+
+    /// <summary>Which result a title in the library can be compared by, for its page's menu: none for most.</summary>
+    /// <param name="itemId">The title's item id.</param>
+    [HttpGet("Items/{itemId:guid}/Comparable")]
+    public ActionResult<OptimizeComparableDto> Comparable([FromRoute] Guid itemId) => new OptimizeComparableDto(_compare.ResultOf(itemId));
+
+    /// <summary>What there is to compare of a result: the optimized file and the original that's still kept.</summary>
+    /// <param name="id">The result's id.</param>
+    /// <param name="cancellationToken">Stops looking.</param>
+    [HttpGet("Results/{id}/Compare")]
+    public async Task<ActionResult<OptimizeCompareDto>> Compare([FromRoute] string id, CancellationToken cancellationToken)
+    {
+        var (found, problem, pair) = await _compare.LookAsync(id, cancellationToken).ConfigureAwait(false);
+        if (!found)
+        {
+            return NotFound();
+        }
+
+        return pair is null ? Conflict(new ValidationErrorsDto([problem!])) : pair;
+    }
+
+    /// <summary>A short piece of both versions as one video, the original above the optimized one. While it's being made
+    /// the answer is 202 with how far that has got, and the page asks again; it's sent once.</summary>
+    /// <param name="id">The result's id.</param>
+    /// <param name="at">Where in the film it starts, in seconds.</param>
+    /// <param name="detail">For a picture wider than 1080p's: its middle at full size, not all of it made smaller.</param>
+    /// <param name="cancellationToken">The page was closed, or asks for another piece.</param>
+    [HttpGet("Results/{id}/Compare/Clip")]
+    public async Task<IActionResult> CompareClip([FromRoute] string id, [FromQuery] int at, [FromQuery] bool detail, CancellationToken cancellationToken)
+    {
+        var clip = await _compare.ClipAsync(id, at, detail, cancellationToken).ConfigureAwait(false);
+        if (!clip.Found)
+        {
+            return NotFound();
+        }
+
+        if (clip.Problem is { } problem)
+        {
+            return Conflict(new ValidationErrorsDto([problem]));
+        }
+
+        Response.Headers.CacheControl = "no-store";
+        return clip.Clip is { } video ? File(video, "video/mp4") : Accepted(new OptimizeClipDto(clip.Percent));
     }
 
     /// <summary>The kept originals the next run would delete if they were kept only this many days: the page asks

@@ -1139,6 +1139,27 @@ public static class OptimizeFiles
         return IsOptimized(record, record.Final) || Replaced(record) ? record with { OriginalDeletedAt = now, ReplacedSeen = null } : record;
     }
 
+    /// <summary>Whether a folder is a link to another, or can't be shown not to be.</summary>
+    internal static bool IsLink(string folder)
+    {
+        try
+        {
+            var info = new DirectoryInfo(folder);
+            return info.Exists && (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Can't be shown to be a real folder: not worked in.
+            return true;
+        }
+    }
+
+    /// <summary>Whether the file at a path is this job's original: its size, and its print where one was taken.</summary>
+    internal static bool IsOriginal(OptimizeRecord record, string path) => Is(path, record.SourceSize, record.SourcePrint);
+
+    /// <summary>Whether the file at a path is this job's optimized file, likewise.</summary>
+    internal static bool IsOptimized(OptimizeRecord record, string path) => Is(path, record.OptimizedSize, record.OptimizedPrint);
+
     /// <summary>
     /// Carries an Undo through from wherever it stands, each step looked at afresh: the optimized file steps aside so
     /// the original's path is free, the original goes back, and only then is the optimized file deleted. If the
@@ -1624,12 +1645,6 @@ public static class OptimizeFiles
     private static bool Is(string path, long size, string? print) =>
         size > 0 && ActualSize(path) == size && (print is null || string.Equals(Print(path), print, StringComparison.Ordinal));
 
-    /// <summary>Whether the file at a path is this job's original: its size, and its print where one was taken.</summary>
-    private static bool IsOriginal(OptimizeRecord record, string path) => Is(path, record.SourceSize, record.SourcePrint);
-
-    /// <summary>Whether the file at a path is this job's optimized file, likewise.</summary>
-    private static bool IsOptimized(OptimizeRecord record, string path) => Is(path, record.OptimizedSize, record.OptimizedPrint);
-
     /// <summary>
     /// Moves one file, never onto another. On one disk that's a rename: nothing is copied, so nothing can be cut off
     /// part-way. Between two disks it has to be a copy, and the first file is deleted only once the copy is whole and
@@ -1758,20 +1773,6 @@ public static class OptimizeFiles
     /// <summary>How many of a path's parts are a folder of Lumen's.</summary>
     private static int HiddenParts(string path) =>
         path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Count(part => string.Equals(part, OptimizePaths.HiddenFolder, StringComparison.OrdinalIgnoreCase));
-
-    private static bool IsLink(string folder)
-    {
-        try
-        {
-            var info = new DirectoryInfo(folder);
-            return info.Exists && (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint));
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // Can't be shown to be a real folder: not worked in.
-            return true;
-        }
-    }
 
     /// <summary>Removes the folders a moved or deleted file leaves empty, up to (not including) Lumen's own.</summary>
     private static void Prune(string folder, string stopAt)

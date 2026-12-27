@@ -1,3 +1,4 @@
+import { openCompareDialog } from '../views/compare/CompareDialog';
 import type { JellyfinApiClient } from '../compat/jellyfin';
 import { languages, type Languages } from '../components/TrackDefaults';
 import type { HealthReport } from './health/healthModel';
@@ -427,6 +428,8 @@ export interface AdminApi {
   stopOptimize(): Promise<OptimizeAction>;
   /** Puts a finished file's original back. */
   undoOptimize(id: string): Promise<OptimizeAction>;
+  /** Opens a result's "Compare with original"; focus goes back to `from` as it closes. */
+  compareOptimized(id: string, from: Element | null): void;
   /** Marks a file that failed, saved nothing or was put back to be tried again at the next run. */
   retryOptimize(id: string): Promise<OptimizeAction>;
   /** The kept originals already older than `days`: what the next run would delete with that number saved. */
@@ -601,6 +604,7 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
     getOptimizeStatus: (all) => getJson('Lumen/Admin/Optimize/Status', all ? { all: true } : undefined),
     startOptimize: () => optimizeAction('Lumen/Admin/Optimize/Start'),
     stopOptimize: () => optimizeAction('Lumen/Admin/Optimize/Stop'),
+    compareOptimized: (id, from) => openCompareDialog(client, id, from),
     undoOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Undo`),
     retryOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Retry`),
     getOriginalsDue: (days) => getJson('Lumen/Admin/Optimize/Originals/Due', { days }),

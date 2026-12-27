@@ -1,0 +1,25 @@
+/** What "Compare with original" says: its own set, as it downloads with it (see strings.ts). */
+export const compareStrings = {
+  title: 'Compare with original',
+  close: 'Close',
+  original: 'Original',
+  optimized: 'Optimized',
+  version: 'Version shown',
+  play: 'Play',
+  pause: 'Pause',
+  fullscreen: 'Full screen',
+  exitFullscreen: 'Exit full screen',
+  detail: 'Full detail',
+  moment: 'Where in the film',
+  looking: 'Looking at the two files…',
+  making: (percent: number) => (percent > 0 ? `Making the clip… ${percent}%` : 'Making the clip…'),
+  loading: 'Loading the clip…',
+  tryAgain: 'Try again',
+  about: (seconds: number) =>
+    `${seconds} seconds of both files, without sound. Press the picture to switch. Both are converted the same way to play here, so fine grain can look a little softer than in the files.`,
+  smaller: 'The whole picture is shown at 1080p. Full detail shows its middle at its real size.',
+  cropped: 'This is the middle of the picture at its real size.',
+  noAnswer: 'Jellyfin didn’t answer. Try again in a moment.',
+  notFound: 'That result isn’t in Lumen’s history any more.',
+  cantPlay: 'This browser couldn’t play the clip.',
+} as const;

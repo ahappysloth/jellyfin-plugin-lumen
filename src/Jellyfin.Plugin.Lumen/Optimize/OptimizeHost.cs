@@ -34,6 +34,9 @@ public interface IOptimizeHost
     /// <summary>The folders of the libraries with these ids, as Jellyfin has them now.</summary>
     IReadOnlyList<string> LibraryFolders(IReadOnlySet<Guid> libraries);
 
+    /// <summary>Where a title's file is; null when Jellyfin has no such title, or it has no file.</summary>
+    string? PathOf(Guid itemId);
+
     /// <summary>Whether anyone is watching or listening to something right now.</summary>
     bool AnyonePlaying();
 
@@ -87,6 +90,8 @@ public sealed class JellyfinOptimizeHost : IOptimizeHost
             .SelectMany(f => f.Locations ?? [])
             .Where(l => !string.IsNullOrWhiteSpace(l))
             .ToList();
+
+    public string? PathOf(Guid itemId) => _libraries.GetItemById(itemId)?.Path;
 
     public bool AnyonePlaying() => _sessions.Sessions.Any(s => s.NowPlayingItem is not null);
 

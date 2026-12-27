@@ -1,7 +1,7 @@
 // Fails when what every page loads (lumen.js, the chunks it loads at startup, lumen.css), or one of the chunks loaded
 // when they're needed (the player, its Skip button and next-episode card, the trailer preview, the restart banner, the
-// catalog title page and My requests, the profile pages, the item menu, the Trailer section of Media info, the secondary
-// views, Top charts, Quick Connect), or one of
+// catalog title page and My requests, the profile pages, the item menu, the Trailer section of Media info, Compare with original,
+// the secondary views, Top charts, Quick Connect), or one of
 // the stylesheets linked where they're used, exceeds its gzipped budget,
 // or Lumen's fonts exceed theirs.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -25,6 +25,7 @@ const tvNavChunk = oneChunk('tvNavigation');
 // views/catalog/lazyTitle.tsx, views/profile/lazyProfile.tsx, views/itemMenu/lazyItemMenu.ts,
 // views/secondary/lazySecondary.tsx, views/charts/lazyCharts.tsx, views/quickconnect/lazyQuickConnect.tsx,
 // views/push/lazyPush.tsx, views/player/lazySegments.tsx, views/trailerInfo/lazyTrailerInfo.ts,
+// views/compare/lazyCompare.ts,
 // playback/diagnostics/lazyDiagnostics.ts.
 const playerChunk = oneChunk('PlayerView');
 const segmentsChunk = oneChunk('SegmentPrompts');
@@ -39,6 +40,7 @@ const chartsChunk = oneChunk('ChartsView');
 const quickConnectChunk = oneChunk('QuickConnect');
 const pushChunk = oneChunk('PushSettings');
 const trailerInfoChunk = oneChunk('TrailerInfo');
+const compareChunk = oneChunk('CompareDialog');
 const diagnosticsChunk = oneChunk('PlaybackDiagnostics');
 // Startup is lumen.js and the core it imports, which the server preloads with it. Another chunk would be a download
 // the core waits for (vite.config.ts keeps it to one).
@@ -60,6 +62,7 @@ const others = chunks.filter(
       quickConnectChunk,
       pushChunk,
       trailerInfoChunk,
+      compareChunk,
       diagnosticsChunk,
     ].includes(f),
 );
@@ -161,6 +164,11 @@ const trailerInfo = gz(`dist/${trailerInfoChunk}`) + gz('dist/lumen-trailerinfo.
 console.log(
   `lumen trailer info + styles: ${kb(trailerInfo)} gzipped (budget ${TRAILER_INFO_BUDGET / 1024} KB)`,
 );
+// "Compare with original", with its stylesheet (views/compare/lazyCompare.ts): only an administrator who picks it
+// downloads it. The settings page has the same in its own bundle, which has no budget.
+const COMPARE_BUDGET = 5 * 1024;
+const compare = gz(`dist/${compareChunk}`) + gz('dist/lumen-compare.css');
+console.log(`lumen compare + styles: ${kb(compare)} gzipped (budget ${COMPARE_BUDGET / 1024} KB)`);
 // Search, person and collection pages, a library's Suggestions and Upcoming tabs, History and the Watch together menu,
 // with their stylesheet (views/secondary/lazySecondary.tsx): fetched once the first page is up. Moving them out of the
 // core freed about 4.7 KB at startup, with their strings and styles.
@@ -241,6 +249,7 @@ if (
   profile > PROFILE_BUDGET ||
   itemMenu > ITEM_MENU_BUDGET ||
   trailerInfo > TRAILER_INFO_BUDGET ||
+  compare > COMPARE_BUDGET ||
   secondary > SECONDARY_BUDGET ||
   charts > CHARTS_BUDGET ||
   quickConnect > QUICK_CONNECT_BUDGET ||

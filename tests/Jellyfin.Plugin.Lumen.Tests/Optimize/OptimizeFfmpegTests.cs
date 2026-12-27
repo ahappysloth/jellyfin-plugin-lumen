@@ -239,6 +239,19 @@ public sealed class OptimizeFfmpegTests : IDisposable
         Assert.True(File.Exists(film.Path));
     }
 
+    /// <summary>This machine's FFmpeg and ffprobe; null when it hasn't both, or an FFmpeg that can't make the clips or run
+    /// the rest: that's this machine, not a failure.</summary>
+    internal static async Task<(string Ffmpeg, string Ffprobe)?> FindAsync(OptimizeTools tools)
+    {
+        if (Ffmpeg is null || Ffprobe is null)
+        {
+            return null;
+        }
+
+        var encoders = await tools.RunAsync(Ffmpeg, ["-hide_banner", "-encoders"], null, Limit, CancellationToken.None);
+        return encoders.Ok && Needed.All(e => encoders.Output.Contains(e, StringComparison.Ordinal)) ? (Ffmpeg, Ffprobe) : null;
+    }
+
     private static string? OnPath(string name) => (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
         .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
         .Select(folder => Path.Combine(folder, OperatingSystem.IsWindows() ? name + ".exe" : name))
@@ -290,14 +303,7 @@ public sealed class OptimizeFfmpegTests : IDisposable
 
     private async Task<StorageFile?> Clip(string extension, params string[] quality)
     {
-        if (Ffmpeg is null || Ffprobe is null)
-        {
-            return null;
-        }
-
-        // An FFmpeg without these can't make the clip or run the rest: that's this machine, not a failure.
-        var encoders = await _tools.RunAsync(Ffmpeg, ["-hide_banner", "-encoders"], null, Limit, CancellationToken.None);
-        if (!encoders.Ok || !Needed.All(e => encoders.Output.Contains(e, StringComparison.Ordinal)))
+        if (await FindAsync(_tools) is null)
         {
             return null;
         }
@@ -312,7 +318,7 @@ public sealed class OptimizeFfmpegTests : IDisposable
             "-c:v", "libx264", "-pix_fmt", "yuv420p", .. quality,
             "-c:a", "aac", "-shortest", path,
         ];
-        var made = await _tools.RunAsync(Ffmpeg, args, null, Limit, CancellationToken.None);
+        var made = await _tools.RunAsync(Ffmpeg!, args, null, Limit, CancellationToken.None);
         Assert.True(made.Ok && File.Exists(path), $"FFmpeg couldn't make the test clip: {made.LastError}");
         return OptimizeTestData.File("Test Pattern (2026)", new FileInfo(path).Length, width: 320, height: 240, seconds: 2, path: path);
     }

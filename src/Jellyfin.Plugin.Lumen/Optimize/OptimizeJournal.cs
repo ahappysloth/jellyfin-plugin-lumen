@@ -132,6 +132,11 @@ public sealed record OptimizeRecord(
     [JsonIgnore]
     public bool Copy => State == OptimizeState.Done && Original is null;
 
+    /// <summary>Gets a value indicating whether both versions are there to be compared: the original kept aside, or left
+    /// in the library with the optimized file in another folder.</summary>
+    [JsonIgnore]
+    public bool Comparable => OriginalKept || Copy;
+
     /// <summary>Gets the bytes this file's optimizing freed, or will once its original is deleted. A copy in another
     /// folder frees nothing: the library's file is still there. Nor is anything counted while an Undo is half-done.</summary>
     [JsonIgnore]

@@ -23,6 +23,7 @@ import { strings } from '../../strings';
 import { whenStockCss } from '../../veil/stockCss';
 import type { ViewContext } from '../context';
 import { downloadUrl, nativeDownload } from '../details/download';
+import { loadCompare } from '../compare/lazyCompare';
 import { loadTrailerInfo, settleMediaInfo } from '../trailerInfo/lazyTrailerInfo';
 import { forgetItem, rememberEdit } from '../itemChanges';
 import { COMMAND_GROUPS, type ItemCommand, itemCommands, type MenuItem } from './itemCommands';
@@ -42,6 +43,11 @@ export interface ItemMenuOptions {
   fallback?: () => void;
   /** Given the stop of a refresh's watch for the server's update, for the page to call when it closes. */
   track?: (stop: () => void) => void;
+}
+
+/** What the entries need besides: the optimizer's result to compare by. */
+interface MenuActions extends ItemMenuOptions {
+  compare?: string | null;
 }
 
 /** A menu ready to show: the full item, and what this user may do with it. */
@@ -78,9 +84,29 @@ function currentUser(ctx: ViewContext): Promise<UserInfo> {
   return user;
 }
 
-/** Commands that are jellyfin-web dialogs (the downloads and Trailer info are Lumen's own). */
+/** What a title can be compared by: only videos are optimized, and only an administrator may ask. */
+const COMPARABLE = ['Movie', 'Episode', 'Video', 'MusicVideo'];
+/**
+ * The optimizer's result this title can be compared by, or null. Not on a TV: the comparison's slider and picture are
+ * for a pointer or a keyboard. Without an answer the menu does without.
+ */
+async function comparable(ctx: ViewContext, item: BaseItem): Promise<string | null> {
+  if (ctx.layout === 'tv' || !COMPARABLE.includes(item.Type)) return null;
+  try {
+    if (!(await currentUser(ctx)).Policy?.IsAdministrator) return null;
+    const url = ctx.client.getUrl(`Lumen/Admin/Optimize/Items/${item.Id}/Comparable`);
+    const found = (await ctx.client.ajax({ type: 'GET', url, dataType: 'json' })) as { Id?: string | null };
+    return found.Id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Commands that are Lumen's own, which jellyfin-web's menu doesn't have. */
+const isLumens = (command: ItemCommand): boolean => command === 'trailerinfo' || command === 'compare';
+/** Commands that are jellyfin-web dialogs (the downloads are Lumen's too). */
 const isDialog = (command: ItemCommand): boolean =>
-  command !== 'download' && command !== 'copy-stream' && command !== 'trailerinfo';
+  command !== 'download' && command !== 'copy-stream' && !isLumens(command);
 /** An administrator's editors, which the metadata manager also has (its own ⋯ menu has Identify, Refresh, …). */
 const IN_METADATA_MANAGER: readonly ItemCommand[] = ['edit', 'editimages', 'identify', 'refresh'];
 
@@ -92,6 +118,7 @@ const LABELS: Record<ItemCommand, (item: MenuItem) => string> = {
   'copy-stream': () => itemMenuStrings.copyStreamUrl,
   moremediainfo: () => itemMenuStrings.mediaInfo,
   trailerinfo: () => itemMenuStrings.trailerInfo,
+  compare: () => itemMenuStrings.compare,
   edit: () => itemMenuStrings.editMetadata,
   editimages: () => itemMenuStrings.editImages,
   editsubtitles: () => itemMenuStrings.editSubtitles,
@@ -107,6 +134,7 @@ const ICONS: Record<ItemCommand, IconRef> = {
   'copy-stream': ITEM_MENU_ICONS.copy,
   moremediainfo: 'info',
   trailerinfo: 'film',
+  compare: ITEM_MENU_ICONS.compare,
   edit: 'edit',
   editimages: ITEM_MENU_ICONS.image,
   editsubtitles: ITEM_MENU_ICONS.closedCaption,
@@ -208,7 +236,7 @@ async function run(
   item: MenuItem,
   user: UserInfo,
   command: ItemCommand,
-  options: ItemMenuOptions,
+  options: MenuActions,
 ): Promise<void> {
   if (command === 'download') return download(ctx, item);
   if (command === 'copy-stream')
@@ -216,6 +244,16 @@ async function run(
       () => showToast(itemMenuStrings.streamUrlCopied),
       () => showToast(itemMenuStrings.copyFailed),
     );
+  if (command === 'compare' && options.compare) {
+    const from = document.activeElement;
+    const id = options.compare;
+    const page = location.href;
+    return loadCompare().then(
+      // Not over another page, on a connection slow enough to have left this one.
+      (module) => void (location.href === page && module.openCompareDialog(ctx.client, id, from)),
+      () => showToast(strings.itemMenuFailed),
+    );
+  }
   const target = { key: item.Id, of: `Items/${item.Id}`, name: item.Name };
   if (command === 'trailerinfo') {
     const from = document.activeElement;
@@ -270,7 +308,7 @@ export function menuEntries(
   item: MenuItem,
   user: UserInfo,
   commands: ItemCommand[],
-  options: ItemMenuOptions,
+  options: MenuActions,
 ): MenuEntry[] {
   const groupOf = (command: ItemCommand): number => COMMAND_GROUPS.findIndex((g) => g.includes(command));
   return commands.map((command, i) => ({
@@ -290,11 +328,12 @@ export async function prepareItemMenu(
   item: BaseItem,
   options: ItemMenuOptions = {},
 ): Promise<PreparedMenu> {
-  const [full, user] = await Promise.all([
+  const [full, user, compare] = await Promise.all([
     options.complete || 'CanDelete' in item
       ? (item as MenuItem)
       : (ctx.api.getItem(item.Id) as Promise<MenuItem>),
     currentUser(ctx),
+    comparable(ctx, item),
   ]);
   const dialogs = canOpenItemDialogs();
   // jellyfin-web's own answer, where it can be asked; Lumen's port of its rules (with the layout standing in for its
@@ -304,10 +343,10 @@ export async function prepareItemMenu(
     tv: ctx.layout === 'tv',
     downloadButton: options.downloadButton,
     trailerInfo: ctx.config.TrailerPreview,
+    compare: !!compare,
   }).filter(
     (command) =>
-      // Lumen's own: jellyfin-web's menu has no such command.
-      command === 'trailerinfo' ||
+      isLumens(command) ||
       (stock
         ? stock.includes(command)
         : dialogs ||
@@ -329,7 +368,7 @@ export async function prepareItemMenu(
           }
         }, at.onClose);
       openContextMenu({
-        entries: menuEntries(ctx, full, user, commands, options),
+        entries: menuEntries(ctx, full, user, commands, { ...options, compare }),
         x: at.x,
         y: at.y,
         returnFocus: at.returnFocus,

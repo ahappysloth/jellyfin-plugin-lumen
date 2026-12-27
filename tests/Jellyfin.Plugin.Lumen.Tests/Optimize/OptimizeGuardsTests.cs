@@ -2087,7 +2087,7 @@ public sealed class OptimizeGuardsTests : IDisposable
         Assert.Empty(_h.Host.Changed);
     }
 
-    private OptimizeController Controller(ITaskManager tasks) => new(_h.Storage, _h.ConfigStore, _h.Service, _h.Journal, tasks);
+    private OptimizeController Controller(ITaskManager tasks) => new(_h.Storage, _h.ConfigStore, _h.Service, _h.Journal, tasks, _h.Compare);
 
     private sealed class Progress : IProgress<double>
     {
