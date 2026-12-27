@@ -83,7 +83,8 @@ export default async function globalSetup(): Promise<void> {
     });
   }
   const tasks = await api<{ Id: string; Key: string; State: string }[]>('/ScheduledTasks', { token: admin.token });
-  const trickplay = tasks.find((t) => t.Key === 'RefreshTrickplayImages')!;
+  // The key's casing differs between Jellyfin versions (RefreshTrickplayImages, RefreshTrickPlayImages).
+  const trickplay = tasks.find((t) => t.Key.toLowerCase() === 'refreshtrickplayimages')!;
   await api(`/ScheduledTasks/Running/${trickplay.Id}`, { method: 'POST', token: admin.token });
   await waitFor(
     async () => {
