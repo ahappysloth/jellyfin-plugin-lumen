@@ -258,6 +258,11 @@ public sealed partial class ConfigValidator
             errors.Add(OptimizeSettings.UnknownQuality);
         }
 
+        if (!OptimizeSettings.IsMbps(config.OptimizeHdMbps) || !OptimizeSettings.IsMbps(config.OptimizeUhdMbps))
+        {
+            errors.Add(OptimizeSettings.UnknownMbps);
+        }
+
         CheckRange(errors, "Days to keep originals", config.OptimizeOriginalsDays, 0, OptimizeSettings.MaxOriginalsDays);
 
         if (!OptimizeSettings.IsLocation(config.OptimizeLocation))

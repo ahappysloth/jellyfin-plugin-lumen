@@ -1,3 +1,4 @@
+using Jellyfin.Plugin.Lumen.Configuration;
 using Jellyfin.Plugin.Lumen.Optimize;
 using Xunit;
 using static Jellyfin.Plugin.Lumen.Tests.Optimize.OptimizeTestData;
@@ -6,6 +7,45 @@ namespace Jellyfin.Plugin.Lumen.Tests.Optimize;
 
 public class OptimizeRulesTests
 {
+    // Two hours at 1 Mbps is 900 MB; the soundtrack is on top.
+    [Theory]
+    [InlineData(1920, 1080, 8, true)]
+    [InlineData(1920, 1080, 8.1, false)]
+    [InlineData(1920, 800, 8, true)]
+    [InlineData(1280, 720, 4, true)]
+    [InlineData(1280, 720, 4.1, false)]
+    [InlineData(720, 480, 4, true)]
+    [InlineData(3840, 2160, 16, true)]
+    [InlineData(3840, 1600, 16.1, false)]
+    public void AFileIsLeftAlone_WhenItsVideoIsWithinTheRateForItsSize_WhateverItsSoundtracksWeigh(int width, int height, double mbps, bool within)
+    {
+        var settings = OptimizeSettings.From(new PluginConfiguration());
+        var film = File(size: (long)((mbps + 3) * 900_000_000), width: width, height: height, audioBitrate: 3_000_000);
+
+        Assert.Equal(within, OptimizeRules.WithinLimit(film, settings));
+    }
+
+    [Fact]
+    public void AFileThatIsMostlySoundtracks_IsStillJudgedByItsVideo()
+    {
+        var settings = OptimizeSettings.From(new PluginConfiguration());
+
+        // 7 Mbps of video under 10 of audio; and an audio rate that can't be right, which hides nothing.
+        Assert.True(OptimizeRules.WithinLimit(File(size: 17 * 900_000_000L, audioBitrate: 10_000_000), settings));
+        Assert.False(OptimizeRules.WithinLimit(File(size: 17 * 900_000_000L, audioBitrate: 900_000_000), settings));
+    }
+
+    [Fact]
+    public void NoRate_LeavesNoFileAlone_AndNeitherDoesAFileOfUnknownLength()
+    {
+        var any = OptimizeSettings.From(new PluginConfiguration { OptimizeHdMbps = 0, OptimizeUhdMbps = 0 });
+
+        Assert.False(OptimizeRules.WithinLimit(File(size: 1), any));
+        Assert.False(OptimizeRules.WithinLimit(File(size: 1, width: 1280, height: 720), any));
+        Assert.False(OptimizeRules.WithinLimit(File(size: 1, width: 3840, height: 2160), any));
+        Assert.False(OptimizeRules.WithinLimit(File(seconds: null), OptimizeSettings.From(new PluginConfiguration())));
+    }
+
     [Fact]
     public void ABigH264Film_IsACandidateForHevc_AndComesOutSmaller()
     {

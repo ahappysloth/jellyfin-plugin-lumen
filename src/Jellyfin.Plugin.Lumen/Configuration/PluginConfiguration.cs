@@ -102,6 +102,15 @@ public class PluginConfiguration : BasePluginConfiguration
     public string OptimizeQuality { get; set; } = "standard";
 
     /// <summary>
+    /// Gets or sets the least 1080p video must run at, in Mbps, for the optimizer to pick the file; 0 for no least.
+    /// 720p and smaller go by half of it. A configuration saved before there was one gets the default.
+    /// </summary>
+    public int OptimizeHdMbps { get; set; } = 8;
+
+    /// <summary>Gets or sets the same for 4K video.</summary>
+    public int OptimizeUhdMbps { get; set; } = 16;
+
+    /// <summary>
     /// Gets or sets how many days a replaced original is kept before it's deleted; 0 (the default) keeps it until an
     /// admin deletes it.
     /// </summary>

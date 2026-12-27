@@ -108,6 +108,29 @@ public static class OptimizePreview
         }
     }
 
+    /// <summary>
+    /// Why a file the rules would take is left alone all the same, for <see cref="Candidates"/>: by what Lumen did
+    /// with it before, then by the data rate the settings leave alone. One the page says will be tried again is, at
+    /// any rate: an admin who asked for that file, or a run that had already begun on it, chose it.
+    /// </summary>
+    public static Func<StorageFile, OptimizeSkip> Known(IOptimizeJournal journal, OptimizeSettings settings, DateTimeOffset now)
+    {
+        var history = journal.History(settings.Codec, settings.Quality, now);
+        var newest = new Dictionary<string, OptimizeRecord>(OptimizePaths.Comparer);
+        foreach (var record in journal.All())
+        {
+            newest[record.Source] = record;
+        }
+
+        bool Again(StorageFile file) =>
+            file.Path is { } path && newest.TryGetValue(path, out var record) && record.SourceSize == file.Size
+            && record is { Retry: true, State: OptimizeState.Failed or OptimizeState.NoSaving or OptimizeState.Undone };
+
+        return file => history(file) is var known and not OptimizeSkip.None
+            ? known
+            : OptimizeRules.WithinLimit(file, settings) && !Again(file) ? OptimizeSkip.WithinLimit : OptimizeSkip.None;
+    }
+
     private sealed class Total
     {
         public int Files { get; private set; }

@@ -44,13 +44,26 @@ public sealed class OptimizeController : ControllerBase
     /// the saved ones when absent. With no id among them the preview is of every library: the page sends
     /// <c>none</c> for no library turned on, since an empty value arrives here as an absent one.</param>
     /// <param name="quality">The quality to preview (<c>standard</c>, <c>higher</c> or <c>highest</c>), likewise.</param>
+    /// <param name="hdMbps">The data rate 1080p must be over to be optimized, in Mbps (0 for any), likewise.</param>
+    /// <param name="uhdMbps">The same for 4K.</param>
     /// <param name="cancellationToken">Stops waiting for the scan.</param>
     [HttpGet("Preview")]
-    public async Task<ActionResult<OptimizePreviewStatusDto>> Preview([FromQuery] string? codec, [FromQuery] string? libraries, [FromQuery] string? quality, CancellationToken cancellationToken)
+    public async Task<ActionResult<OptimizePreviewStatusDto>> Preview(
+        [FromQuery] string? codec,
+        [FromQuery] string? libraries,
+        [FromQuery] string? quality,
+        [FromQuery] int? hdMbps,
+        [FromQuery] int? uhdMbps,
+        CancellationToken cancellationToken)
     {
         if (codec is not null && !OptimizeSettings.IsCodec(codec))
         {
             return BadRequest(new ValidationErrorsDto(["Optimize to HEVC or H.264."]));
+        }
+
+        if (!OptimizeSettings.IsMbps(hdMbps ?? 0) || !OptimizeSettings.IsMbps(uhdMbps ?? 0))
+        {
+            return BadRequest(new ValidationErrorsDto([OptimizeSettings.UnknownMbps]));
         }
 
         if (quality is not null && !OptimizeSettings.IsQuality(quality))
@@ -59,11 +72,17 @@ public sealed class OptimizeController : ControllerBase
         }
 
         var settings = OptimizeSettings.From(_config.Current);
-        settings = settings with { Codec = codec ?? settings.Codec, Quality = quality ?? settings.Quality };
+        settings = settings with
+        {
+            Codec = codec ?? settings.Codec,
+            Quality = quality ?? settings.Quality,
+            HdMbps = hdMbps ?? settings.HdMbps,
+            UhdMbps = uhdMbps ?? settings.UhdMbps,
+        };
         var chosen = libraries is null ? settings.LibraryIds() : OptimizeSettings.IdsOf(OptimizeSettings.LibrariesOf(libraries.Split(',')));
         var (status, files) = await _storage.GetScanAsync(false, cancellationToken).ConfigureAwait(false);
         var preview = status.Report is { } report && files is not null
-            ? OptimizePreview.Build(files, report.Libraries, settings.Codec, settings.Quality, report.ComputedAt, _journal.History(settings.Codec, settings.Quality, DateTimeOffset.UtcNow), chosen)
+            ? OptimizePreview.Build(files, report.Libraries, settings.Codec, settings.Quality, report.ComputedAt, OptimizePreview.Known(_journal, settings, DateTimeOffset.UtcNow), chosen)
             : null;
         return new OptimizePreviewStatusDto(status.State, preview, status.Error);
     }

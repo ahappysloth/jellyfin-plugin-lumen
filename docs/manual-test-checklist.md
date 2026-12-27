@@ -364,6 +364,10 @@ real phone shows what the installer and the launch do.
 - [ ] Optimize: a file that comes out no smaller is listed as "Kept original" and is byte-for-byte unchanged. **Undo**
       puts an original back (the title still plays, and isn't optimized again); **Delete kept originals…** asks first,
       then frees the space. Start playing something: no new file starts until playback ends.
+- [ ] Optimize, **Files to optimize**: Recommended is picked on a server that never chose. Each other choice changes "What
+      you'd save" and each library's row at once, and asks to be saved. Custom opens two number fields that start at the
+      numbers of the choice before it. Files not over the rate are counted under the files left alone, a run doesn't
+      take them, and **Redo** and **Try again** on one still work.
 - [ ] Optimize, **Quality**: picking Higher or Highest lowers what "What you'd save" and each library's row say (not for
       files already close to the smallest size), and asks to be saved. After a run at Highest, the file's Activity row says "highest quality" and it's bigger than at
       Standard. With another quality saved, each file whose original is kept has **Redo at …**: it asks first, says it's

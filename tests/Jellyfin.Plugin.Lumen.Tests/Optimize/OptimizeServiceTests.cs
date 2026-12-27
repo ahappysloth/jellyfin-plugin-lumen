@@ -2902,14 +2902,14 @@ public sealed class OptimizeServiceTests : IDisposable
             (status.Preview!.Candidates.Files, status.Preview.Skipped.SingleOrDefault(s => s.Reason == "OtherLibrary")?.Files ?? 0);
 
         // The saved choice (the harness's: Movies, with two of the three files) when the page names none of its own.
-        Assert.Equal((2, 1), Of((await controller.Preview(null, null, null, CancellationToken.None)).Value!));
+        Assert.Equal((2, 1), Of((await controller.Preview(null, null, null, null, null, CancellationToken.None)).Value!));
 
         // What the page shows before it's saved; what isn't an id names no library.
-        Assert.Equal((1, 2), Of((await controller.Preview(null, OptimizeTestData.Shows.ToString("N"), null, CancellationToken.None)).Value!));
-        Assert.Equal((3, 0), Of((await controller.Preview(null, $"{OptimizeTestData.Shows:D}, {OptimizeTestData.Movies:N},junk", null, CancellationToken.None)).Value!));
+        Assert.Equal((1, 2), Of((await controller.Preview(null, OptimizeTestData.Shows.ToString("N"), null, null, null, CancellationToken.None)).Value!));
+        Assert.Equal((3, 0), Of((await controller.Preview(null, $"{OptimizeTestData.Shows:D}, {OptimizeTestData.Movies:N},junk", null, null, null, CancellationToken.None)).Value!));
 
         // No library turned on is said in a word: an empty value reaches here as an absent one, which means the saved ones.
-        Assert.Equal((3, 0), Of((await controller.Preview(null, "none", null, CancellationToken.None)).Value!));
+        Assert.Equal((3, 0), Of((await controller.Preview(null, "none", null, null, null, CancellationToken.None)).Value!));
     }
 
     [Fact]
@@ -2918,19 +2918,93 @@ public sealed class OptimizeServiceTests : IDisposable
         _h.Scanner.Files.Add(OptimizeTestData.File("Heat (1995)", path: _h.Library.Film(1000)));
         _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeQuality = OptimizeSettings.Highest };
         var controller = Controller(Substitute.For<ITaskManager>());
-        async Task<long> Estimated(string? quality) => (await controller.Preview(null, null, quality, CancellationToken.None)).Value!.Preview!.Candidates.EstimatedSize;
+        async Task<long> Estimated(string? quality) => (await controller.Preview(null, null, quality, null, null, CancellationToken.None)).Value!.Preview!.Candidates.EstimatedSize;
 
         var saved = await Estimated(null);
 
         Assert.Equal(await Estimated(OptimizeSettings.Highest), saved);
         Assert.True(await Estimated(OptimizeSettings.Standard) < saved);
-        Assert.IsType<BadRequestObjectResult>((await controller.Preview(null, null, "perfect", CancellationToken.None)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.Preview(null, null, "perfect", null, null, CancellationToken.None)).Result);
 
         // What Lumen already tried counts by the quality asked for too.
         var film = _h.Scanner.Files.Single();
         _h.Journal.Save(new OptimizeRecord("j", film.ItemId, film.Name, film.Path!, film.Path!, null, "w", film.Size!.Value, 0, "h264", "hevc", "libx265", OptimizeState.NoSaving, "bigger", TestData.Now, Quality: OptimizeSettings.Higher));
         Assert.Equal(0, await Estimated(null));
         Assert.NotEqual(0, await Estimated(OptimizeSettings.Standard));
+    }
+
+    [Fact]
+    public async Task ThePreview_GoesByTheDataRatesAsked_OrTheSavedOnes()
+    {
+        // The film's video runs at about 12.7 Mbps.
+        _h.Scanner.Files.Add(OptimizeTestData.File("Heat (1995)", path: _h.Library.Film(1000)));
+        var controller = Controller(Substitute.For<ITaskManager>());
+        async Task<OptimizePreviewDto> Ask(int? hd, int? uhd = null) => (await controller.Preview(null, null, null, hd, uhd, CancellationToken.None)).Value!.Preview!;
+
+        Assert.Equal(1, (await Ask(null)).Candidates.Files);
+        Assert.Equal(1, (await Ask(null, 200)).Candidates.Files);
+        var left = await Ask(13);
+        Assert.Equal(0, left.Candidates.Files);
+        Assert.Equal("WithinLimit", Assert.Single(left.Skipped).Reason);
+
+        _h.Config = new PluginConfiguration { OptimizeHdMbps = 13 };
+        Assert.Equal(0, (await Ask(null)).Candidates.Files);
+        Assert.Equal(1, (await Ask(0)).Candidates.Files);
+
+        // The 4K rate is only 4K's: 26 Mbps here, for a film the 1080p rate would let through.
+        _h.Scanner.Files.Clear();
+        _h.Scanner.Files.Add(OptimizeTestData.File("Ronin (1998)", size: 26 * 900_000_000L, width: 3840, height: 2160, audioBitrate: null, path: _h.Library.Film(1000, "Ronin (1998)")));
+        _h.Config = new PluginConfiguration { OptimizeHdMbps = 200, OptimizeUhdMbps = 30 };
+        await _h.Storage.GetScanAsync(true, CancellationToken.None);
+        Assert.Equal(0, (await Ask(0)).Candidates.Files);
+        Assert.Equal(1, (await Ask(null, 25)).Candidates.Files);
+        Assert.Equal(1, (await Ask(null, 0)).Candidates.Files);
+
+        Assert.IsType<BadRequestObjectResult>((await controller.Preview(null, null, null, 201, null, CancellationToken.None)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.Preview(null, null, null, null, -1, CancellationToken.None)).Result);
+    }
+
+    [Fact]
+    public async Task ARun_TakesOnlyFilesOverTheDataRate()
+    {
+        var film = _h.Film();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeHdMbps = 14 };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.Empty(_h.Tools.Encodes);
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeHdMbps = 12 };
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        Assert.Single(_h.Tools.Encodes);
+    }
+
+    [Theory]
+    [InlineData(OptimizeState.Undone, true, 1)]
+    [InlineData(OptimizeState.Failed, true, 1)]
+    [InlineData(OptimizeState.NoSaving, true, 1)]
+    [InlineData(OptimizeState.Undone, false, 0)]
+    public async Task AFileSaidToBeTriedAgain_Is_WhateverItsDataRate(OptimizeState state, bool retry, int encodes)
+    {
+        var film = _h.Film();
+        _h.Film("Ronin (1998)");
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeHdMbps = 14 };
+        _h.Journal.Save(new OptimizeRecord("j", film.ItemId, film.Name, film.Path!, film.Path!, null, "w", film.Size!.Value, 0, "h264", "hevc", "libx265", state, null, TestData.Now, Retry: retry));
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal(encodes, _h.Tools.Encodes.Count);
+    }
+
+    [Fact]
+    public async Task ADifferentFileWhereOneWasToBeTriedAgain_GoesByTheDataRate()
+    {
+        var film = _h.Film();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeHdMbps = 14 };
+        _h.Journal.Save(new OptimizeRecord("j", film.ItemId, film.Name, film.Path!, film.Path!, null, "w", film.Size!.Value + 1, 0, "h264", "hevc", "libx265", OptimizeState.Failed, null, TestData.Now, Retry: true));
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Empty(_h.Tools.Encodes);
     }
 
     [Fact]
@@ -2973,9 +3047,9 @@ public sealed class OptimizeServiceTests : IDisposable
         _h.Scanner.Files.Add(film);
         var controller = Controller(Substitute.For<ITaskManager>());
 
-        var before = (await controller.Preview(null, null, null, CancellationToken.None)).Value!;
+        var before = (await controller.Preview(null, null, null, null, null, CancellationToken.None)).Value!;
         _h.Journal.Save(new OptimizeRecord("j", film.ItemId, film.Name, film.Path!, film.Path!, null, "w", film.Size!.Value, 0, "h264", "hevc", "libx265", OptimizeState.NoSaving, "bigger", TestData.Now));
-        var after = (await controller.Preview(null, null, null, CancellationToken.None)).Value!;
+        var after = (await controller.Preview(null, null, null, null, null, CancellationToken.None)).Value!;
 
         Assert.Equal(1, before.Preview!.Candidates.Files);
         Assert.Equal(0, after.Preview!.Candidates.Files);

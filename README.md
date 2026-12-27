@@ -47,17 +47,23 @@ picture detail; how much shows depends on the video (film grain and dark scenes 
 before it's encoded. Lumen's checks cover the file's size, length, frames, tracks and that it decodes, not how the
 picture looks. Watch an optimized file before its original is deleted: until then Undo puts the original back.
 
-- **What you'd save** is an estimate from Jellyfin's library for the format and quality you pick: the files that would be
+- **What you'd save** is an estimate from Jellyfin's library for the format, quality and data rates you pick: the files that would be
   re-encoded, about how much smaller they'd be, and the files left alone and why (already HEVC, HDR, under 200 MB…).
   It reads no file and changes nothing.
 - **Format**: HEVC (smallest; H.264 and older video is re-encoded) or H.264 (plays on everything; only older formats
   are re-encoded). **Encoding method**: Automatic (the graphics card Jellyfin transcodes with when a test encode on it
   works, otherwise the processor), Graphics card or Processor.
+- **Files to optimize**: by default (Recommended), video that runs at more than 8 Mbps at 1080p, 16 at 4K or 4 at 720p
+  and smaller. That's about where streaming services stop: a file under it already plays well nearly anywhere, and
+  re-encoding it costs detail for little space. Pick fewer files (over 12 and 25 Mbps), more (over 5 and 10), any file
+  that would shrink, or **Custom** for your own numbers. Only the video's rate counts, not the soundtracks' (one Jellyfin knows no
+  rate for counts as video). A file you ask for yourself (**Redo**, **Try again**) is optimized whatever its rate, and so is one a
+  run was stopped on.
 - **Quality**: Standard (smallest files, the default), Higher or Highest. On nine films and episodes, from H.264 to
   HEVC on the processor, files came out 25–75%, 5–65% and up to 55% smaller, with a picture score (VMAF, the original
   being 100) of about 93, 94 and 95. Fine texture in dark scenes gains the most from a higher one. The higher the
-  quality, the more files come out no smaller, and those stay as they are; choose a lower one later and they're tried
-  again. Files already optimized are left alone: to redo one made in the same format whose original is kept, press
+  quality, the more files come out no smaller, and those stay as they are; choose a lower one later and those
+  over the data rate are tried again. Files already optimized are left alone: to redo one made in the same format whose original is kept, press
   **Redo** on it under Activity. Its original is put back, and a run starts with it once Jellyfin has noticed, about a
   minute later.
 - **Libraries to optimize**: only files in the libraries you turn on are optimized, and with none turned on nothing
@@ -145,14 +151,14 @@ picture looks. Watch an optimized file before its original is deleted: until the
 - **Activity** has one row for each file, saying how it stands now, with its earlier attempts folded away under it (the last few, and any that can still be undone).
   Files that failed come first, under **Needs attention**. Above them it says what the optimized files took before and
   take after (those files only, not the whole library), and how much less, or for now more, the disk holds for it. A file that failed or saved nothing isn't tried again unless you press
-  **Try again** (or, where it saved nothing, choose a lower quality); one a run was stopped on, or where FFmpeg didn't start or hung, or whose checks couldn't be run, is
+  **Try again** (or, where it saved nothing and is over the data rate, choose a lower quality); one a run was stopped on, or where FFmpeg didn't start or hung, or whose checks couldn't be run, is
   tried again by itself, after the files not yet tried. After three such tries in a row Lumen waits a week before trying that file again (**Try again**
   ends the wait). If no encoder it could use works any more part-way through a run (a driver updated under Jellyfin, say),
   the run stops and says so, rather than fail every file left. Where Lumen can't use its folder in one library
   folder (it can't be written to, say), that folder's files wait for the next run, which the run says, and the others are optimized. **Undo**
   and **Delete kept originals…** keep working with the optimizer turned off. Turning it off and saving ends a run: an
   encode is stopped at once, and the file it was on is left as it is unless its swap had already begun. Saving
-  another format, encoding method, quality or place for optimized files ends a run the same way, and the next run goes by the
+  another format, encoding method, quality, data rate or place for optimized files ends a run the same way, and the next run goes by the
   new settings. A run that is deleting originals past their days deletes no more after the one it's on once you save
   other days or turn the optimizer off. If Jellyfin
   stops while a file is being swapped, the next run settles it before doing anything else, even with the optimizer
