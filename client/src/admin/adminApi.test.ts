@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { JellyfinApiClient } from '../compat/jellyfin';
-import { createAdminApi, type LumenConfig } from './adminApi';
+import { type AdminApi, createAdminApi, type LumenConfig } from './adminApi';
 
 function client(ajax: (request: { type: string; url: string; data?: string }) => Promise<unknown>) {
   return {
@@ -62,7 +62,7 @@ describe('getLibraries', () => {
 });
 
 describe('getOptimizePreview', () => {
-  const asked = async (...args: [string?, string[]?, string?]): Promise<unknown> => {
+  const asked = async (...args: Parameters<AdminApi['getOptimizePreview']>): Promise<unknown> => {
     const jellyfin = client(async () => ({ State: 'Ready' }));
     const getUrl = vi.spyOn(jellyfin, 'getUrl');
     await createAdminApi(jellyfin).getOptimizePreview(...args);
@@ -78,6 +78,14 @@ describe('getOptimizePreview', () => {
       codec: 'hevc',
       libraries: 'a',
       quality: 'highest',
+    });
+    // 0 is a choice (any rate), not an absent one.
+    expect(await asked('hevc', ['a'], 'standard', { hd: 0, uhd: 25 })).toEqual({
+      codec: 'hevc',
+      libraries: 'a',
+      quality: 'standard',
+      hdMbps: 0,
+      uhdMbps: 25,
     });
     expect(await asked()).toBeUndefined();
   });

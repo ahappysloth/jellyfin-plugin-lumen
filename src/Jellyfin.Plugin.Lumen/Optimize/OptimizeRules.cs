@@ -46,6 +46,9 @@ public enum OptimizeSkip
 
     /// <summary>Worth optimizing, but in none of the libraries the optimizer was given to work in.</summary>
     OtherLibrary,
+
+    /// <summary>It would shrink, but its video runs at no more than the data rate the admin set.</summary>
+    WithinLimit,
 }
 
 /// <summary>What the rules make of one file.</summary>
@@ -113,6 +116,26 @@ public static class OptimizeRules
     };
 
     public static double Floor(string codec) => codec == OptimizeSettings.H264 ? H264Floor : HevcFloor;
+
+    /// <summary>
+    /// Whether a file's video runs at no more than the rate the settings leave alone: the video's own, so a film isn't
+    /// picked for its big soundtracks, which are copied as they are. A file that lacks what this reads isn't.
+    /// </summary>
+    public static bool WithinLimit(StorageFile file, OptimizeSettings settings)
+    {
+        if (file.Size is not { } size || file.Seconds is not { } seconds || seconds <= 0)
+        {
+            return false;
+        }
+
+        var limit = StorageClassifier.Resolution(file.Width, file.Height) switch
+        {
+            StorageClassifier.Uhd4K => settings.UhdMbps,
+            StorageClassifier.Hd1080 => settings.HdMbps,
+            _ => settings.HdMbps / 2.0,
+        };
+        return limit > 0 && (size - Audio(size, seconds, file.AudioBitrate)) * 8 / seconds <= limit * 1_000_000;
+    }
 
     /// <summary>How efficient a codec is, as ffprobe names it: 0 older codecs (MPEG-2, VC-1, MPEG-4), 1 H.264, 2 HEVC
     /// and VP9, 3 AV1.</summary>
@@ -268,8 +291,7 @@ public static class OptimizeRules
     /// </summary>
     private static long Estimate(long size, double seconds, double pixels, long? audioBitrate, int rank, string codec, string quality, double floor)
     {
-        // Audio that reports no bitrate is taken as none: the video then looks bigger, and so does the estimate's floor.
-        var other = Math.Min((long)((audioBitrate ?? 0) * seconds / 8), size / 2);
+        var other = Audio(size, seconds, audioBitrate);
         var video = size - other;
 
         // Both the share and the least go up with the quality, or a small film would promise the same saving at each one.
@@ -277,5 +299,13 @@ public static class OptimizeRules
         var least = floor * Bigger(quality) * pixels * seconds / 8;
         var estimated = other + (long)Math.Max(video * ratio, Math.Min(least, video));
         return Math.Min(estimated, size);
+    }
+
+    /// <summary>About how much of a file is audio. One that reports no bitrate is taken to have none: the video then
+    /// looks bigger. A bitrate that can't be right, being more than the file holds, is taken as half of it.</summary>
+    private static long Audio(long size, double seconds, long? bitrate)
+    {
+        var audio = (long)((bitrate ?? 0) * seconds / 8);
+        return audio < size ? audio : size / 2;
     }
 }

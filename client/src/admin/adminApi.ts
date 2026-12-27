@@ -44,6 +44,10 @@ export interface LumenConfig {
   OptimizeEncoder?: string;
   /** 'standard', 'higher' or 'highest'. */
   OptimizeQuality?: string;
+  /** The rate 1080p video must be over to be optimized, in Mbps (half of it for 720p and smaller); 0 for any. */
+  OptimizeHdMbps?: number;
+  /** The same for 4K. */
+  OptimizeUhdMbps?: number;
   /** Days an original is kept after its file is optimized; 0 keeps it until an admin deletes it. */
   OptimizeOriginalsDays?: number;
   /** "library" (in place of the originals) or "folder". */
@@ -280,6 +284,12 @@ export interface OptimizeResult {
   CanRedo?: boolean;
 }
 
+/** The data rates (Mbps) video must be over for the optimizer to pick a file; 0 for any. */
+export interface OptimizeLimits {
+  hd: number;
+  uhd: number;
+}
+
 /** What the optimizer is doing and has done (OptimizeStatusDto). */
 export interface OptimizeStatus {
   Running: boolean;
@@ -429,7 +439,12 @@ export interface AdminApi {
   refreshStorage(): Promise<StorageStatus>;
   /** What optimizing to a codec (the saved one when absent) would save. Read-only; starts a storage scan if needed. */
   /** With `libraries`, the preview is for those rather than the saved ones; for every library when it's empty. */
-  getOptimizePreview(codec?: string, libraries?: string[], quality?: string): Promise<OptimizePreviewStatus>;
+  getOptimizePreview(
+    codec?: string,
+    libraries?: string[],
+    quality?: string,
+    limits?: OptimizeLimits,
+  ): Promise<OptimizePreviewStatus>;
   /** The status; with `all`, every result that can still be undone is listed, not only the latest. */
   getOptimizeStatus(all?: boolean): Promise<OptimizeStatus>;
   /** Starts a run now (refused until the optimizer is turned on and saved). */
@@ -607,13 +622,14 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
         url: client.getUrl('Lumen/Admin/Storage/Refresh'),
         dataType: 'json',
       })) as StorageStatus,
-    getOptimizePreview: (codec, libraries, quality) =>
+    getOptimizePreview: (codec, libraries, quality, limits) =>
       getJson(
         'Lumen/Admin/Optimize/Preview',
-        codec || libraries || quality
+        codec || libraries || quality || limits
           ? {
               ...(codec ? { codec } : {}),
               ...(quality ? { quality } : {}),
+              ...(limits ? { hdMbps: limits.hd, uhdMbps: limits.uhd } : {}),
               ...(libraries ? { libraries: libraries.join(',') || NO_LIBRARIES } : {}),
             }
           : undefined,

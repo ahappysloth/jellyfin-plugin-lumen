@@ -7,13 +7,14 @@ import type {
   LumenConfig,
   Option,
   OptimizeAction,
+  OptimizeLimits,
   OptimizePreview,
   OptimizePreviewStatus,
   OptimizeResult,
   OptimizeStatus,
 } from './adminApi';
 import { libraryKey, libraryKeys } from './configModel';
-import { Card, Field, inputValue, Switch } from './controls';
+import { Card, Field, inputValue, NumberField, Switch } from './controls';
 import { fileCodecLabel, formatBitrate, formatBytes, formatFiles, resolutionLabel } from './storageFormat';
 
 /** How often the card asks again while a scan or a run is under way. */
@@ -40,6 +41,7 @@ export function optimizeSettings(config: LumenConfig): {
   codec: Codec;
   encoder: Encoder;
   quality: Quality;
+  limits: OptimizeLimits;
   days: number;
   location: Location;
   folder: string;
@@ -53,6 +55,10 @@ export function optimizeSettings(config: LumenConfig): {
         ? config.OptimizeEncoder
         : 'auto',
     quality: qualityOf(config.OptimizeQuality),
+    limits: {
+      hd: mbps(config.OptimizeHdMbps ?? RECOMMENDED.hd),
+      uhd: mbps(config.OptimizeUhdMbps ?? RECOMMENDED.uhd),
+    },
     days: Math.max(0, config.OptimizeOriginalsDays ?? 0),
     location: locationOf(config.OptimizeLocation ?? 'library'),
     folder: config.OptimizeFolder ?? '',
@@ -62,6 +68,15 @@ export function optimizeSettings(config: LumenConfig): {
 
 function qualityOf(value: string | undefined): Quality {
   return value === 'higher' || value === 'highest' ? value : 'standard';
+}
+
+const RECOMMENDED: OptimizeLimits = { hd: 8, uhd: 16 };
+
+/** The highest data rate the server takes (OptimizeSettings.MaxMbps). */
+const MAX_MBPS = 200;
+
+function mbps(value: number): number {
+  return Math.min(MAX_MBPS, Math.max(0, Math.trunc(value)));
 }
 
 function locationOf(value: string): Location {
@@ -171,6 +186,42 @@ function qualityHint({
     .join(' ');
 }
 
+type Pick = 'recommended' | 'biggest' | 'more' | 'any' | 'custom';
+
+const PICKS: Record<Exclude<Pick, 'custom'>, OptimizeLimits> = {
+  recommended: RECOMMENDED,
+  biggest: { hd: 12, uhd: 25 },
+  more: { hd: 5, uhd: 10 },
+  any: { hd: 0, uhd: 0 },
+};
+
+const PICK_OPTIONS: { value: Pick; label: string }[] = [
+  { value: 'recommended', label: 'Recommended: large files' },
+  { value: 'biggest', label: 'Only the largest files' },
+  { value: 'more', label: 'Medium and large files' },
+  { value: 'any', label: 'Any file that would shrink' },
+  { value: 'custom', label: 'Custom…' },
+];
+
+function pickOf({ hd, uhd }: OptimizeLimits): Pick {
+  const found = Object.entries(PICKS).find(([, limits]) => limits.hd === hd && limits.uhd === uhd);
+  return found ? (found[0] as Pick) : 'custom';
+}
+
+const PICK_HINTS: Record<Pick, string> = {
+  recommended: 'Smaller files already stream well, and re-encoding them costs detail for little space.',
+  biggest: 'Fewer files are touched, and each one saves the most.',
+  more: 'Saves more space, and takes longer.',
+  any: 'Saves the most space, takes the longest, and costs some detail even in files that are already small.',
+  custom: 'You choose the data rate a video must be over.',
+};
+
+function pickHint(pick: Pick, { hd, uhd }: OptimizeLimits): string {
+  // Custom's own fields say the numbers.
+  if (pick === 'custom' || pick === 'any') return PICK_HINTS[pick];
+  return `Video over ${formatNumber(hd)} Mbps at 1080p, ${formatNumber(uhd)} at 4K, or ${formatNumber(hd / 2)} at 720p and smaller. ${PICK_HINTS[pick]}`;
+}
+
 const CODEC_HINTS: Record<Codec, string> = {
   hevc: 'H.264 and older video is re-encoded. Most devices from the last few years play HEVC; Jellyfin converts it for the rest.',
   h264: 'Only older formats (MPEG-2, MPEG-4, VC-1) are re-encoded. Everything plays H.264.',
@@ -212,6 +263,8 @@ export function skipLabel(reason: string, codec: string): string {
       return 'Already optimized';
     case 'Undone':
       return 'Put back by you';
+    case 'WithinLimit':
+      return 'Not over the data rate chosen under Files to optimize';
     case 'OtherLibrary':
       return 'In a library that isn’t turned on below';
     default:
@@ -363,6 +416,7 @@ export function OptimizeSettings({
   update,
   busy,
   confirm,
+  revision,
   pollMs = POLL_MS,
   startWatchMs = START_WATCH_MS,
 }: {
@@ -378,6 +432,8 @@ export function OptimizeSettings({
   /** A save or reset is in flight. */
   busy: boolean;
   confirm: (message: string) => boolean;
+  /** Changes when Discard puts the settings back: what's open starts again from them. */
+  revision?: number;
   pollMs?: number;
   startWatchMs?: number;
 }) {
@@ -386,15 +442,21 @@ export function OptimizeSettings({
   const rootRef = useRef<HTMLDivElement>(null);
   // Asked for the libraries turned on now, saved or not, as it is for the format and quality: what's shown is what saving would do.
   const chosen = settings.libraries.join(',');
+  const picked = `${settings.quality}|${settings.limits.hd}|${settings.limits.uhd}`;
   const preview = usePolled<AskedPreview>(
     rootRef,
     async () => ({
-      ...(await api.getOptimizePreview(settings.codec, settings.libraries, settings.quality)),
+      ...(await api.getOptimizePreview(
+        settings.codec,
+        settings.libraries,
+        settings.quality,
+        settings.limits,
+      )),
       asked: chosen,
-      quality: settings.quality,
+      picked,
     }),
     (p) => p.State === 'Computing',
-    `${settings.codec}|${settings.quality}|${chosen}`,
+    `${settings.codec}|${picked}|${chosen}`,
     pollMs,
   );
   // Written as the server stores them, so a choice put back as it was is the saved one again.
@@ -416,9 +478,9 @@ export function OptimizeSettings({
   const gone = librariesFailed
     ? []
     : settings.libraries.filter((key) => !libraries.some((l) => libraryKey(l.id) === key));
-  // What each library would save, for its row. Only once the answer is for the format and quality picked now.
+  // What each library would save, for its row. Only once the answer is for the format, quality and data rates picked now.
   const answered =
-    preview.value?.Preview?.Codec === settings.codec && preview.value.quality === settings.quality
+    preview.value?.Preview?.Codec === settings.codec && preview.value.picked === picked
       ? preview.value
       : null;
   const savings = new Map((answered?.Preview?.Libraries ?? []).map((l) => [libraryKey(l.Id), l.Candidates]));
@@ -472,6 +534,8 @@ export function OptimizeSettings({
         // asked for while the action was under way.
         if (showingAll.current) activity.reload();
         else activity.set(result.status);
+        // A file put back, or to be tried again, counts in what's left to save.
+        preview.reload();
       }
     } catch {
       setProblems(['Jellyfin didn’t answer. Try again in a moment.']);
@@ -772,6 +836,7 @@ export function OptimizeSettings({
                 onChange={(v) => update({ OptimizeQuality: v })}
               />
             </Field>
+            <FilesToOptimize key={revision} limits={settings.limits} update={update} />
             <Field
               label="Originals"
               hint={
@@ -1237,7 +1302,7 @@ function Running({ status }: { status: OptimizeStatus }) {
 }
 
 /** A preview with the libraries it was asked for: the answer itself doesn't say. */
-type AskedPreview = OptimizePreviewStatus & { asked: string; quality: string };
+type AskedPreview = OptimizePreviewStatus & { asked: string; picked: string };
 
 function Preview({
   status,
@@ -1285,6 +1350,56 @@ function Preview({
   );
 }
 
+/** Which files a run picks, by their data rate: a choice of a few, or the admin's own numbers. */
+function FilesToOptimize({
+  limits,
+  update,
+}: {
+  limits: OptimizeLimits;
+  update: (patch: Partial<LumenConfig>) => void;
+}) {
+  // Custom stays open while its numbers happen to be another choice's: they are when it's first picked, and can be
+  // for a moment while one is typed.
+  const [custom, setCustom] = useState(pickOf(limits) === 'custom');
+  const pick = custom ? 'custom' : pickOf(limits);
+  return (
+    <>
+      <Field label="Files to optimize" hint={pickHint(pick, limits)}>
+        <Dropdown
+          label="Files to optimize"
+          hideLabel
+          value={pick}
+          options={PICK_OPTIONS}
+          onChange={(v) => {
+            setCustom(v === 'custom');
+            if (v !== 'custom') update({ OptimizeHdMbps: PICKS[v].hd, OptimizeUhdMbps: PICKS[v].uhd });
+          }}
+        />
+      </Field>
+      {pick === 'custom' && (
+        <>
+          <NumberField
+            label="1080p: over this many Mbps"
+            hint="720p and smaller go by half of it. 0 is any file that would shrink."
+            min={0}
+            max={MAX_MBPS}
+            value={limits.hd}
+            onChange={(v) => update({ OptimizeHdMbps: mbps(v) })}
+          />
+          <NumberField
+            label="4K: over this many Mbps"
+            hint="Most 4K is HDR or already HEVC, and is left alone whatever this says."
+            min={0}
+            max={MAX_MBPS}
+            value={limits.uhd}
+            onChange={(v) => update({ OptimizeUhdMbps: mbps(v) })}
+          />
+        </>
+      )}
+    </>
+  );
+}
+
 function PreviewNumbers({ preview, chosen }: { preview: OptimizePreview; chosen: string }) {
   const { Candidates: all } = preview;
   // The total is of the libraries turned on, so only those are listed under it: each library's own row below says
@@ -1299,7 +1414,9 @@ function PreviewNumbers({ preview, chosen }: { preview: OptimizePreview; chosen:
         <p class="lmna-empty">
           {preview.Skipped.some((s) => s.Reason === 'OtherLibrary' && s.Files > 0)
             ? 'Nothing to optimize in the libraries turned on.'
-            : 'Nothing to optimize: every video is already small for what it is.'}
+            : preview.Skipped.some((s) => s.Reason === 'WithinLimit' && s.Files > 0)
+              ? 'Nothing to optimize over the data rate chosen under Files to optimize.'
+              : 'Nothing to optimize: every video is already small for what it is.'}
         </p>
         <Skipped preview={preview} />
       </>

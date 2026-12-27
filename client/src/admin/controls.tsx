@@ -98,13 +98,14 @@ export function Switch({
 
 export function NumberField(props: {
   label: string;
+  hint?: string;
   value: number;
   min: number;
   max: number;
   onChange: (value: number) => void;
 }) {
   return (
-    <Field label={props.label}>
+    <Field label={props.label} hint={props.hint}>
       <input
         type="number"
         min={props.min}

@@ -17,7 +17,10 @@ namespace Jellyfin.Plugin.Lumen.Optimize;
 /// a run takes up: Undo, deleting originals and putting an interrupted job right go by what was done, wherever.</param>
 /// <param name="Quality">How much of the picture is kept: <see cref="Standard"/>, <see cref="Higher"/> or
 /// <see cref="Highest"/>.</param>
-public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder, int OriginalsDays, string Location, string? Folder, string Libraries = "", string Quality = OptimizeSettings.Standard)
+/// <param name="HdMbps">The rate 1080p video must be over for a run to pick the file, in Mbps (half of it for 720p and
+/// smaller); 0 for any rate. See <see cref="OptimizeRules.WithinLimit"/>.</param>
+/// <param name="UhdMbps">The same for 4K.</param>
+public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder, int OriginalsDays, string Location, string? Folder, string Libraries = "", string Quality = OptimizeSettings.Standard, int HdMbps = OptimizeSettings.DefaultHdMbps, int UhdMbps = OptimizeSettings.DefaultUhdMbps)
 {
     public const string Hevc = "hevc";
     public const string H264 = "h264";
@@ -39,17 +42,31 @@ public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder
     /// <summary>What an admin is told when a quality is none of the choices.</summary>
     public const string UnknownQuality = "The quality must be Standard, Higher or Highest.";
 
+    /// <summary>What an admin is told when a data rate is out of range.</summary>
+    public const string UnknownMbps = "The data rates must be whole numbers between 0 and 200 Mbps.";
+
     /// <summary>What an admin is told when the stored place for optimized files is none this version knows.</summary>
     public const string UnknownLocation = "The saved choice of where optimized files go isn't one this version of Lumen knows. Choose it again on the Optimize tab and save.";
 
     /// <summary>The longest a replaced original can be set to stay before it's deleted.</summary>
     public const int MaxOriginalsDays = 365;
 
+    /// <summary>About what streaming services send at most: under it a file already plays well nearly anywhere, and
+    /// a re-encode costs detail for little space.</summary>
+    public const int DefaultHdMbps = 8;
+
+    public const int DefaultUhdMbps = 16;
+
+    /// <summary>More than a Blu-ray disc holds, so nothing is ruled out by it.</summary>
+    public const int MaxMbps = 200;
+
     public static bool IsCodec(string? value) => value is Hevc or H264;
 
     public static bool IsEncoder(string? value) => value is EncoderAuto or EncoderHardware or EncoderSoftware;
 
     public static bool IsQuality(string? value) => value is Standard or Higher or Highest;
+
+    public static bool IsMbps(int value) => value is >= 0 and <= MaxMbps;
 
     public static bool IsLocation(string? value) => value is InLibrary or InFolder;
 
@@ -64,7 +81,9 @@ public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder
         config.OptimizeLocation ?? InLibrary,
         string.IsNullOrWhiteSpace(config.OptimizeFolder) ? null : config.OptimizeFolder.Trim(),
         LibrariesOf(config.OptimizeLibraries),
-        IsQuality(config.OptimizeQuality) ? config.OptimizeQuality : Standard);
+        IsQuality(config.OptimizeQuality) ? config.OptimizeQuality : Standard,
+        Math.Clamp(config.OptimizeHdMbps, 0, MaxMbps),
+        Math.Clamp(config.OptimizeUhdMbps, 0, MaxMbps));
 
     /// <summary>The library ids among <paramref name="ids"/>, each once, in one order, as one string. What isn't an
     /// id is left out: it names no library.</summary>

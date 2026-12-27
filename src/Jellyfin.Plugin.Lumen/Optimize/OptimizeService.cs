@@ -894,7 +894,7 @@ public sealed class OptimizeService
         // night.
         var cutShort = CutShort();
         var again = Newest().Where(pair => pair.Value is { State: OptimizeState.Undone, Retry: true }).ToDictionary(pair => pair.Key, pair => pair.Value.At, OptimizePaths.Comparer);
-        var candidates = OptimizePreview.Candidates(files, settings.Codec, settings.Quality, _journal.History(settings.Codec, settings.Quality, _time.GetUtcNow()), minSize: MinSize)
+        var candidates = OptimizePreview.Candidates(files, settings.Codec, settings.Quality, OptimizePreview.Known(_journal, settings, _time.GetUtcNow()), minSize: MinSize)
             .OrderByDescending(c => c.File.Path is { } path && again.TryGetValue(path, out var putBack) ? putBack : DateTimeOffset.MinValue)
             .ThenBy(c => c.File.Path is { } path && cutShort.TryGetValue(path, out var last) ? last : DateTimeOffset.MinValue)
             .ThenByDescending(c => c.File.Size!.Value - c.Decision.EstimatedSize)
@@ -1002,7 +1002,7 @@ public sealed class OptimizeService
 
     /// <summary>
     /// Why a run under way goes no further, or null while it may: the optimizer was turned off, or what it's to do
-    /// (the format, the quality, how it's encoded, where optimized files go, which libraries it works in) was changed, and that was saved. The run chose its
+    /// (the format, the quality, how it's encoded, which data rates it leaves alone, where optimized files go, which libraries it works in) was changed, and that was saved. The run chose its
     /// files, its encoder and its folders by the settings it began with, so it doesn't carry on by them once they're
     /// no longer what the page shows. The days originals are kept don't come into it: they shape no file's optimizing.
     /// </summary>

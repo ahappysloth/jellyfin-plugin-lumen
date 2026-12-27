@@ -1330,6 +1330,20 @@ describe('AdminApp tabs', () => {
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].Sections[0]!.Id).toBe('s2');
   });
 
+  it('closes Custom under Files to optimize on Discard, which puts its numbers back', async () => {
+    render(<AdminApp api={fakeApi()} />);
+    await screen.findByText('Genre rows');
+    fireEvent.click(tab('Optimize'));
+    fireEvent.click(await screen.findByRole('button', { name: /^Files to optimize/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Custom…' }));
+    fireEvent.input(screen.getByRole('spinbutton', { name: /^1080p/ }), { target: { value: '9' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+
+    expect(screen.queryByRole('spinbutton', { name: /^1080p/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Files to optimize/ })).toHaveTextContent('Recommended');
+  });
+
   it("saves the optimizer's settings from the Optimize tab, and says where unsaved ones are", async () => {
     const movies = 'aaaaaaaa-0000-0000-0000-000000000001';
     const api = fakeApi({ getLibraries: vi.fn(async () => [{ id: movies, name: 'Movies' }]) });
@@ -1339,7 +1353,9 @@ describe('AdminApp tabs', () => {
     fireEvent.click(tab('Optimize'));
     expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Optimize');
     expect(await screen.findByRole('group', { name: 'Optimize' })).toBeInTheDocument();
-    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc', [], 'standard'));
+    await waitFor(() =>
+      expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc', [], 'standard', { hd: 8, uhd: 16 }),
+    );
     fireEvent.click(screen.getByRole('switch', { name: /Optimize my library/ }));
     // The server's libraries are the ones to choose from; a library turned on is an optimizer setting like the rest.
     fireEvent.click(
@@ -1349,6 +1365,8 @@ describe('AdminApp tabs', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /^Quality/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Higher' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Files to optimize/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Only the largest files' }));
 
     // The changes are on this tab: the bar doesn't send the admin to another.
     expect(screen.getByRole('status')).toHaveTextContent(/^Unsaved changes$/);
@@ -1362,6 +1380,10 @@ describe('AdminApp tabs', () => {
     await waitFor(() => expect(api.saveConfig).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].OptimizeEnabled).toBe(true);
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].OptimizeQuality).toBe('higher');
+    expect(vi.mocked(api.saveConfig).mock.calls[0]![0]).toMatchObject({
+      OptimizeHdMbps: 12,
+      OptimizeUhdMbps: 25,
+    });
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].OptimizeLibraries).toEqual([movies.replace(/-/g, '')]);
     // Nothing is started by saving: a run is the nightly task's, or Start's.
     expect(api.startOptimize).not.toHaveBeenCalled();

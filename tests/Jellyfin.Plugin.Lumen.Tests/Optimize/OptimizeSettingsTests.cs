@@ -1,3 +1,5 @@
+using System.Xml;
+using System.Xml.Serialization;
 using Jellyfin.Plugin.Lumen.Configuration;
 using Jellyfin.Plugin.Lumen.Optimize;
 using Xunit;
@@ -15,6 +17,20 @@ public class OptimizeSettingsTests
     }
 
     [Fact]
+    public void AConfigurationSavedBeforeThereWereDataRates_GetsTheDefaults()
+    {
+        var xml = new XmlSerializer(typeof(PluginConfiguration));
+        using var before = XmlReader.Create(new StringReader("<PluginConfiguration><OptimizeEnabled>true</OptimizeEnabled></PluginConfiguration>"));
+        using var chosen = XmlReader.Create(new StringReader("<PluginConfiguration><OptimizeHdMbps>0</OptimizeHdMbps><OptimizeUhdMbps>25</OptimizeUhdMbps></PluginConfiguration>"));
+
+        var old = OptimizeSettings.From((PluginConfiguration)xml.Deserialize(before)!);
+        var own = OptimizeSettings.From((PluginConfiguration)xml.Deserialize(chosen)!);
+
+        Assert.Equal((8, 16), (old.HdMbps, old.UhdMbps));
+        Assert.Equal((0, 25), (own.HdMbps, own.UhdMbps));
+    }
+
+    [Fact]
     public void AStoredValueThatIsNoLongerAChoice_FallsBackToTheDefault()
     {
         var settings = OptimizeSettings.From(new PluginConfiguration
@@ -22,11 +38,13 @@ public class OptimizeSettingsTests
             OptimizeCodec = "vp9",
             OptimizeEncoder = "magic",
             OptimizeQuality = "perfect",
+            OptimizeHdMbps = -1,
+            OptimizeUhdMbps = 5000,
             OptimizeOriginalsDays = 9999,
             OptimizeFolder = "  ",
         });
 
-        Assert.Equal(new OptimizeSettings(false, "hevc", "auto", OptimizeSettings.MaxOriginalsDays, "library", null), settings);
+        Assert.Equal(new OptimizeSettings(false, "hevc", "auto", OptimizeSettings.MaxOriginalsDays, "library", null, HdMbps: 0, UhdMbps: OptimizeSettings.MaxMbps), settings);
     }
 
     [Fact]
@@ -106,6 +124,9 @@ public class OptimizeSettingsTests
         Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeCodec = "av1" }), e => e == "Optimize to HEVC or H.264.");
         Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeEncoder = "gpu" }), e => e.Contains("encoding method", StringComparison.Ordinal));
         Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeQuality = "perfect" }), e => e == "The quality must be Standard, Higher or Highest.");
+        Assert.Contains(OptimizeSettings.UnknownMbps, validator.Validate(new PluginConfiguration { OptimizeHdMbps = -1 }));
+        Assert.Contains(OptimizeSettings.UnknownMbps, validator.Validate(new PluginConfiguration { OptimizeUhdMbps = 201 }));
+        Assert.DoesNotContain(OptimizeSettings.UnknownMbps, validator.Validate(new PluginConfiguration { OptimizeHdMbps = 0, OptimizeUhdMbps = 200 }));
         Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeOriginalsDays = -1 }), e => e.Contains("Days to keep originals", StringComparison.Ordinal));
         Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeLocation = "elsewhere" }), e => e.Contains("in the library or in another folder", StringComparison.Ordinal));
         Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeLocation = "folder" }), e => e.StartsWith("Choose the folder", StringComparison.Ordinal));

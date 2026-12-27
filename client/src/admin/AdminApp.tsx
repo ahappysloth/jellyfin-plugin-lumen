@@ -255,6 +255,8 @@ export function AdminApp({
       OptimizeCodec: config.OptimizeCodec,
       OptimizeEncoder: config.OptimizeEncoder,
       OptimizeQuality: config.OptimizeQuality,
+      OptimizeHdMbps: config.OptimizeHdMbps,
+      OptimizeUhdMbps: config.OptimizeUhdMbps,
       OptimizeOriginalsDays: config.OptimizeOriginalsDays,
       OptimizeLocation: config.OptimizeLocation,
       OptimizeFolder: config.OptimizeFolder,
@@ -494,6 +496,7 @@ export function AdminApp({
             update={update}
             busy={busy}
             confirm={confirm}
+            revision={revision}
           />
         )}
       </div>

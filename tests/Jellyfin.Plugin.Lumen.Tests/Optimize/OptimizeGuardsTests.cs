@@ -771,8 +771,10 @@ public sealed class OptimizeGuardsTests : IDisposable
     [InlineData("codec")]
     [InlineData("encoder")]
     [InlineData("quality")]
+    [InlineData("1080p rate")]
+    [InlineData("4K rate")]
     [InlineData("folder")]
-    public async Task AnotherFormat_Encoder_Quality_OrFolderMidRun_EndsTheRunBeforeTheNextFile(string changed)
+    public async Task AnotherFormat_Encoder_Quality_Rate_OrFolderMidRun_EndsTheRunBeforeTheNextFile(string changed)
     {
         _h.Film("Heat (1995)", 2000);
         var second = _h.Film("Ronin (1998)");
@@ -785,6 +787,8 @@ public sealed class OptimizeGuardsTests : IDisposable
             OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen,
             OptimizeCodec = changed == "codec" ? OptimizeSettings.H264 : began.OptimizeCodec,
             OptimizeQuality = changed == "quality" ? OptimizeSettings.Highest : began.OptimizeQuality,
+            OptimizeHdMbps = changed == "1080p rate" ? 5 : began.OptimizeHdMbps,
+            OptimizeUhdMbps = changed == "4K rate" ? 5 : began.OptimizeUhdMbps,
             OptimizeEncoder = changed == "encoder" ? OptimizeSettings.EncoderSoftware : began.OptimizeEncoder,
             OptimizeLocation = OptimizeSettings.InFolder,
             OptimizeFolder = changed == "folder" ? Path.Combine(_h.Library.Base, "Two") : began.OptimizeFolder,
