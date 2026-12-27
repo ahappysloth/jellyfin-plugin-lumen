@@ -616,6 +616,296 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
     }
 
+    // Making a file again at another quality.
+    [Fact]
+    public async Task Redo_WaitsUntilJellyfinSeesTheOriginalIsBack_ThenMakesThatFileFirst_AtTheQualitySavedNow()
+    {
+        var (film, record) = await OptimizedThenSetToHighestAsync();
+        var bigger = _h.Film("Ronin (1998)", size: 3000);
+        Assert.True(Assert.Single(_h.Service.Status().Recent).CanRedo);
+
+        Assert.Equal((true, null), await RedoAsync(record.Id));
+
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.Equal((OptimizeState.Undone, true), (_h.Journal.All().Single().State, _h.Journal.All().Single().Retry));
+
+        // Jellyfin still describes the optimized file, as it does for a minute or so.
+        Describe(film, 400, "hevc");
+        var run = _h.Service.RunAsync(_progress, CancellationToken.None);
+        await Until(() => _h.Service.Status().Message is not null);
+        Assert.Equal("Waiting for Jellyfin to notice that the original of Heat (1995) is back", _h.Service.Status().Message);
+        _h.Time.Advance(TimeSpan.FromSeconds(30));
+        await Task.Delay(50);
+        Assert.Single(_h.Tools.Encodes);
+
+        // Its size comes first, and what's in it a moment later.
+        _h.Host.Sizes[film.Path!] = 1000;
+        Describe(film, 1000, "hevc");
+        var looks = 0;
+        _h.Host.DuringSizeOf = () =>
+        {
+            if (++looks == 3)
+            {
+                Describe(film, 1000, "h264");
+            }
+        };
+        await Finish(run);
+
+        Assert.Equal([record.Source, bigger.Path!], _h.Journal.All().Where(r => r.State == OptimizeState.Done).Select(r => r.Source));
+        Assert.All(_h.Tools.EncodeArguments.Skip(1), a => Assert.Contains("-crf 20", a, StringComparison.Ordinal));
+        Assert.Equal("2 files optimized.", _h.Service.Status().Message);
+        Assert.All(_h.Service.Status().Recent, r => Assert.False(r.CanRedo));
+    }
+
+    [Fact]
+    public async Task Redo_IsLeftForTheNextRun_WhenJellyfinDoesNotSeeTheOriginalInTime()
+    {
+        var (film, record) = await OptimizedThenSetToHighestAsync();
+        _h.Film("Ronin (1998)");
+        Assert.Null((await RedoAsync(record.Id)).Problem);
+        Describe(film, 400, "hevc");
+        var from = _h.Time.GetUtcNow();
+        var waited = TimeSpan.Zero;
+        _h.Tools.DuringEncode = () => waited = _h.Time.GetUtcNow() - from;
+
+        await Finish(_h.Service.RunAsync(_progress, CancellationToken.None));
+
+        Assert.True(waited >= OptimizeService.BackWithin, $"{waited}");
+        Assert.Equal("1 file optimized. Jellyfin hasn't noticed yet that the original of Heat (1995) is back, so it's left for the next run.", _h.Service.Status().Message);
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+
+        // That run waits for nothing: the Undo is long past.
+        Describe(film, 1000, "h264");
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)'N', TempLibrary.First(film.Path!));
+        Assert.Equal(OptimizeSettings.Highest, _h.Journal.All()[^1].Quality);
+    }
+
+    [Theory]
+    [InlineData("stopped")]
+    [InlineData("turned off")]
+    public async Task ARunWaitingForAnOriginalToBeSeen_CanBeEnded(string how)
+    {
+        var (film, record) = await OptimizedThenSetToHighestAsync();
+        Assert.Null((await RedoAsync(record.Id)).Problem);
+        Describe(film, 400, "hevc");
+        using var stop = new CancellationTokenSource();
+        var run = _h.Service.RunAsync(_progress, stop.Token);
+        await Until(() => _h.Service.Status().Message is not null);
+
+        if (how == "stopped")
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        }
+        else
+        {
+            _h.Config = new PluginConfiguration();
+            _h.Time.Advance(TimeSpan.FromSeconds(10));
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.False(_h.Service.Status().Running);
+        Assert.StartsWith(how == "stopped" ? "Stopped." : "The optimizer was turned off, so the run stopped.", _h.Service.Status().Message, StringComparison.Ordinal);
+        Assert.Equal((byte)'O', TempLibrary.First(film.Path!));
+        Assert.True(_h.Journal.All().Single().Retry);
+    }
+
+    [Fact]
+    public async Task ARunWaitingForAnOriginalToBeSeen_IsNotHeldUpLonger_ByAClockPutBack()
+    {
+        var (film, record) = await OptimizedThenSetToHighestAsync();
+        Assert.Null((await RedoAsync(record.Id)).Problem);
+        Describe(film, 400, "hevc");
+        _h.Journal.Save(_h.Journal.All().Single() with { At = _h.Time.GetUtcNow().AddHours(3) });
+        var from = _h.Time.GetUtcNow();
+
+        await Finish(_h.Service.RunAsync(_progress, CancellationToken.None));
+
+        Assert.True(_h.Time.GetUtcNow() - from < TimeSpan.FromHours(1));
+    }
+
+    [Theory]
+    [InlineData(600L, false)]
+    [InlineData(599L, true)]
+    public async Task Redo_NeedsRoomForTheNewFile_CountingWhatTheOptimizedOneFrees(long room, bool refused)
+    {
+        var (film, record) = await OptimizedThenSetToHighestAsync();
+        _h.Runner.DiskSpace = _ => (OptimizeRunner.LeastReserve + room, 1000);
+
+        var (_, problem) = await RedoAsync(record.Id);
+
+        Assert.Equal(refused, problem?.Contains("free space", StringComparison.Ordinal) ?? false);
+        Assert.Equal((byte)(refused ? 'N' : 'O'), TempLibrary.First(film.Path!));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARedoWhoseUndoWasCutOff_IsStillMadeAgain_UnlessPlainUndoFinishesIt(bool redo)
+    {
+        var (film, record) = await OptimizedThenSetToHighestAsync();
+        Assert.Null((await RedoAsync(record.Id)).Problem);
+
+        // As the history stood while the files were being moved.
+        var begun = _h.Journal.Saves.Last(r => r.Undoing);
+        Assert.True(begun.Retry);
+        _h.Journal.Save(begun);
+        if (!redo)
+        {
+            Assert.Null(_h.Service.Undo(record.Id).Problem);
+        }
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal((byte)(redo ? 'N' : 'O'), TempLibrary.First(film.Path!));
+    }
+
+    [Theory]
+    [InlineData("off", "Turn the optimizer on")]
+    [InlineData("quality", "already made at the quality")]
+    [InlineData("codec", "format has been changed")]
+    [InlineData("folder", "another folder")]
+    [InlineData("library", "library isn't turned on")]
+    [InlineData("deleted", "original is still kept")]
+    [InlineData("undone", "original is still kept")]
+    [InlineData("newer", "newer result")]
+    [InlineData("running", "Stop the optimizer")]
+    public async Task Redo_IsRefused_WithNothingMoved_WhereARunWouldLeaveTheFileAlone(string why, string says)
+    {
+        var (film, record) = await OptimizedThenSetToHighestAsync();
+        switch (why)
+        {
+            case "off":
+                _h.Config.OptimizeEnabled = false;
+                break;
+            case "quality":
+                _h.Config.OptimizeQuality = OptimizeSettings.Standard;
+                break;
+            case "codec":
+                _h.Config.OptimizeCodec = OptimizeSettings.H264;
+                break;
+            case "folder":
+                _h.Config.OptimizeLocation = OptimizeSettings.InFolder;
+                break;
+            case "library":
+                _h.Config.OptimizeLibraries = [OptimizeTestData.Shows.ToString("N")];
+                break;
+            case "deleted":
+                Assert.Equal(1, _h.Service.DeleteOriginals(null)!.Deleted);
+                break;
+            case "undone":
+                Assert.Null(_h.Service.Undo(record.Id).Problem);
+                break;
+            case "newer":
+                _h.Journal.Save(record with { Id = "later", State = OptimizeState.Failed, Original = null });
+                break;
+            case "running":
+                Assert.True(_h.Activity.TryBegin());
+                break;
+        }
+
+        var before = (TempLibrary.First(film.Path!), _h.Journal.Find(record.Id));
+
+        Assert.Equal(why == "running", _h.Service.Status().Recent.Single(r => r.Id == record.Id).CanRedo);
+        var (found, problem) = await RedoAsync(record.Id);
+
+        Assert.True(found);
+        Assert.Contains(says, problem, StringComparison.Ordinal);
+
+        // A run is what deletes originals for their age, and this one was just asked for: it's left alone for some days.
+        var after = _h.Journal.Find(record.Id)!;
+        Assert.Equal(why == "running", after.OriginalDueAt > _h.Time.GetUtcNow());
+        Assert.Equal(before, (TempLibrary.First(film.Path!), after with { OriginalDueAt = before.Item2!.OriginalDueAt }));
+    }
+
+    [Theory]
+    [InlineData(null, "no graphics-card encoding set up")]
+    [InlineData("nvenc", "couldn't encode HEVC in a test")]
+    public async Task Redo_IsRefused_WithNothingMoved_WithNoEncoderToMakeItWith(string? acceleration, string says)
+    {
+        var (film, record) = await OptimizedThenSetToHighestAsync();
+        _h.Config.OptimizeEncoder = OptimizeSettings.EncoderHardware;
+        _h.Host.HardwareAcceleration = acceleration;
+        _h.Tools.HardwareTestPasses = false;
+
+        var (found, problem) = await RedoAsync(record.Id);
+
+        Assert.True(found);
+        Assert.Contains(says, problem, StringComparison.Ordinal);
+        Assert.EndsWith("Nothing was changed.", problem, StringComparison.Ordinal);
+        Assert.Equal((byte)'N', TempLibrary.First(film.Path!));
+        Assert.Equal(record, _h.Journal.Find(record.Id));
+    }
+
+    [Fact]
+    public async Task Redo_WhileARunIsJustEnding_StillKeepsTheOriginal()
+    {
+        var (film, record) = await OptimizedThenSetToHighestAsync();
+        Assert.True(_h.Activity.TryBegin());
+
+        // The run is still going when Redo looks first, and over once the files are free.
+        Task<(bool Found, string? Problem)> press;
+        using (var held = new ManualResetEventSlim())
+        using (var free = new ManualResetEventSlim())
+        {
+            var holder = Task.Run(() =>
+            {
+                lock (OptimizeFiles.Gate)
+                {
+                    held.Set();
+                    free.Wait(TimeSpan.FromSeconds(10));
+                }
+            });
+            held.Wait(TimeSpan.FromSeconds(10));
+            press = Task.Run(() => RedoAsync(record.Id));
+            await Task.Delay(200);
+            _h.Activity.End(null);
+            free.Set();
+            await holder;
+        }
+
+        Assert.StartsWith("Stop the optimizer first.", (await press).Problem, StringComparison.Ordinal);
+        Assert.Equal((byte)'N', TempLibrary.First(film.Path!));
+        Assert.True(_h.Journal.Find(record.Id)!.OriginalDueAt > _h.Time.GetUtcNow());
+    }
+
+    [Fact]
+    public async Task OfSeveralToMakeAgain_TheOneAskedForLastGoesFirst()
+    {
+        var small = _h.Film();
+        var big = _h.Film("Ronin (1998)", size: 3000);
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        _h.Config.OptimizeQuality = OptimizeSettings.Highest;
+        foreach (var path in new[] { big.Path!, small.Path! })
+        {
+            _h.Time.Advance(TimeSpan.FromMinutes(1));
+            Assert.Null((await RedoAsync(_h.Journal.All().Single(r => r.Source == path).Id)).Problem);
+        }
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Equal([small.Path!, big.Path!], _h.Journal.All().Where(r => r.State == OptimizeState.Done).Select(r => r.Source));
+    }
+
+    [Fact]
+    public async Task RedoEndpoint_StartsARun_OnlyOnceTheOriginalIsBack()
+    {
+        var (_, record) = await OptimizedThenSetToHighestAsync();
+        var tasks = Substitute.For<ITaskManager>();
+        var controller = Controller(tasks);
+
+        Assert.IsType<NotFoundResult>((await controller.Redo("nope", CancellationToken.None)).Result);
+        _h.Config.OptimizeEnabled = false;
+        Assert.IsType<ConflictObjectResult>((await controller.Redo(record.Id, CancellationToken.None)).Result);
+        tasks.DidNotReceive().QueueIfNotRunning<OptimizeTask>();
+
+        _h.Config.OptimizeEnabled = true;
+        Assert.True(Assert.Single((await controller.Redo(record.Id, CancellationToken.None)).Value!.Recent).Retry);
+        tasks.Received(1).QueueIfNotRunning<OptimizeTask>();
+    }
+
     [Fact]
     public void Undo_OfAnUnknownResult_IsNotFound()
     {
@@ -2713,6 +3003,33 @@ public sealed class OptimizeServiceTests : IDisposable
         }
 
         Assert.True(condition());
+    }
+
+    private async Task<(StorageFile Film, OptimizeRecord Record)> OptimizedThenSetToHighestAsync()
+    {
+        var film = _h.Film();
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeQuality = OptimizeSettings.Highest };
+        return (film, _h.Journal.All().Single());
+    }
+
+    private Task<(bool Found, string? Problem)> RedoAsync(string id) => _h.Service.RedoAsync(id, CancellationToken.None);
+
+    /// <summary>What Jellyfin's library says of a film's file from now on.</summary>
+    private void Describe(StorageFile film, long size, string codec)
+    {
+        _h.Scanner.Files.RemoveAll(f => f.Path == film.Path);
+        _h.Scanner.Files.Add(film with { Size = size, VideoCodec = codec });
+    }
+
+    private async Task Finish(Task run)
+    {
+        await Until(() =>
+        {
+            _h.Time.Advance(TimeSpan.FromSeconds(10));
+            return run.IsCompleted;
+        });
+        await run;
     }
 
     private OptimizeController Controller(ITaskManager tasks) => new(_h.Storage, _h.ConfigStore, _h.Service, _h.Journal, tasks, _h.Compare);

@@ -57,8 +57,9 @@ picture looks. Watch an optimized file before its original is deleted: until the
   HEVC on the processor, files came out 25–75%, 5–65% and up to 55% smaller, with a picture score (VMAF, the original
   being 100) of about 93, 94 and 95. Fine texture in dark scenes gains the most from a higher one. The higher the
   quality, the more files come out no smaller, and those stay as they are; choose a lower one later and they're tried
-  again. Files already optimized are left alone: to redo one whose original is kept, press **Undo**, then **Try again**.
-  Jellyfin takes about a minute to notice the original is back, and a run started before that passes it over.
+  again. Files already optimized are left alone: to redo one made in the same format whose original is kept, press
+  **Redo** on it under Activity. Its original is put back, and a run starts with it once Jellyfin has noticed, about a
+  minute later.
 - **Libraries to optimize**: only files in the libraries you turn on are optimized, and with none turned on nothing
   is (the page won't save the optimizer switched on that way). A library added to Jellyfin later stays off until you
   turn it on. Before any is on, "What you'd save" is for every library, and each library's row says what it would

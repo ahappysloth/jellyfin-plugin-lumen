@@ -152,6 +152,7 @@ type OptimizeApi = Pick<
   | 'undoOptimize'
   | 'compareOptimized'
   | 'retryOptimize'
+  | 'redoOptimize'
   | 'deleteOptimizeOriginals'
   | 'holdReplacedOriginals'
   | 'keepHeldOriginals'
@@ -166,6 +167,7 @@ function fakeApi(overrides: Partial<OptimizeApi> = {}) {
     undoOptimize: vi.fn<AdminApi['undoOptimize']>(async () => ({ ok: true as const, status: status() })),
     compareOptimized: vi.fn<AdminApi['compareOptimized']>(),
     retryOptimize: vi.fn<AdminApi['retryOptimize']>(async () => ({ ok: true as const, status: status() })),
+    redoOptimize: vi.fn<AdminApi['redoOptimize']>(async () => ({ ok: true as const, status: status() })),
     deleteOptimizeOriginals: vi.fn<AdminApi['deleteOptimizeOriginals']>(async () => ({
       Deleted: 0,
       Freed: 0,
@@ -657,7 +659,7 @@ describe('OptimizeSettings choices', () => {
     pick('Quality', 'Highest: biggest files');
 
     expect(onUpdate).toHaveBeenCalledWith({ OptimizeQuality: 'highest' });
-    expect(screen.getByText(/^Biggest files.*out of 100.*press Undo, then Try again/)).toBeInTheDocument();
+    expect(screen.getByText(/^Biggest files.*out of 100.*can be redone under Activity/)).toBeInTheDocument();
     // The numbers for Standard aren't shown for Highest while its own are worked out.
     await waitFor(() => expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [], 'highest'));
     expect(screen.queryByText('About 360 GB')).toBeNull();
@@ -948,6 +950,55 @@ describe('OptimizeSettings activity', () => {
     expect(api.compareOptimized).toHaveBeenCalledWith('r1', compare);
     fireEvent.click(screen.getByRole('button', { name: 'Compare Ronin (1998) with its original' }));
     expect(api.compareOptimized).toHaveBeenCalledWith('copy', expect.anything());
+  });
+
+  it('makes a file again at the saved quality, asking first, where the server says it can', async () => {
+    const running = status({ Running: true, Message: 'Waiting for Jellyfin to notice that it is back' });
+    const getStatus = vi.fn(async () =>
+      status({ Recent: [result({ CanRedo: true }), result({ Id: 'r2', File: 'r2', Name: 'Ronin (1998)' })] }),
+    );
+    const api = fakeApi({
+      getOptimizeStatus: getStatus,
+      redoOptimize: vi.fn(async () => ({ ok: true as const, status: running })),
+    });
+    const confirm = vi.fn(() => false);
+    render(
+      <Page
+        api={api}
+        initial={config({ OptimizeEnabled: true, OptimizeQuality: 'highest' })}
+        confirm={confirm}
+      />,
+    );
+
+    const redo = await screen.findByRole('button', { name: 'Redo at Highest: Heat (1995)' });
+    expect(redo).toHaveTextContent('Redo at Highest');
+    expect(screen.getAllByRole('button', { name: /^Redo / })).toHaveLength(1);
+    fireEvent.click(redo);
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringMatching(/again at Highest quality\?.*optimized file is deleted/),
+    );
+    expect(api.redoOptimize).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(redo);
+    await waitFor(() => expect(api.redoOptimize).toHaveBeenCalledWith('r1'));
+    expect(await screen.findByText('Waiting for Jellyfin to notice that it is back…')).toBeInTheDocument();
+  });
+
+  it('offers Redo only for what is saved: not with changes waiting, and asked again after a save', async () => {
+    const getStatus = vi.fn(async () => status({ Recent: [result({ CanRedo: true })] }));
+    const api = fakeApi({ getOptimizeStatus: getStatus });
+    const on = config({ OptimizeEnabled: true });
+    const { rerender } = render(<Page api={api} initial={on} saved={on} />);
+    expect(await screen.findByRole('button', { name: 'Redo at Standard: Heat (1995)' })).toBeEnabled();
+
+    pick('Quality', 'Higher');
+    expect(screen.getByRole('button', { name: 'Redo at Standard: Heat (1995)' })).toBeDisabled();
+
+    const asked = getStatus.mock.calls.length;
+    rerender(<Page api={api} initial={on} saved={{ ...on, OptimizeQuality: 'higher' }} />);
+    expect(screen.getByRole('button', { name: 'Redo at Higher: Heat (1995)' })).toBeEnabled();
+    await waitFor(() => expect(getStatus.mock.calls.length).toBeGreaterThan(asked));
   });
 
   it('asks for the results again when an action is refused, since the page may be behind', async () => {

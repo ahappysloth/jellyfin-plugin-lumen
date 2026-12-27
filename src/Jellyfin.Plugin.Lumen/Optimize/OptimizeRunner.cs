@@ -622,6 +622,10 @@ public sealed class OptimizeRunner
         }
     }
 
+    /// <summary>Whether there'd be room to make a file again once its original is back and the optimized one deleted.</summary>
+    internal bool HasRoomAgain(OptimizeRecord record) =>
+        HasRoom(Path.GetDirectoryName(record.Work)!, record.SourceSize - record.OptimizedSize);
+
     /// <summary>What's left free on a disk of this size: 5% of it, within bounds.</summary>
     private static long Reserve(long total) => Math.Clamp(total / 20, LeastReserve, MostReserve);
 

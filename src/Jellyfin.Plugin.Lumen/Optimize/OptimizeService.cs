@@ -35,6 +35,11 @@ public sealed class OptimizeService
     /// <summary>How long Jellyfin is given to see a file that was moved back, before its not being in a scan means it's gone.</summary>
     internal static readonly TimeSpan SeenAgainWithin = TimeSpan.FromDays(1);
 
+    /// <summary>How long after an Undo a run waits for Jellyfin to see the original is back, when it's to be tried again.
+    /// Jellyfin itself waits a minute or so after a file changed before it reads it.</summary>
+    internal static readonly TimeSpan BackWithin = TimeSpan.FromMinutes(5);
+
+    private static readonly TimeSpan BackCheck = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan PlaybackCheck = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ScanCheck = TimeSpan.FromSeconds(1);
 
@@ -142,6 +147,9 @@ public sealed class OptimizeService
         // Only a file's newest result says what is to become of it.
         bool Pending(OptimizeRecord r) => r.Retry && newest[r.Source].Id == r.Id && !gone.Contains(r.Id);
 
+        var settings = OptimizeSettings.From(_config.Current);
+        var chosen = new Lazy<IReadOnlyList<string>>(() => _host.LibraryFolders(settings.LibraryIds()));
+
         // An Undo that was cut off reads as what it is, an interrupted job with its original still kept, and Undo on
         // it carries it through.
         static OptimizeState Shown(OptimizeRecord r) => r.Undoing ? OptimizeState.Swapping : r.State;
@@ -236,7 +244,8 @@ public sealed class OptimizeService
                     tries[^1].Id,
                     tries.Count,
                     gone.Contains(r.Id),
-                    r.Quality ?? OptimizeSettings.Standard))
+                    r.Quality ?? OptimizeSettings.Standard,
+                    RedoProblem(r, newest, settings, chosen) is null))
                 .ToList(),
             more,
             _storage.LastScan()?.At);
@@ -328,94 +337,7 @@ public sealed class OptimizeService
     /// what the optimizer did, and turning it off is often the first thing an admin does on wanting one.
     /// </summary>
     /// <returns>Whether there is such a file, and why it couldn't be undone (null when it was).</returns>
-    public (bool Found, string? Problem) Undo(string id)
-    {
-        // Before anything that can wait, the history included: a run about to delete this original looks for it.
-        using var asking = new Asking(_asked, id);
-        lock (OptimizeFiles.Gate)
-        {
-            if (_journal.Find(id) is not { } record)
-            {
-                return (false, null);
-            }
-
-            if (_activity.Snapshot().Running)
-            {
-                if (record is { OriginalDeletedAt: not null, ReplacedSeen: null })
-                {
-                    return (true, "The original has already been deleted, so there's nothing to put back.");
-                }
-
-                // No file is moved under a run. But the admin asked for this original back, and a run is what would
-                // delete it: an agreement to is taken back now, as Keep after all can be while one is going.
-                return (true, $"Stop the optimizer first. {Unhold(record)}".TrimEnd());
-            }
-
-            var now = _time.GetUtcNow();
-            if (record.Undoing)
-            {
-                // Begun before and never finished: carried through from where it stands.
-                var settled = OptimizeFiles.RecoverUndo(record, now);
-                var unsaved = settled == record ? null : Save(settled, settled.State == OptimizeState.Undone ? "The original is back" : "Nothing was changed");
-                if (settled.State != OptimizeState.Undone)
-                {
-                    return (true, unsaved ?? settled.Reason ?? "The original couldn't be moved back.");
-                }
-
-                Changed(settled);
-                return (true, unsaved);
-            }
-
-            // The record as the disk shows it: an original that was out of reach when a run looked is kept after all,
-            // and an Undo that was made but never recorded is recorded now.
-            var seen = OptimizeFiles.Reconcile(record, now);
-            if (record.State == OptimizeState.Done && seen.State == OptimizeState.Undone)
-            {
-                // Where that can't be written, the history still holds an agreement to delete this original: asking
-                // for it back takes that back, as on every other way out of here.
-                var unwritten = Save(seen, "The original is back");
-                return (true, unwritten is not null && record.ReplacedSeen is not null ? $"{unwritten} {Unhold(record)}".TrimEnd() : unwritten);
-            }
-
-            // On record before a file moves, like a swap: an Undo that Jellyfin stopping, or a move failing, cut off
-            // is then finished at the next run, not left with the title missing and nothing to say why.
-            // Asking for the original back also takes back an agreement to delete it, from the moment the Undo is on
-            // record: however the Undo ends, the agreement doesn't come back with it.
-            // Whether the folder is a drive of its own is looked at afresh while the optimized file shows it's there:
-            // what was a drive may since have been made an ordinary folder.
-            record = seen with { Drive = seen.Original is not null && File.Exists(seen.Final) ? OptimizeFiles.Drive(seen.Source) : seen.Drive };
-            var unheld = record with { ReplacedSeen = null };
-            var began = false;
-            var outcome = OptimizeFiles.Undo(record, () => began = Save(unheld with { Undoing = true }, "Nothing was changed") is null);
-            if (began)
-            {
-                // The history says the agreement is taken back, so a note saying so has nothing left to do.
-                OptimizeFiles.ForgetKept(record);
-            }
-
-            if (outcome.Problem is { } problem)
-            {
-                if (began)
-                {
-                    // Not deleted for its age either, before the admin has had some days to ask again.
-                    Save(outcome.Open ? unheld with { Undoing = true, Reason = problem } : unheld with { OriginalDueAt = OptimizeFiles.SparedUntil(record, now) }, "Nothing was changed");
-                }
-                else
-                {
-                    // Refused before anything was put on record. The admin asked for this original back all the same,
-                    // which is no less a "don't delete it" than Keep after all. Gone by what's on record, not by how
-                    // the disk looks just now: an original only out of reach reads here as no longer agreed for,
-                    // while the history still says it is.
-                    problem = $"{problem} {Unhold(record)}".TrimEnd();
-                }
-
-                return (true, problem);
-            }
-
-            Changed(record);
-            return (true, Save(record with { State = OptimizeState.Undone, Reason = null, At = now, OriginalDueAt = null, ReplacedSeen = null }, "The original is back"));
-        }
-    }
+    public (bool Found, string? Problem) Undo(string id) => PutBack(id, again: false);
 
     /// <summary>Marks a file that failed, saved nothing or was undone to be tried again at the next run.</summary>
     /// <returns>Whether there is such a result, and why it can't be tried again (null when it will be).</returns>
@@ -448,6 +370,52 @@ public sealed class OptimizeService
             return (true, record.Retry && record.RetryAfter is null
                 ? null
                 : Save(record with { Retry = true, RetryAfter = null, Reason = OptimizeRules.Unpaced(record.Reason) }, "It will be tried again"));
+        }
+    }
+
+    /// <summary>
+    /// Puts a finished file's original back and marks it to be tried again, for a run to make it anew at the quality
+    /// saved now. Refused, with nothing changed, where that run would leave it alone.
+    /// </summary>
+    /// <param name="id">The result's id.</param>
+    /// <param name="cancellationToken">Stops the encoder's test, with nothing changed.</param>
+    /// <returns>Whether there is such a file, and why it can't be made again (null when it will be).</returns>
+    public async Task<(bool Found, string? Problem)> RedoAsync(string id, CancellationToken cancellationToken)
+    {
+        // As for Undo: a run about to delete this original looks for it.
+        using var asking = new Asking(_asked, id);
+        if (_journal.Find(id) is null)
+        {
+            return (false, null);
+        }
+
+        // The optimized file goes, so whether there's an encoder to make another with is seen first: a run without
+        // one stops before any file. Not under the gate, since the test can take a while.
+        var tried = OptimizeSettings.From(_config.Current);
+        var encoder = _activity.Snapshot().Running ? null : await ChooseEncoderAsync(tried, cancellationToken).ConfigureAwait(false);
+        lock (OptimizeFiles.Gate)
+        {
+            var settings = OptimizeSettings.From(_config.Current);
+            if (_journal.Find(id) is not { } record)
+            {
+                return (false, null);
+            }
+
+            // Seen before the test or now: a run that has ended meanwhile was refused for all the same.
+            if (encoder is null || _activity.Snapshot().Running)
+            {
+                return (true, WhileRunning(record));
+            }
+
+            var problem = RedoProblem(record, Newest(), settings, new Lazy<IReadOnlyList<string>>(() => _host.LibraryFolders(settings.LibraryIds())))
+                ?? (_runner.HasRoomAgain(record) ? null : "There isn't enough free space on its disk to make it again, so nothing was changed.")
+                ?? encoder switch
+                {
+                    { Encoder: null } => $"{encoder.Problem} Nothing was changed.",
+                    { } when Shaping(settings) == Shaping(tried) => null,
+                    _ => "The optimizer's settings were just changed, so nothing was done. Try again.",
+                };
+            return problem is null ? PutBack(id, again: true) : (true, problem);
         }
     }
 
@@ -711,6 +679,20 @@ public sealed class OptimizeService
 
     private static bool Open(OptimizeRecord record) => record.State == OptimizeState.Swapping || record.Undoing;
 
+    // Asked before the original is put back: with the settings as they are, a run would leave the file alone, and the
+    // optimized one is deleted by then.
+    private static string? RedoProblem(OptimizeRecord record, Dictionary<string, OptimizeRecord> newest, OptimizeSettings settings, Lazy<IReadOnlyList<string>> chosen) => record switch
+    {
+        { OriginalKept: false } or { Held: true } => "Only a file whose original is still kept can be made again.",
+        _ when newest[record.Source].Id != record.Id => "There's a newer result for this file. Reload the page to see it.",
+        _ when !settings.Enabled => "Turn the optimizer on and save first.",
+        _ when settings.Location != OptimizeSettings.InLibrary => "Optimized files now go to another folder, so this one can't be made again in its place.",
+        _ when record.ToCodec != settings.Codec => "The format has been changed since this file was optimized, so it can't be made again.",
+        _ when OptimizeRules.Finer(record.Quality) == OptimizeRules.Finer(settings.Quality) => "This file was already made at the quality chosen now.",
+        _ when OptimizePaths.Root(record.Source, chosen.Value) is null => "This file's library isn't turned on for the optimizer. Turn it on and save first.",
+        _ => null,
+    };
+
     // One that isn't going to be tried again; or is, but only after a wait the admin can end.
     private static bool CanRetry(OptimizeRecord record) =>
         (!record.Retry || record.RetryAfter is not null) && record.State is OptimizeState.Failed or OptimizeState.NoSaving or OptimizeState.Undone;
@@ -732,6 +714,96 @@ public sealed class OptimizeService
     {
         var ids = string.Join('\n', records.Select(r => r.Id).Order(StringComparer.Ordinal));
         return ids.Length == 0 ? string.Empty : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ids)))[..16];
+    }
+
+    // No file is moved under a run. But the admin asked for this original back, and a run is what would delete it: an
+    // agreement to is taken back now, as Keep after all can be while one is going.
+    private string WhileRunning(OptimizeRecord record) => record is { OriginalDeletedAt: not null, ReplacedSeen: null }
+        ? "The original has already been deleted, so there's nothing to put back."
+        : $"Stop the optimizer first. {Unhold(record)}".TrimEnd();
+
+    // To be made again or not is on record from the first moment, so an Undo that's cut off and finished later still
+    // says it.
+    private (bool Found, string? Problem) PutBack(string id, bool again)
+    {
+        // Before anything that can wait, the history included: a run about to delete this original looks for it.
+        using var asking = new Asking(_asked, id);
+        lock (OptimizeFiles.Gate)
+        {
+            if (_journal.Find(id) is not { } record)
+            {
+                return (false, null);
+            }
+
+            if (_activity.Snapshot().Running)
+            {
+                return (true, WhileRunning(record));
+            }
+
+            var now = _time.GetUtcNow();
+            if (record.Undoing)
+            {
+                // Begun before and never finished: carried through from where it stands.
+                var settled = OptimizeFiles.RecoverUndo(record with { Retry = again }, now);
+                var unsaved = settled == record ? null : Save(settled, settled.State == OptimizeState.Undone ? "The original is back" : "Nothing was changed");
+                if (settled.State != OptimizeState.Undone)
+                {
+                    return (true, unsaved ?? settled.Reason ?? "The original couldn't be moved back.");
+                }
+
+                Changed(settled);
+                return (true, unsaved);
+            }
+
+            // The record as the disk shows it: an original that was out of reach when a run looked is kept after all,
+            // and an Undo that was made but never recorded is recorded now.
+            var seen = OptimizeFiles.Reconcile(record, now);
+            if (record.State == OptimizeState.Done && seen.State == OptimizeState.Undone)
+            {
+                // Where that can't be written, the history still holds an agreement to delete this original: asking
+                // for it back takes that back, as on every other way out of here.
+                var unwritten = Save(seen with { Retry = again }, "The original is back");
+                return (true, unwritten is not null && record.ReplacedSeen is not null ? $"{unwritten} {Unhold(record)}".TrimEnd() : unwritten);
+            }
+
+            // On record before a file moves, like a swap: an Undo that Jellyfin stopping, or a move failing, cut off
+            // is then finished at the next run, not left with the title missing and nothing to say why.
+            // Asking for the original back also takes back an agreement to delete it, from the moment the Undo is on
+            // record: however the Undo ends, the agreement doesn't come back with it.
+            // Whether the folder is a drive of its own is looked at afresh while the optimized file shows it's there:
+            // what was a drive may since have been made an ordinary folder.
+            record = seen with { Drive = seen.Original is not null && File.Exists(seen.Final) ? OptimizeFiles.Drive(seen.Source) : seen.Drive };
+            var unheld = record with { ReplacedSeen = null };
+            var began = false;
+            var outcome = OptimizeFiles.Undo(record, () => began = Save(unheld with { Undoing = true, Retry = again }, "Nothing was changed") is null);
+            if (began)
+            {
+                // The history says the agreement is taken back, so a note saying so has nothing left to do.
+                OptimizeFiles.ForgetKept(record);
+            }
+
+            if (outcome.Problem is { } problem)
+            {
+                if (began)
+                {
+                    // Not deleted for its age either, before the admin has had some days to ask again.
+                    Save(outcome.Open ? unheld with { Undoing = true, Retry = again, Reason = problem } : unheld with { OriginalDueAt = OptimizeFiles.SparedUntil(record, now) }, "Nothing was changed");
+                }
+                else
+                {
+                    // Refused before anything was put on record. The admin asked for this original back all the same,
+                    // which is no less a "don't delete it" than Keep after all. Gone by what's on record, not by how
+                    // the disk looks just now: an original only out of reach reads here as no longer agreed for,
+                    // while the history still says it is.
+                    problem = $"{problem} {Unhold(record)}".TrimEnd();
+                }
+
+                return (true, problem);
+            }
+
+            Changed(record);
+            return (true, Save(record with { State = OptimizeState.Undone, Retry = again, Reason = null, At = now, OriginalDueAt = null, ReplacedSeen = null }, "The original is back"));
+        }
     }
 
     private async Task<string?> RunAsync(OptimizeSettings settings, IProgress<double> progress, CancellationToken cancellationToken)
@@ -813,14 +885,18 @@ public sealed class OptimizeService
         }
 
         // Only the files in a library the optimizer was given: one in two libraries counts if either was.
-        var files = (await ScanAsync(cancellationToken).ConfigureAwait(false)).Where(f => f.LibraryIds.Any(chosen.Contains)).ToList();
+        var (scanned, unseen) = await ScanWithReturnedAsync(settings, cancellationToken).ConfigureAwait(false);
+        var files = scanned.Where(f => f.LibraryIds.Any(chosen.Contains)).ToList();
 
-        // The most to save first; but a file an earlier run was cut short on goes after the ones not yet tried, and
+        // One an admin put back to be made again comes before all others, the latest first: they're waiting for it.
+        // Then the most to save first; but a file an earlier run was cut short on goes after the ones not yet tried, and
         // among those the one left longest goes first, so one that outlasts the night can't hold up the rest every
         // night.
         var cutShort = CutShort();
+        var again = Newest().Where(pair => pair.Value is { State: OptimizeState.Undone, Retry: true }).ToDictionary(pair => pair.Key, pair => pair.Value.At, OptimizePaths.Comparer);
         var candidates = OptimizePreview.Candidates(files, settings.Codec, settings.Quality, _journal.History(settings.Codec, settings.Quality, _time.GetUtcNow()), minSize: MinSize)
-            .OrderBy(c => c.File.Path is { } path && cutShort.TryGetValue(path, out var last) ? last : DateTimeOffset.MinValue)
+            .OrderByDescending(c => c.File.Path is { } path && again.TryGetValue(path, out var putBack) ? putBack : DateTimeOffset.MinValue)
+            .ThenBy(c => c.File.Path is { } path && cutShort.TryGetValue(path, out var last) ? last : DateTimeOffset.MinValue)
             .ThenByDescending(c => c.File.Size!.Value - c.Decision.EstimatedSize)
             .Select(c => c.File)
             .ToList();
@@ -832,7 +908,7 @@ public sealed class OptimizeService
         string? Hidden(StorageFile file) => file.Path is null ? null : OptimizePaths.Plan(file.Path, _host.LibraryFolders(), settings, string.Empty)?.Hidden;
 
         int optimized = 0, noSaving = 0, failed = 0, noRoom = 0, passedOver = 0;
-        string? ended = null;
+        var ended = Ended(settings);
         for (var i = 0; i < candidates.Count && ended is null; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -915,6 +991,12 @@ public sealed class OptimizeService
             summary = $"{summary} Files that need a folder Lumen can't use were left for next time. {string.Join(" ", unwritable.Values)}";
         }
 
+        if (ended is null && unseen.Count > 0)
+        {
+            var rest = unseen.Count == 1 ? $"the original of {unseen[0]} is back, so it's" : $"{unseen.Count} originals are back, so they're";
+            summary = $"{summary} Jellyfin hasn't noticed yet that {rest} left for the next run.".TrimStart();
+        }
+
         return ended is null ? summary : $"{ended} {summary}".TrimEnd();
     }
 
@@ -932,6 +1014,52 @@ public sealed class OptimizeService
             : Shaping(saved) != Shaping(settings)
                 ? "The optimizer's settings were changed, so the run stopped. The next run goes by the new ones."
                 : null;
+    }
+
+    /// <summary>
+    /// The library's files, once Jellyfin has seen the originals that were just put back to be tried again: until then
+    /// it describes the optimized file that was there, and the run would pass them over.
+    /// </summary>
+    /// <returns>The files, and the names of any titles Jellyfin still hasn't seen after <see cref="BackWithin"/>.</returns>
+    private async Task<(IReadOnlyList<StorageFile> Files, IReadOnlyList<string> Unseen)> ScanWithReturnedAsync(OptimizeSettings settings, CancellationToken cancellationToken)
+    {
+        var files = await ScanAsync(cancellationToken).ConfigureAwait(false);
+        var folders = _host.LibraryFolders(settings.LibraryIds());
+        var now = _time.GetUtcNow();
+        var started = _time.GetTimestamp();
+        var back = Newest().Values
+            .Where(r => r is { State: OptimizeState.Undone, Retry: true } && r.At + BackWithin > now && r.ToCodec == settings.Codec && OptimizePaths.Root(r.Source, folders) is not null)
+            .ToList();
+        bool Seen(OptimizeRecord r) => files.Any(f => f.Size == r.SourceSize && string.Equals(f.VideoCodec, r.FromCodec, StringComparison.OrdinalIgnoreCase) && OptimizePaths.Same(f.Path!, r.Source));
+
+        back.RemoveAll(Seen);
+        try
+        {
+            // By the time gone by as well: a clock that's put back would have it wait for hours.
+            var late = false;
+            while (back.Count > 0 && !late && Ended(settings) is null)
+            {
+                _activity.Waiting(back.Count == 1
+                    ? $"Waiting for Jellyfin to notice that the original of {back[0].Name} is back"
+                    : $"Waiting for Jellyfin to notice that {back.Count} originals are back");
+                await Task.Delay(BackCheck, _time, cancellationToken).ConfigureAwait(false);
+
+                // One file is quickly looked up; the whole library is read again only when that has something new, and
+                // once more at the end.
+                late = _time.GetElapsedTime(started) >= BackWithin || !back.Exists(r => r.At + BackWithin > _time.GetUtcNow());
+                if (late || back.Exists(r => _host.SizeOf(r.Source) == r.SourceSize))
+                {
+                    files = await ScanAsync(cancellationToken).ConfigureAwait(false);
+                    back.RemoveAll(Seen);
+                }
+            }
+        }
+        finally
+        {
+            _activity.Waiting(null);
+        }
+
+        return (files, back.ConvertAll(r => r.Name));
     }
 
     private async Task<IReadOnlyList<StorageFile>> ScanAsync(CancellationToken cancellationToken)

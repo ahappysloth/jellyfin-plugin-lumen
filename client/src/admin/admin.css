@@ -1626,6 +1626,28 @@ html.layout-tv .lmn-admin .lmna-optimize__more summary:focus {
 .lmn-admin .lmna-optimize__status--problem::before {
   background: #e53935;
 }
+.lmn-admin .lmna-optimize__acts {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+/* Three buttons leave a phone no room for the title beside them. */
+@media (max-width: 640px) {
+  .lmn-admin .lmna-optimize__result {
+    flex-wrap: wrap;
+  }
+  .lmn-admin .lmna-optimize__told {
+    flex-basis: 100%;
+  }
+  .lmn-admin .lmna-optimize__acts {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    margin: 4px 0 0 -12px;
+  }
+  .lmn-admin .lmna-optimize__acts .lmna-optimize__act {
+    margin-top: 6px;
+  }
+}
 .lmn-admin .lmna-optimize__act {
   flex: none;
   height: 28px;

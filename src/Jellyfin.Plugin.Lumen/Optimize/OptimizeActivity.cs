@@ -7,7 +7,8 @@ namespace Jellyfin.Plugin.Lumen.Optimize;
 /// <param name="Percent">How far through that file, 0–100.</param>
 /// <param name="Done">Files finished this run.</param>
 /// <param name="Total">Files this run set out to do.</param>
-/// <param name="Message">How the last run ended, when there's something to say.</param>
+/// <param name="Message">How the last run ended, when there's something to say; during a run, what it's waiting for
+/// before its first file.</param>
 /// <param name="SecondsLeft">About how long that file still has, at the pace it's going; null when that can't be said yet.</param>
 public sealed record OptimizeActivitySnapshot(bool Running, bool Paused, string? Current, double? Percent, int Done, int Total, string? Message, double? SecondsLeft = null);
 
@@ -55,6 +56,9 @@ public sealed class OptimizeActivity
             return true;
         }
     }
+
+    /// <summary>What the run is waiting for before its first file; null once it isn't.</summary>
+    public void Waiting(string? message) => Set(n => n with { Message = message });
 
     public void Total(int total) => Set(n => n with { Total = total });
 

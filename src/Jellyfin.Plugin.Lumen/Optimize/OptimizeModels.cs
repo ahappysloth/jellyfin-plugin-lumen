@@ -141,6 +141,7 @@ public sealed record OptimizeDoneDto(
 /// <param name="Gone">Whether a file that has its original in place has since left the library, or another has taken its place: nothing is
 /// left to try again.</param>
 /// <param name="Quality">The quality it was re-encoded at.</param>
+/// <param name="CanRedo">Whether it can be made again from its kept original, at the quality saved now.</param>
 public sealed record OptimizeResultDto(
     string Id,
     Guid ItemId,
@@ -158,7 +159,8 @@ public sealed record OptimizeResultDto(
     string File = "",
     int Tries = 1,
     bool Gone = false,
-    string Quality = OptimizeSettings.Standard);
+    string Quality = OptimizeSettings.Standard,
+    bool CanRedo = false);
 
 /// <summary>A title's two versions, for the page that shows one against the other.</summary>
 /// <param name="Id">The result's id.</param>

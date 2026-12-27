@@ -274,6 +274,8 @@ export interface OptimizeResult {
   Gone?: boolean;
   /** The quality it was re-encoded at, as OptimizeQuality has it. */
   Quality?: string;
+  /** It can be made again from its kept original, at the quality saved now. */
+  CanRedo?: boolean;
 }
 
 /** What the optimizer is doing and has done (OptimizeStatusDto). */
@@ -287,6 +289,7 @@ export interface OptimizeStatus {
   SecondsLeft?: number | null;
   Done: number;
   Total: number;
+  /** How the last run ended; during a run, what it's waiting for before its first file. */
   Message: string | null;
   Totals: {
     /** Files optimized in their place in the library, and how much less they take once their originals are deleted. */
@@ -436,6 +439,8 @@ export interface AdminApi {
   compareOptimized(id: string, from: Element | null): void;
   /** Marks a file that failed, saved nothing or was put back to be tried again at the next run. */
   retryOptimize(id: string): Promise<OptimizeAction>;
+  /** Puts a finished file's original back and starts a run that makes it again, at the quality saved now. */
+  redoOptimize(id: string): Promise<OptimizeAction>;
   /** The kept originals already older than `days`: what the next run would delete with that number saved. */
   getOriginalsDue(days: number): Promise<OriginalsDue>;
   /**
@@ -612,6 +617,7 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
     compareOptimized: (id, from) => openCompareDialog(client, id, from),
     undoOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Undo`),
     retryOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Retry`),
+    redoOptimize: (id) => optimizeAction(`Lumen/Admin/Optimize/Results/${encodeURIComponent(id)}/Redo`),
     getOriginalsDue: (days) => getJson('Lumen/Admin/Optimize/Originals/Due', { days }),
     keepHeldOriginals: () => optimizeAction('Lumen/Admin/Optimize/Originals/Keep'),
     holdReplacedOriginals: async (agreed) =>

@@ -1091,7 +1091,7 @@ public static class OptimizeFiles
         // The admin wanted this original back, so its age alone doesn't have it deleted before they've seen this.
         return outcome.Open
             ? record with { Reason = outcome.Problem }
-            : record with { Undoing = false, ReplacedSeen = null, OriginalDueAt = SparedUntil(record, now), Reason = outcome.Problem };
+            : record with { Undoing = false, Retry = false, ReplacedSeen = null, OriginalDueAt = SparedUntil(record, now), Reason = outcome.Problem };
     }
 
     /// <summary>
