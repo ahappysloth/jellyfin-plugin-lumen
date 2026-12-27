@@ -63,6 +63,9 @@ internal sealed class FakeTools : IOptimizeTools
     /// <summary>The encoder each encode was asked for, in order.</summary>
     public List<string> Encodes { get; } = [];
 
+    /// <summary>All each encode was asked for, in order.</summary>
+    public List<string> EncodeArguments { get; } = [];
+
     /// <summary>The bytes an encode of a source writes; null writes no file at all.</summary>
     public Func<string, int?> WorkSize { get; set; } = _ => 400;
 
@@ -293,6 +296,7 @@ internal sealed class FakeTools : IOptimizeTools
 
         var encoder = args[args.FindIndex(a => a.StartsWith("-c:v:", StringComparison.Ordinal)) + 1];
         Encodes.Add(encoder);
+        EncodeArguments.Add(string.Join(' ', args));
         if (!EncoderStarts(encoder))
         {
             return new ToolResult(ToolResult.NotRun, string.Empty, "ffmpeg couldn't be started: No such file or directory", 0, false);
@@ -361,7 +365,7 @@ internal sealed class RecordingJournal : IOptimizeJournal
         return _inner.Find(id);
     }
 
-    public Func<StorageFile, OptimizeSkip> History(string codec, DateTimeOffset? now = null) => _inner.History(codec, now);
+    public Func<StorageFile, OptimizeSkip> History(string codec, string quality, DateTimeOffset? now = null) => _inner.History(codec, quality, now);
 
     public void Save(OptimizeRecord record)
     {

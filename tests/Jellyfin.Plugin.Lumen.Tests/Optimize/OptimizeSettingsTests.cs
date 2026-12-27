@@ -21,6 +21,7 @@ public class OptimizeSettingsTests
         {
             OptimizeCodec = "vp9",
             OptimizeEncoder = "magic",
+            OptimizeQuality = "perfect",
             OptimizeOriginalsDays = 9999,
             OptimizeFolder = "  ",
         });
@@ -104,6 +105,7 @@ public class OptimizeSettingsTests
 
         Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeCodec = "av1" }), e => e == "Optimize to HEVC or H.264.");
         Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeEncoder = "gpu" }), e => e.Contains("encoding method", StringComparison.Ordinal));
+        Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeQuality = "perfect" }), e => e == "The quality must be Standard, Higher or Highest.");
         Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeOriginalsDays = -1 }), e => e.Contains("Days to keep originals", StringComparison.Ordinal));
         Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeLocation = "elsewhere" }), e => e.Contains("in the library or in another folder", StringComparison.Ordinal));
         Assert.Contains(validator.Validate(new PluginConfiguration { OptimizeLocation = "folder" }), e => e.StartsWith("Choose the folder", StringComparison.Ordinal));

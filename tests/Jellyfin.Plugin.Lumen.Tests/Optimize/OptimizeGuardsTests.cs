@@ -522,7 +522,7 @@ public sealed class OptimizeGuardsTests : IDisposable
         var outcome = await Run(film);
 
         Assert.Equal((OptimizeState.Failed, true), (outcome.Record!.State, outcome.Record.Retry));
-        Assert.Equal(OptimizeSkip.None, _h.Journal.History("hevc")(film));
+        Assert.Equal(OptimizeSkip.None, _h.Journal.History("hevc", OptimizeSettings.Standard)(film));
         Assert.Empty(_h.Tools.Encodes);
     }
 
@@ -770,8 +770,9 @@ public sealed class OptimizeGuardsTests : IDisposable
     [Theory]
     [InlineData("codec")]
     [InlineData("encoder")]
+    [InlineData("quality")]
     [InlineData("folder")]
-    public async Task AnotherFormat_Encoder_OrFolderMidRun_EndsTheRunBeforeTheNextFile(string changed)
+    public async Task AnotherFormat_Encoder_Quality_OrFolderMidRun_EndsTheRunBeforeTheNextFile(string changed)
     {
         _h.Film("Heat (1995)", 2000);
         var second = _h.Film("Ronin (1998)");
@@ -783,6 +784,7 @@ public sealed class OptimizeGuardsTests : IDisposable
         {
             OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen,
             OptimizeCodec = changed == "codec" ? OptimizeSettings.H264 : began.OptimizeCodec,
+            OptimizeQuality = changed == "quality" ? OptimizeSettings.Highest : began.OptimizeQuality,
             OptimizeEncoder = changed == "encoder" ? OptimizeSettings.EncoderSoftware : began.OptimizeEncoder,
             OptimizeLocation = OptimizeSettings.InFolder,
             OptimizeFolder = changed == "folder" ? Path.Combine(_h.Library.Base, "Two") : began.OptimizeFolder,
@@ -858,8 +860,8 @@ public sealed class OptimizeGuardsTests : IDisposable
         Assert.Equal((null, null, third.At.AddDays(7)), (first.RetryAfter, second.RetryAfter, third.RetryAfter));
         Assert.DoesNotContain("waits a week", second.Reason, StringComparison.Ordinal);
         Assert.EndsWith(OptimizeRules.PacedNote, third.Reason, StringComparison.Ordinal);
-        Assert.Equal(OptimizeSkip.TriedBefore, _h.Journal.History("hevc", _h.Time.GetUtcNow())(film));
-        Assert.Equal(OptimizeSkip.TriedBefore, _h.Journal.History("hevc")(film));
+        Assert.Equal(OptimizeSkip.TriedBefore, _h.Journal.History("hevc", OptimizeSettings.Standard, now: _h.Time.GetUtcNow())(film));
+        Assert.Equal(OptimizeSkip.TriedBefore, _h.Journal.History("hevc", OptimizeSettings.Standard)(film));
 
         // No fourth night, nor any night that week.
         var encodes = _h.Tools.Encodes.Count;
@@ -870,7 +872,7 @@ public sealed class OptimizeGuardsTests : IDisposable
 
         // The week over, it's tried by itself; and waits another when that try goes the same way.
         _h.Time.Advance(TimeSpan.FromDays(1));
-        Assert.Equal(OptimizeSkip.None, _h.Journal.History("hevc", _h.Time.GetUtcNow())(film));
+        Assert.Equal(OptimizeSkip.None, _h.Journal.History("hevc", OptimizeSettings.Standard, now: _h.Time.GetUtcNow())(film));
         await _h.Service.RunAsync(_progress, CancellationToken.None);
 
         Assert.Equal(encodes + 1, _h.Tools.Encodes.Count);

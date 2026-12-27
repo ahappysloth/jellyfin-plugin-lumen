@@ -42,6 +42,8 @@ export interface LumenConfig {
   OptimizeCodec?: string;
   /** "auto", "hardware" (graphics card) or "software" (processor). */
   OptimizeEncoder?: string;
+  /** 'standard', 'higher' or 'highest'. */
+  OptimizeQuality?: string;
   /** Days an original is kept after its file is optimized; 0 keeps it until an admin deletes it. */
   OptimizeOriginalsDays?: number;
   /** "library" (in place of the originals) or "folder". */
@@ -270,6 +272,8 @@ export interface OptimizeResult {
   Tries: number;
   /** A file with its original in place has since left the library, or another has taken its place: nothing is left to try again. */
   Gone?: boolean;
+  /** The quality it was re-encoded at, as OptimizeQuality has it. */
+  Quality?: string;
 }
 
 /** What the optimizer is doing and has done (OptimizeStatusDto). */
@@ -420,7 +424,7 @@ export interface AdminApi {
   refreshStorage(): Promise<StorageStatus>;
   /** What optimizing to a codec (the saved one when absent) would save. Read-only; starts a storage scan if needed. */
   /** With `libraries`, the preview is for those rather than the saved ones; for every library when it's empty. */
-  getOptimizePreview(codec?: string, libraries?: string[]): Promise<OptimizePreviewStatus>;
+  getOptimizePreview(codec?: string, libraries?: string[], quality?: string): Promise<OptimizePreviewStatus>;
   /** The status; with `all`, every result that can still be undone is listed, not only the latest. */
   getOptimizeStatus(all?: boolean): Promise<OptimizeStatus>;
   /** Starts a run now (refused until the optimizer is turned on and saved). */
@@ -591,12 +595,13 @@ export function createAdminApi(client: JellyfinApiClient): AdminApi {
         url: client.getUrl('Lumen/Admin/Storage/Refresh'),
         dataType: 'json',
       })) as StorageStatus,
-    getOptimizePreview: (codec, libraries) =>
+    getOptimizePreview: (codec, libraries, quality) =>
       getJson(
         'Lumen/Admin/Optimize/Preview',
-        codec || libraries
+        codec || libraries || quality
           ? {
               ...(codec ? { codec } : {}),
+              ...(quality ? { quality } : {}),
               ...(libraries ? { libraries: libraries.join(',') || NO_LIBRARIES } : {}),
             }
           : undefined,

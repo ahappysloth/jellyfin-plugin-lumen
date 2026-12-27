@@ -253,6 +253,11 @@ public sealed partial class ConfigValidator
             errors.Add("The encoding method must be Automatic, Graphics card or Processor.");
         }
 
+        if (!OptimizeSettings.IsQuality(config.OptimizeQuality))
+        {
+            errors.Add(OptimizeSettings.UnknownQuality);
+        }
+
         CheckRange(errors, "Days to keep originals", config.OptimizeOriginalsDays, 0, OptimizeSettings.MaxOriginalsDays);
 
         if (!OptimizeSettings.IsLocation(config.OptimizeLocation))

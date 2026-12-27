@@ -1338,7 +1338,7 @@ describe('AdminApp tabs', () => {
     fireEvent.click(tab('Optimize'));
     expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Optimize');
     expect(await screen.findByRole('group', { name: 'Optimize' })).toBeInTheDocument();
-    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc', []));
+    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc', [], 'standard'));
     fireEvent.click(screen.getByRole('switch', { name: /Optimize my library/ }));
     // The server's libraries are the ones to choose from; a library turned on is an optimizer setting like the rest.
     fireEvent.click(
@@ -1346,6 +1346,8 @@ describe('AdminApp tabs', () => {
         name: /^Movies/,
       }),
     );
+    fireEvent.click(screen.getByRole('button', { name: /^Quality/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Higher' }));
 
     // The changes are on this tab: the bar doesn't send the admin to another.
     expect(screen.getByRole('status')).toHaveTextContent(/^Unsaved changes$/);
@@ -1358,6 +1360,7 @@ describe('AdminApp tabs', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveConfig).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].OptimizeEnabled).toBe(true);
+    expect(vi.mocked(api.saveConfig).mock.calls[0]![0].OptimizeQuality).toBe('higher');
     expect(vi.mocked(api.saveConfig).mock.calls[0]![0].OptimizeLibraries).toEqual([movies.replace(/-/g, '')]);
     // Nothing is started by saving: a run is the nightly task's, or Start's.
     expect(api.startOptimize).not.toHaveBeenCalled();

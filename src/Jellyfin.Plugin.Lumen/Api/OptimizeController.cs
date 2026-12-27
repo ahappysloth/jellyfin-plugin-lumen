@@ -43,20 +43,27 @@ public sealed class OptimizeController : ControllerBase
     /// <param name="libraries">The ids of the libraries to preview, with commas between them, for the same reason;
     /// the saved ones when absent. With no id among them the preview is of every library: the page sends
     /// <c>none</c> for no library turned on, since an empty value arrives here as an absent one.</param>
+    /// <param name="quality">The quality to preview (<c>standard</c>, <c>higher</c> or <c>highest</c>), likewise.</param>
     /// <param name="cancellationToken">Stops waiting for the scan.</param>
     [HttpGet("Preview")]
-    public async Task<ActionResult<OptimizePreviewStatusDto>> Preview([FromQuery] string? codec, [FromQuery] string? libraries, CancellationToken cancellationToken)
+    public async Task<ActionResult<OptimizePreviewStatusDto>> Preview([FromQuery] string? codec, [FromQuery] string? libraries, [FromQuery] string? quality, CancellationToken cancellationToken)
     {
         if (codec is not null && !OptimizeSettings.IsCodec(codec))
         {
             return BadRequest(new ValidationErrorsDto(["Optimize to HEVC or H.264."]));
         }
 
+        if (quality is not null && !OptimizeSettings.IsQuality(quality))
+        {
+            return BadRequest(new ValidationErrorsDto([OptimizeSettings.UnknownQuality]));
+        }
+
         var settings = OptimizeSettings.From(_config.Current);
+        settings = settings with { Codec = codec ?? settings.Codec, Quality = quality ?? settings.Quality };
         var chosen = libraries is null ? settings.LibraryIds() : OptimizeSettings.IdsOf(OptimizeSettings.LibrariesOf(libraries.Split(',')));
         var (status, files) = await _storage.GetScanAsync(false, cancellationToken).ConfigureAwait(false);
         var preview = status.Report is { } report && files is not null
-            ? OptimizePreview.Build(files, report.Libraries, codec ?? settings.Codec, report.ComputedAt, _journal.History(codec ?? settings.Codec, DateTimeOffset.UtcNow), chosen)
+            ? OptimizePreview.Build(files, report.Libraries, settings.Codec, settings.Quality, report.ComputedAt, _journal.History(settings.Codec, settings.Quality, DateTimeOffset.UtcNow), chosen)
             : null;
         return new OptimizePreviewStatusDto(status.State, preview, status.Error);
     }

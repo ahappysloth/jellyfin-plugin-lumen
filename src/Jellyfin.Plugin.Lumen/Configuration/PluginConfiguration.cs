@@ -97,6 +97,10 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets how video is encoded: <c>auto</c>, <c>hardware</c> or <c>software</c>.</summary>
     public string OptimizeEncoder { get; set; } = "auto";
 
+    /// <summary>Gets or sets how much of the picture is kept: <c>standard</c>, <c>higher</c> or <c>highest</c>, each
+    /// with bigger files than the one before.</summary>
+    public string OptimizeQuality { get; set; } = "standard";
+
     /// <summary>
     /// Gets or sets how many days a replaced original is kept before it's deleted; 0 (the default) keeps it until an
     /// admin deletes it.

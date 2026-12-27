@@ -91,7 +91,7 @@ public static class OptimizeRules
     /// <summary>As <see cref="HevcFloor"/>, for an H.264 target, which needs a richer source to win anything.</summary>
     public const double H264Floor = 2.0;
 
-    /// <summary>What a re-encode at Lumen's quality usually leaves of the video, by source and target codec.</summary>
+    /// <summary>What a re-encode at Standard quality usually leaves of the video, by source and target codec.</summary>
     private const double H264ToHevc = 0.6;
     private const double OlderToHevc = 0.4;
     private const double OlderToH264 = 0.65;
@@ -99,8 +99,18 @@ public static class OptimizeRules
     // MPEG program streams (a DVD's files and what's ripped from them) and disc images.
     private static readonly string[] ProgramStreamExtensions = [".vob", ".mpg", ".mpeg", ".mpe", ".m2p", ".evo", ".iso", ".img"];
 
-    /// <summary>The quality number software encoders get: visually transparent at 1080p (Optimisarr's presets).</summary>
-    public static int Quality(string codec) => codec == OptimizeSettings.H264 ? 20 : 24;
+    /// <summary>The quality number software encoders get, lower for a better picture: Optimisarr's presets for
+    /// Standard, and from there down by <see cref="Finer"/>.</summary>
+    public static int Quality(string codec, string quality) => (codec == OptimizeSettings.H264 ? 20 : 24) - Finer(quality);
+
+    /// <summary>How many steps below Standard's a quality's number is. One this version doesn't know, or none (a
+    /// result from before there was a choice), is Standard.</summary>
+    public static int Finer(string? quality) => quality switch
+    {
+        OptimizeSettings.Highest => 4,
+        OptimizeSettings.Higher => 2,
+        _ => 0,
+    };
 
     public static double Floor(string codec) => codec == OptimizeSettings.H264 ? H264Floor : HevcFloor;
 
@@ -185,8 +195,10 @@ public static class OptimizeRules
     /// <summary>Whether a file is a candidate for a target codec, and about what it would come out at.</summary>
     /// <param name="file">The file, as the storage scan read it.</param>
     /// <param name="codec">The target: <see cref="OptimizeSettings.Hevc"/> or <see cref="OptimizeSettings.H264"/>.</param>
+    /// <param name="quality">The quality it would be re-encoded at: it changes the estimate, never whether the file is
+    /// one.</param>
     /// <param name="minSize">The smallest file worth the work, in bytes.</param>
-    public static OptimizeDecision Decide(StorageFile file, string codec, long minSize = MinSize)
+    public static OptimizeDecision Decide(StorageFile file, string codec, string quality, long minSize = MinSize)
     {
         if (file.Path is null || file.Size is not { } size || size <= 0)
         {
@@ -238,20 +250,31 @@ public static class OptimizeRules
             return new(OptimizeSkip.AlreadyCompact, 0);
         }
 
-        return new(OptimizeSkip.None, Estimate(size, seconds, pixels, file.AudioBitrate, rank, codec, floor));
+        return new(OptimizeSkip.None, Estimate(size, seconds, pixels, file.AudioBitrate, rank, codec, quality, floor));
     }
+
+    /// <summary>How much bigger than at Standard the video comes out, over a library. Measured on real films, where a
+    /// file that would come out no smaller counts as the original it's kept as.</summary>
+    private static double Bigger(string quality) => quality switch
+    {
+        OptimizeSettings.Highest => 1.5,
+        OptimizeSettings.Higher => 1.25,
+        _ => 1,
+    };
 
     /// <summary>
     /// About what the file would weigh re-encoded: its audio and subtitles are copied as they are, and its video
     /// shrinks by the usual share for its codec, but never under the bits a picture of its size needs.
     /// </summary>
-    private static long Estimate(long size, double seconds, double pixels, long? audioBitrate, int rank, string codec, double floor)
+    private static long Estimate(long size, double seconds, double pixels, long? audioBitrate, int rank, string codec, string quality, double floor)
     {
         // Audio that reports no bitrate is taken as none: the video then looks bigger, and so does the estimate's floor.
         var other = Math.Min((long)((audioBitrate ?? 0) * seconds / 8), size / 2);
         var video = size - other;
-        var ratio = codec == OptimizeSettings.H264 ? OlderToH264 : rank == 1 ? H264ToHevc : OlderToHevc;
-        var least = floor * pixels * seconds / 8;
+
+        // Both the share and the least go up with the quality, or a small film would promise the same saving at each one.
+        var ratio = (codec == OptimizeSettings.H264 ? OlderToH264 : rank == 1 ? H264ToHevc : OlderToHevc) * Bigger(quality);
+        var least = floor * Bigger(quality) * pixels * seconds / 8;
         var estimated = other + (long)Math.Max(video * ratio, Math.Min(least, video));
         return Math.Min(estimated, size);
     }

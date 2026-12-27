@@ -34,10 +34,13 @@ export function OptimizeSummary({
   const settings = optimizeSettings(saved);
   const rootRef = useRef<HTMLDivElement>(null);
   const chosen = settings.libraries.join(',');
-  const asked = `${settings.codec}|${chosen}`;
+  const asked = `${settings.codec}|${settings.quality}|${chosen}`;
   const preview = usePolled(
     rootRef,
-    async () => ({ ...(await api.getOptimizePreview(settings.codec, settings.libraries)), asked }),
+    async () => ({
+      ...(await api.getOptimizePreview(settings.codec, settings.libraries, settings.quality)),
+      asked,
+    }),
     (p) => active && p.State === 'Computing',
     asked,
     pollMs,
@@ -50,7 +53,7 @@ export function OptimizeSummary({
     wasActive.current = active;
   }, [active]);
 
-  // Only an answer for the format and libraries saved now is shown: the last one may still be for other ones.
+  // Only an answer for the format, quality and libraries saved now is shown: the last one may still be for other ones.
   const current = preview.value?.asked === asked ? preview.value : null;
   const total = current?.State === 'Ready' ? (current.Preview?.Candidates ?? null) : null;
   // Ready without numbers is a scan that was stopped (Jellyfin shutting down): nothing more is coming by itself.

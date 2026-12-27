@@ -49,7 +49,7 @@ describe('saveConfig', () => {
 });
 
 describe('getOptimizePreview', () => {
-  const asked = async (...args: [string?, string[]?]): Promise<unknown> => {
+  const asked = async (...args: [string?, string[]?, string?]): Promise<unknown> => {
     const jellyfin = client(async () => ({ State: 'Ready' }));
     const getUrl = vi.spyOn(jellyfin, 'getUrl');
     await createAdminApi(jellyfin).getOptimizePreview(...args);
@@ -61,6 +61,11 @@ describe('getOptimizePreview', () => {
     // An empty value would reach the server as an absent one, which it answers for the saved libraries.
     expect(await asked('hevc', [])).toEqual({ codec: 'hevc', libraries: 'none' });
     expect(await asked('h264')).toEqual({ codec: 'h264' });
+    expect(await asked('hevc', ['a'], 'highest')).toEqual({
+      codec: 'hevc',
+      libraries: 'a',
+      quality: 'highest',
+    });
     expect(await asked()).toBeUndefined();
   });
 });

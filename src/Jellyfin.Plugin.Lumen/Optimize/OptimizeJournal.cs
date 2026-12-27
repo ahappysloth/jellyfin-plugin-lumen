@@ -48,9 +48,11 @@ public interface IOptimizeJournal
 
     /// <summary>What the journal knows of a file that would stop it being a candidate for a codec.</summary>
     /// <param name="codec">The codec.</param>
+    /// <param name="quality">The quality files would be optimized at now: one that saved nothing at a higher quality is
+    /// worth another try.</param>
     /// <param name="now">The time, by which a file waiting to be tried again (<see cref="OptimizeRecord.RetryAfter"/>)
     /// is still waiting or not; with none given, it's taken as still waiting.</param>
-    Func<StorageFile, OptimizeSkip> History(string codec, DateTimeOffset? now = null);
+    Func<StorageFile, OptimizeSkip> History(string codec, string quality, DateTimeOffset? now = null);
 }
 
 /// <summary>What Lumen did with one file: enough to say so, to not do it twice, and to undo it.</summary>
@@ -92,6 +94,8 @@ public interface IOptimizeJournal
 /// (<see cref="OptimizeFiles.Drive"/>) when this job's files were last about to be moved; null when that was no
 /// drive of its own. It can only be seen while the drive is there, and is what tells the empty folder it leaves when
 /// it's offline from one the move itself emptied. Null too in a history written before this was noted.</param>
+/// <param name="Quality">The quality asked for (<see cref="OptimizeSettings.Quality"/>); null in a history written
+/// before there was a choice, when it was Standard.</param>
 public sealed record OptimizeRecord(
     string Id,
     Guid ItemId,
@@ -116,7 +120,8 @@ public sealed record OptimizeRecord(
     DateTimeOffset? OriginalDueAt = null,
     string? ReplacedSeen = null,
     DateTimeOffset? RetryAfter = null,
-    OptimizeDrive? Drive = null)
+    OptimizeDrive? Drive = null,
+    string? Quality = null)
 {
     /// <summary>Gets a value indicating whether the original is still kept aside, to be put back or deleted. Not while
     /// an Undo of it is half-done: where it is then is for recovery to find out.</summary>
@@ -230,7 +235,7 @@ public sealed class OptimizeJournal : IOptimizeJournal
         }
     }
 
-    public Func<StorageFile, OptimizeSkip> History(string codec, DateTimeOffset? now = null)
+    public Func<StorageFile, OptimizeSkip> History(string codec, string quality, DateTimeOffset? now = null)
     {
         var bySource = new Dictionary<string, OptimizeRecord>(OptimizePaths.Comparer);
         var byFinal = new Dictionary<string, OptimizeRecord>(OptimizePaths.Comparer);
@@ -271,6 +276,9 @@ public sealed class OptimizeJournal : IOptimizeJournal
                 // Jellyfin's database can still describe the original for a while after the optimized file took its
                 // place (or went to another folder): either way this file is done.
                 OptimizeState.Done or OptimizeState.Swapping => OptimizeSkip.AlreadyOptimized,
+
+                // Too big at a higher quality says nothing of a lower one's file.
+                OptimizeState.NoSaving when OptimizeRules.Finer(record.Quality) > OptimizeRules.Finer(quality) => OptimizeSkip.None,
                 OptimizeState.Failed or OptimizeState.NoSaving when record.ToCodec == codec && (!record.Retry || (record.RetryAfter is { } after && !(now >= after))) => OptimizeSkip.TriedBefore,
                 _ => OptimizeSkip.None,
             };

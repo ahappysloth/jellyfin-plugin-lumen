@@ -84,6 +84,20 @@ public class OptimizePartsTests
         Assert.Contains("-map -0:d", args, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("libx265", OptimizeSettings.Higher, "-crf 22")]
+    [InlineData("libx265", OptimizeSettings.Highest, "-crf 20")]
+    [InlineData("hevc_nvenc", OptimizeSettings.Higher, "-cq 18")]
+    [InlineData("hevc_nvenc", OptimizeSettings.Highest, "-cq 16")]
+    [InlineData("hevc_videotoolbox", OptimizeSettings.Higher, "-q:v 69")]
+    [InlineData("hevc_videotoolbox", OptimizeSettings.Highest, "-q:v 73")]
+    public void ABetterQuality_ReachesEveryKindOfEncoder(string encoder, string quality, string expected)
+    {
+        var args = string.Join(' ', OptimizeCommand.Build(new OptimizeJob("/m/in.mkv", "/m/out.mkv", "hevc", new OptimizeEncoder(encoder), 8, 0, "hevc", Quality: quality)));
+
+        Assert.Contains($" {expected} ", args, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AppleH264_HasItsOwnQuality()
     {

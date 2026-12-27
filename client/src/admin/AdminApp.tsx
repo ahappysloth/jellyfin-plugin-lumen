@@ -254,6 +254,7 @@ export function AdminApp({
       OptimizeEnabled: config.OptimizeEnabled,
       OptimizeCodec: config.OptimizeCodec,
       OptimizeEncoder: config.OptimizeEncoder,
+      OptimizeQuality: config.OptimizeQuality,
       OptimizeOriginalsDays: config.OptimizeOriginalsDays,
       OptimizeLocation: config.OptimizeLocation,
       OptimizeFolder: config.OptimizeFolder,

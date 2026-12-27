@@ -15,7 +15,9 @@ namespace Jellyfin.Plugin.Lumen.Optimize;
 /// <param name="Libraries">The libraries files are optimized in, as <see cref="LibrariesOf"/> writes them: one string,
 /// so that two settings with the same libraries are equal. Empty, no file is optimized. It narrows only which files
 /// a run takes up: Undo, deleting originals and putting an interrupted job right go by what was done, wherever.</param>
-public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder, int OriginalsDays, string Location, string? Folder, string Libraries = "")
+/// <param name="Quality">How much of the picture is kept: <see cref="Standard"/>, <see cref="Higher"/> or
+/// <see cref="Highest"/>.</param>
+public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder, int OriginalsDays, string Location, string? Folder, string Libraries = "", string Quality = OptimizeSettings.Standard)
 {
     public const string Hevc = "hevc";
     public const string H264 = "h264";
@@ -24,11 +26,18 @@ public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder
     public const string EncoderHardware = "hardware";
     public const string EncoderSoftware = "software";
 
+    public const string Standard = "standard";
+    public const string Higher = "higher";
+    public const string Highest = "highest";
+
     public const string InLibrary = "library";
     public const string InFolder = "folder";
 
     /// <summary>What an admin is told when the optimizer is on with no library to work in.</summary>
     public const string NoLibraries = "Choose at least one library for the optimizer to work in.";
+
+    /// <summary>What an admin is told when a quality is none of the choices.</summary>
+    public const string UnknownQuality = "The quality must be Standard, Higher or Highest.";
 
     /// <summary>What an admin is told when the stored place for optimized files is none this version knows.</summary>
     public const string UnknownLocation = "The saved choice of where optimized files go isn't one this version of Lumen knows. Choose it again on the Optimize tab and save.";
@@ -39,6 +48,8 @@ public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder
     public static bool IsCodec(string? value) => value is Hevc or H264;
 
     public static bool IsEncoder(string? value) => value is EncoderAuto or EncoderHardware or EncoderSoftware;
+
+    public static bool IsQuality(string? value) => value is Standard or Higher or Highest;
 
     public static bool IsLocation(string? value) => value is InLibrary or InFolder;
 
@@ -52,7 +63,8 @@ public sealed record OptimizeSettings(bool Enabled, string Codec, string Encoder
         // originals deleted that nobody chose that for. A run stops at it instead.
         config.OptimizeLocation ?? InLibrary,
         string.IsNullOrWhiteSpace(config.OptimizeFolder) ? null : config.OptimizeFolder.Trim(),
-        LibrariesOf(config.OptimizeLibraries));
+        LibrariesOf(config.OptimizeLibraries),
+        IsQuality(config.OptimizeQuality) ? config.OptimizeQuality : Standard);
 
     /// <summary>The library ids among <paramref name="ids"/>, each once, in one order, as one string. What isn't an
     /// id is left out: it names no library.</summary>
