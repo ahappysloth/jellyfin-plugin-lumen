@@ -2,6 +2,7 @@ using System.Globalization;
 using Jellyfin.Plugin.Lumen.Configuration;
 using Jellyfin.Plugin.Lumen.Optimize;
 using Jellyfin.Plugin.Lumen.Storage;
+using MediaBrowser.Common.Configuration;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 
@@ -31,12 +32,17 @@ internal sealed class FakeHost : IOptimizeHost
 
     public List<string> Changed { get; } = [];
 
+    /// <summary>Gets where each title's file is, for the titles there are.</summary>
+    public Dictionary<Guid, string> Titles { get; } = [];
+
     public bool HasEncoder(string name) => !MissingEncoders.Contains(name);
 
     public IReadOnlyList<string> LibraryFolders() => Folders;
 
     public IReadOnlyList<string> LibraryFolders(IReadOnlySet<Guid> libraries) =>
         Folders.Where(f => LibrariesOf.GetValueOrDefault(f, [OptimizeTestData.Movies]).Any(libraries.Contains)).ToList();
+
+    public string? PathOf(Guid itemId) => Titles.GetValueOrDefault(itemId);
 
     public bool AnyonePlaying() => Playing;
 
@@ -410,6 +416,7 @@ internal sealed class OptimizeHarness : IDisposable
         config.Current.Returns(_ => Config);
         ConfigStore = config;
         Service = new OptimizeService(config, _storage, Journal, Host, Tools, Runner, Activity, Time, new ListLogger<OptimizeService>()) { MinSize = 0 };
+        Compare = new OptimizeCompare(Journal, Host, Tools, Substitute.For<IApplicationPaths>(), Time, new ListLogger<OptimizeCompare>());
     }
 
     public static EncoderChoice Software { get; } = new(new OptimizeEncoder("libx265"), null, null);
@@ -438,6 +445,8 @@ internal sealed class OptimizeHarness : IDisposable
 
     public OptimizeService Service { get; }
 
+    public OptimizeCompare Compare { get; }
+
     /// <summary>The optimizer as it is after Jellyfin restarts: the same files and history, nothing remembered.</summary>
     public OptimizeService Restarted() =>
         new(ConfigStore, _storage, Journal, Host, Tools, Runner, Activity, Time, new ListLogger<OptimizeService>()) { MinSize = 0 };
@@ -456,6 +465,7 @@ internal sealed class OptimizeHarness : IDisposable
 
     public void Dispose()
     {
+        Compare.Dispose();
         _storage.Dispose();
         Library.Dispose();
     }

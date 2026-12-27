@@ -12,6 +12,7 @@ export const itemMenuStrings = {
   copyFailed: 'Couldn’t copy the stream URL',
   mediaInfo: 'Media info',
   trailerInfo: 'Trailer info',
+  compare: 'Compare with original',
   editMetadata: 'Edit metadata',
   editImages: 'Edit images',
   editSubtitles: 'Edit subtitles',

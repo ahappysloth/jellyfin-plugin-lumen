@@ -2662,7 +2662,7 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.True(condition());
     }
 
-    private OptimizeController Controller(ITaskManager tasks) => new(_h.Storage, _h.ConfigStore, _h.Service, _h.Journal, tasks);
+    private OptimizeController Controller(ITaskManager tasks) => new(_h.Storage, _h.ConfigStore, _h.Service, _h.Journal, tasks, _h.Compare);
 
     /// <summary>A film optimized, its file since replaced (as an upgrade leaves it), and the admin's agreement to
     /// delete its original given: held.</summary>

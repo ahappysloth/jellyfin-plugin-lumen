@@ -158,6 +158,40 @@ public sealed record OptimizeResultDto(
     int Tries = 1,
     bool Gone = false);
 
+/// <summary>A title's two versions, for the page that shows one against the other.</summary>
+/// <param name="Id">The result's id.</param>
+/// <param name="Name">"Heat (1995)".</param>
+/// <param name="Seconds">How long the film runs.</param>
+/// <param name="ClipSeconds">How long a piece of it lasts.</param>
+/// <param name="OriginalSize">The original's bytes.</param>
+/// <param name="OptimizedSize">The optimized file's bytes.</param>
+/// <param name="OriginalCodec">The original's video codec, as FFmpeg names it.</param>
+/// <param name="OptimizedCodec">The optimized file's.</param>
+/// <param name="Width">Their picture's width in pixels.</param>
+/// <param name="Height">Its height.</param>
+/// <param name="Detail">Whether the picture is too large to be shown whole at full size, so its middle can be asked
+/// for instead.</param>
+public sealed record OptimizeCompareDto(
+    string Id,
+    string Name,
+    double Seconds,
+    int ClipSeconds,
+    long OriginalSize,
+    long OptimizedSize,
+    string OriginalCodec,
+    string OptimizedCodec,
+    int Width,
+    int Height,
+    bool Detail);
+
+/// <summary>Which result a title in the library can be compared by.</summary>
+/// <param name="Id">The result's id; null when there's nothing to compare.</param>
+public sealed record OptimizeComparableDto(string? Id);
+
+/// <summary>How far a piece of both versions has got.</summary>
+/// <param name="Percent">0 to 100.</param>
+public sealed record OptimizeClipDto(double Percent);
+
 /// <summary>The kept originals already past a number of days.</summary>
 /// <param name="Count">How many.</param>
 /// <param name="Size">Their bytes.</param>

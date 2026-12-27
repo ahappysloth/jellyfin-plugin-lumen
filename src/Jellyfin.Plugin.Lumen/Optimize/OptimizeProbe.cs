@@ -30,6 +30,11 @@ public sealed record MediaFacts(
     /// <summary>Gets the time the file starts at: broadcast recordings seldom start at 0.</summary>
     public double StartSeconds { get; init; }
 
+    /// <summary>Gets the time of the file that's 0 in a re-encode of it (<see cref="OptimizeCommand.Build"/>). In a
+    /// transport stream FFmpeg counts from the first of the streams it's given, and the data streams aren't: one that
+    /// starts before the rest doesn't count.</summary>
+    public double EncodedFromSeconds { get; init; }
+
     /// <summary>Gets how long the main video stream itself runs, where the container says; null when it doesn't.</summary>
     public double? VideoSeconds { get; init; }
 
@@ -79,6 +84,7 @@ public static partial class OptimizeProbe
             long? videoFrames = null;
             double? frameRate = null;
             bool interlaced = false, hdr = false;
+            double? firstKept = null;
             foreach (var stream in streams.EnumerateArray())
             {
                 var codec = Text(stream, "codec_name") ?? string.Empty;
@@ -106,6 +112,13 @@ public static partial class OptimizeProbe
                     case "subtitle":
                         subtitles.Add(codec);
                         break;
+                    default:
+                        continue;
+                }
+
+                if (Time(Text(stream, "start_time")) is { } begins && !(begins >= firstKept))
+                {
+                    firstKept = begins;
                 }
             }
 
@@ -113,13 +126,16 @@ public static partial class OptimizeProbe
             var start = 0d;
             var marked = false;
             var programStream = false;
+            var transportStream = false;
             if (root.TryGetProperty("format", out var format) && format.ValueKind == JsonValueKind.Object)
             {
                 seconds = Seconds(Text(format, "duration"));
                 start = Time(Text(format, "start_time")) ?? 0;
 
                 // "mpeg" is the program stream; a transport stream is "mpegts", which names its tracks up front.
-                programStream = (Text(format, "format_name") ?? string.Empty).Split(',').Contains("mpeg", StringComparer.OrdinalIgnoreCase);
+                var formats = (Text(format, "format_name") ?? string.Empty).Split(',');
+                programStream = formats.Contains("mpeg", StringComparer.OrdinalIgnoreCase);
+                transportStream = formats.Contains("mpegts", StringComparer.OrdinalIgnoreCase);
                 if (format.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Object)
                 {
                     // ffprobe reports tag keys in whatever case the container kept them.
@@ -133,6 +149,7 @@ public static partial class OptimizeProbe
             {
                 VideoOrdinal = videoOrdinal,
                 StartSeconds = start,
+                EncodedFromSeconds = transportStream ? firstKept ?? start : start,
                 VideoSeconds = videoSeconds,
                 VideoFrames = videoFrames,
                 FrameRate = frameRate,

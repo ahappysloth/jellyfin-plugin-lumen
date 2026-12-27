@@ -376,6 +376,12 @@ real phone shows what the installer and the launch do.
       deleted from the library leaves "Needs attention" within about ten minutes of Jellyfin noticing.
 - [ ] Optimize: with originals kept, Activity says how much "more in use for now" and what deleting them does; after
       **Delete kept originals…** it says the same amount "less" as was announced, now as "saved so far".
+- [ ] Compare with original, as an administrator: an optimized title's **More** menu has it, and so has its row in
+      Activity (**Compare**). A clip plays within a few seconds; pressing the picture switches between the versions
+      without a jump, also when paused. Move the slider: another clip plays from there. Check a 4K title's **Full
+      detail**, **Full screen** (Escape leaves it, a second Escape closes), and an iPhone. Afterwards
+      `<cache>/lumen-compare` is empty. Another user's menu, the TV layout, and a title whose original was deleted
+      don't have it.
 - [ ] Optimize on a TV (or the TV layout), with a file tried several times: the remote opens its earlier attempts,
       moves through each of them, and gets to the **Undo** of one that has it.
 - [ ] Optimize: turn the switch off and Save while a file is being encoded: within a few seconds the run ends (a

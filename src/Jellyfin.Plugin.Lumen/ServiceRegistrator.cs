@@ -59,6 +59,7 @@ public sealed class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<OptimizeActivity>();
         serviceCollection.AddSingleton<OptimizeRunner>();
         serviceCollection.AddSingleton<OptimizeService>();
+        serviceCollection.AddSingleton<OptimizeCompare>();
 
         serviceCollection.AddSingleton<HomeCache>();
         serviceCollection.AddSingleton<IWatchHistoryService, WatchHistoryService>();

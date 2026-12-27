@@ -22,6 +22,9 @@ vi.mock('../trailerInfo/lazyTrailerInfo', () => ({
   settleMediaInfo: trailerInfo.settleMediaInfo,
 }));
 
+const compare = vi.hoisted(() => ({ openCompareDialog: vi.fn() }));
+vi.mock('../compare/lazyCompare', () => ({ loadCompare: () => Promise.resolve(compare) }));
+
 const full = {
   Id: 'm1',
   Name: 'Alpha',
@@ -81,7 +84,11 @@ describe('the item menu', () => {
       .filter((i) => i.classList.contains('lmn-menu__item--separated'))
       .map((i) => i.textContent);
     expect(separated).toEqual(['Edit metadata', 'Delete movie']);
-    expect(client.requests.map((r) => new URL(r.url).pathname)).toEqual(['/Items/m1', '/Users/user1']);
+    expect(client.requests.map((r) => new URL(r.url).pathname)).toEqual([
+      '/Items/m1',
+      '/Users/user1',
+      '/Lumen/Admin/Optimize/Items/m1/Comparable',
+    ]);
   });
 
   it('asks for the user once per page load, and not for a page’s own full item', async () => {
@@ -168,6 +175,41 @@ describe('the item menu', () => {
     expect(
       (await prepareItemMenu(makeContext(client), show as BaseItem, { complete: true })).commands,
     ).not.toContain('trailerinfo');
+  });
+
+  it('compares an optimized title with its original, for an administrator, not on a TV', async () => {
+    const optimized = (user: object, layout: 'desktop' | 'tv' = 'desktop', id: string | null = 'job1') => {
+      const client = createFakeClient(
+        routes({ 'Users/user1': user, 'Lumen/Admin/Optimize/Items/m1/Comparable': { Id: id } }),
+      );
+      resetItemMenuUsers();
+      return makeContext(client, { layout });
+    };
+    // Not jellyfin-web's to offer.
+    vi.spyOn(dialogs, 'stockItemCommands').mockResolvedValue(['edit']);
+    const prepare = (ctx: ReturnType<typeof optimized>) =>
+      prepareItemMenu(ctx, full as BaseItem, { complete: true });
+    expect((await prepare(optimized(admin, 'desktop', null))).commands).toEqual(['edit']);
+    expect((await prepare(optimized(admin, 'tv'))).commands).toEqual(['edit']);
+    expect((await prepare(optimized(kid))).commands).not.toContain('compare');
+
+    const ctx = optimized(admin);
+    render(<ContextMenuHost />);
+    const menu = await prepare(ctx);
+    expect(menu.commands).toEqual(['compare', 'edit']);
+    act(() => menu.open({ x: 0, y: 0, returnFocus: null }));
+    choose('Compare with original');
+    await waitFor(() =>
+      expect(compare.openCompareDialog).toHaveBeenCalledWith(ctx.client, 'job1', expect.anything()),
+    );
+
+    // Not over a page gone to while its file loaded.
+    compare.openCompareDialog.mockClear();
+    act(() => menu.open({ x: 0, y: 0, returnFocus: null }));
+    choose('Compare with original');
+    window.history.pushState(null, '', '#/elsewhere');
+    await new Promise((done) => setTimeout(done));
+    expect(compare.openCompareDialog).not.toHaveBeenCalled();
   });
 
   it("opens jellyfin-web's dialog once its stylesheet is in, so it doesn't restyle as it shows", async () => {
@@ -261,8 +303,13 @@ describe('the item menu', () => {
     loaded.mockReturnValue(true);
     act(() => menu.open({ x: 0, y: 0, returnFocus: null }));
     await waitFor(() => expect(labels()).toEqual(['Add to playlist', 'Edit metadata', 'Delete movie']));
-    // The full item it already had: only the user is asked for, once.
-    expect(client.requests.map((r) => new URL(r.url).pathname)).toEqual(['/Items/m1', '/Users/user1']);
+    // The full item it already had, and the user, aren't asked for again.
+    expect(client.requests.map((r) => new URL(r.url).pathname)).toEqual([
+      '/Items/m1',
+      '/Users/user1',
+      '/Lumen/Admin/Optimize/Items/m1/Comparable',
+      '/Lumen/Admin/Optimize/Items/m1/Comparable',
+    ]);
   });
 
   it("waits up to 30 s for jellyfin-web's item menu to load", () => {

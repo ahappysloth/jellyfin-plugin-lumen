@@ -13,6 +13,7 @@ export type ItemCommand =
   | 'copy-stream'
   | 'moremediainfo'
   | 'trailerinfo'
+  | 'compare'
   | 'edit'
   | 'editimages'
   | 'editsubtitles'
@@ -50,6 +51,8 @@ export interface MenuEnv {
    * "Trailer info" (views/trailerInfo), which a movie's Media info has as a section.
    */
   trailerInfo?: boolean;
+  /** The optimizer still has this title's original: Lumen's own "Compare with original" (views/compare). */
+  compare?: boolean;
 }
 
 /** Lumen's order: the everyday actions first, then the administrator's editors, then Delete on its own. */
@@ -62,6 +65,7 @@ export const COMMAND_GROUPS: readonly (readonly ItemCommand[])[] = [
     'copy-stream',
     'moremediainfo',
     'trailerinfo',
+    'compare',
   ],
   ['edit', 'editimages', 'editsubtitles', 'identify', 'refresh'],
   ['delete'],
@@ -178,6 +182,7 @@ export function itemCommands(item: MenuItem, policy: MenuPolicy, env: MenuEnv): 
   if (canIdentify(policy, item)) offered.add('identify');
   if (item.MediaSources) offered.add('moremediainfo');
   else if (env.trailerInfo && (item.Type === 'Series' || item.Type === 'Movie')) offered.add('trailerinfo');
+  if (env.compare) offered.add('compare');
   if (canRefreshMetadata(policy, item)) offered.add('refresh');
   const ordered: ItemCommand[] = [];
   for (const group of COMMAND_GROUPS)

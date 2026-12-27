@@ -127,6 +127,14 @@ picture looks. Watch an optimized file before its original is deleted: until the
   copy (the usual Sonarr and Radarr setup while a download is seeding), the original's data stays on the disk through
   that other link even after its kept original is deleted, so the optimized file is extra space until the download's
   copy goes too. Lumen doesn't look for such links: the savings it shows go by the files' sizes.
+- **Compare with original** shows what optimizing did to the picture, before you delete the original: about 20 seconds
+  of both versions, playing together, and a press on the picture (or on **Original** and **Optimized**) switches between
+  them on the same frame. Pause to look at one frame, or move the slider to another part of the film. It's in a title's
+  **More** menu and on its row in Activity (**Compare**), for administrators only, and only while the original is still
+  there. It isn't on TVs. Jellyfin's FFmpeg converts both versions the same way into one short video any browser plays, without sound, so
+  what you see is very close to the files but not exact. A picture wider than 1080p's is shown smaller, or, with **Full
+  detail**, its middle at its real size. Nothing is converted until you ask, one clip is made at a time, and it's
+  deleted from Jellyfin's cache once it's been sent. Neither file is changed.
 - **Activity** has one row for each file, saying how it stands now, with its earlier attempts folded away under it (the last few, and any that can still be undone).
   Files that failed come first, under **Needs attention**. Above them it says what the optimized files took before and
   take after (those files only, not the whole library), and how much less, or for now more, the disk holds for it. A file that failed or saved nothing isn't tried again unless you press

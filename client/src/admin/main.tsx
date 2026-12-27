@@ -1,14 +1,15 @@
 import { getApiClient } from '../compat/jellyfin';
 import { mountAdmin } from './mount';
 import dropdownCss from '../styles/dropdown.css?inline';
+import compareCss from '../styles/compare.css?inline';
 import css from './admin.css?inline';
 
-/** The admin bundle has no separate stylesheet; inject it once, scoped to .lmn-admin. */
+/** The admin bundle has no separate stylesheet; inject it once, scoped to .lmn-admin and .lmn-compare. */
 function injectStyles(): void {
   if (document.getElementById('lmn-admin-style')) return;
   const style = document.createElement('style');
   style.id = 'lmn-admin-style';
-  style.textContent = dropdownCss + css;
+  style.textContent = dropdownCss + compareCss + css;
   document.head.appendChild(style);
 }
 

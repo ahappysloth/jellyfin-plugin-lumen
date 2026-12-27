@@ -448,6 +448,7 @@ export function OptimizeSettings({
     // Only said where a run would otherwise delete it for its age.
     sayKeptUntil: deletesAfter(saved ?? config) < Infinity,
     onUndo: undo,
+    onCompare: (result: OptimizeResult, button: Element) => api.compareOptimized(result.Id, button),
     onRetry: (result: OptimizeResult) => void act(() => api.retryOptimize(result.Id)),
   };
 
@@ -929,6 +930,7 @@ interface ResultActions {
   openHistories: Map<string, boolean>;
   sayKeptUntil: boolean;
   onUndo: (result: OptimizeResult) => void;
+  onCompare: (result: OptimizeResult, button: Element) => void;
   onRetry: (result: OptimizeResult) => void;
 }
 
@@ -1018,9 +1020,29 @@ function detailsOf(r: OptimizeResult, sayKeptUntil: boolean): string {
     .join(' · ');
 }
 
-function ResultButtons({ result, disabled, onUndo, onRetry }: { result: OptimizeResult } & ResultActions) {
+function ResultButtons({
+  result,
+  disabled,
+  onUndo,
+  onCompare,
+  onRetry,
+}: { result: OptimizeResult } & ResultActions) {
+  // A copy in another folder can be undone, and its original is the library's own file. Not on a TV, as in a title's
+  // menu (views/itemMenu/itemMenu.ts).
+  const comparable =
+    result.State === 'Done' && (result.OriginalKept || result.CanUndo) && getLayout() !== 'tv';
   return (
     <>
+      {comparable && (
+        <button
+          type="button"
+          class="lmna-btn lmna-optimize__act"
+          aria-label={`Compare ${result.Name} with its original`}
+          onClick={(e) => onCompare(result, e.currentTarget)}
+        >
+          Compare
+        </button>
+      )}
       {result.CanUndo && (
         <button
           type="button"
