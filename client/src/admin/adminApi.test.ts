@@ -48,6 +48,19 @@ describe('saveConfig', () => {
   });
 });
 
+describe('getLibraries', () => {
+  it('says what each library holds, which leaves out those without video', async () => {
+    const jellyfin = client(async () => [
+      { Name: 'Movies', ItemId: 'a', CollectionType: 'movies', Locations: ['/m'] },
+      { Name: 'Mixed', ItemId: 'b' },
+    ]);
+    await expect(createAdminApi(jellyfin).getLibraries()).resolves.toEqual([
+      { id: 'a', name: 'Movies', type: 'movies' },
+      { id: 'b', name: 'Mixed', type: undefined },
+    ]);
+  });
+});
+
 describe('getOptimizePreview', () => {
   const asked = async (...args: [string?, string[]?, string?]): Promise<unknown> => {
     const jellyfin = client(async () => ({ State: 'Ready' }));

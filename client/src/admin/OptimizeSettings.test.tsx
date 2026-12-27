@@ -373,6 +373,40 @@ describe('OptimizeSettings libraries', () => {
     expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [], 'standard');
   });
 
+  it('lists them by name, leaving out those without video unless one was chosen', async () => {
+    const names = () =>
+      within(screen.getByRole('group', { name: 'Libraries to optimize' }))
+        .getAllByRole('switch')
+        .map((s) => s.closest('label')!.querySelector('.lmna-switch__text > span')?.textContent);
+    const libraries: Option[] = [
+      { id: SHOWS, name: 'Real Shows', type: 'tvshows' },
+      { id: '11111111111111111111111111111111', name: 'Songs', type: 'music' },
+      { id: '22222222222222222222222222222222', name: 'Audiobooks', type: 'books' },
+      { id: MUSIC, name: 'Concerts', type: 'musicvideos' },
+      { id: MOVIES, name: 'Real Films', type: 'movies' },
+      { id: '33333333333333333333333333333333', name: 'Mixed', type: null },
+      { id: '44444444444444444444444444444444', name: 'New kind', type: 'holograms' },
+    ];
+    const { unmount } = render(<Page api={fakeApi()} libraries={libraries} />);
+    await screen.findByText('About 360 GB');
+    expect(names()).toEqual(['Concerts', 'Mixed', 'New kind', 'Real Films', 'Real Shows']);
+    unmount();
+
+    // Not taken for one that has left Jellyfin.
+    render(
+      <Page
+        api={fakeApi()}
+        libraries={libraries}
+        initial={config({ OptimizeLibraries: ['11111111111111111111111111111111'] })}
+      />,
+    );
+    await screen.findByText('About 360 GB');
+    expect(names()).toEqual(['Concerts', 'Mixed', 'New kind', 'Real Films', 'Real Shows', 'Songs']);
+    // Turned off, it stays to be turned on again until that's saved.
+    fireEvent.click(library('Songs'));
+    expect(library('Songs')).not.toBeChecked();
+  });
+
   it('writes the libraries turned on to the configuration, and asks what those would save', async () => {
     const onUpdate = vi.fn();
     const api = fakeApi();
@@ -513,7 +547,7 @@ describe('OptimizeSettings libraries', () => {
     const group = screen.getByRole('group', { name: 'Libraries to optimize' });
 
     expect(group).toHaveTextContent('Couldn’t load the libraries to choose from. The saved choice is kept');
-    expect(group).not.toHaveTextContent('Jellyfin has no libraries');
+    expect(group).not.toHaveTextContent('Jellyfin has no video libraries');
     expect(within(group).queryAllByRole('switch')).toHaveLength(0);
     expect(group).not.toHaveTextContent('Turn on at least one library');
   });
@@ -525,7 +559,7 @@ describe('OptimizeSettings libraries', () => {
     await screen.findByText('About 360 GB');
     expect(screen.queryByRole('switch', { name: /^Odd/ })).toBeNull();
     expect(screen.getByRole('group', { name: 'Libraries to optimize' })).toHaveTextContent(
-      'Jellyfin has no libraries to choose from.',
+      'Jellyfin has no video libraries to choose from.',
     );
     unmount();
 
@@ -533,7 +567,7 @@ describe('OptimizeSettings libraries', () => {
     await screen.findByText('About 360 GB');
 
     expect(screen.getByRole('group', { name: 'Libraries to optimize' })).toHaveTextContent(
-      'Jellyfin has no libraries to choose from.',
+      'Jellyfin has no video libraries to choose from.',
     );
   });
 

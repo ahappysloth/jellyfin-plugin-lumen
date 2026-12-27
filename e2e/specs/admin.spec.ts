@@ -62,10 +62,35 @@ test('the save bar comes up with a change, wherever the page is scrolled, and go
 
     await save.click();
     await expect(bar.getByText('Settings saved.')).toBeVisible();
+    // Nothing left to save, and the bar no shorter for it (on phones the buttons' own line goes).
+    await expect(bar.getByRole('button')).toHaveCount(0);
+    if (page.viewportSize()!.width > 480) expect(Math.abs((await bar.boundingBox())!.height - box.height)).toBeLessThan(1);
     await expect(bar).toBeHidden();
   } finally {
     await resetLumen();
   }
+});
+
+test('the save bar going away doesn’t move a page scrolled to its end', async ({ page }) => {
+  await login(page, ADMIN);
+  await page.goto('/web/#/configurationpage?name=Lumen');
+  const root = page.locator('[id="lmn-admin-root"]:visible');
+  const bar = root.locator('.lmna-savebar');
+  const toggle = root.getByRole('switch', { name: 'Replace the home screen' });
+  await expect(toggle).toBeVisible();
+  const loaded = await toggle.isChecked();
+  const reset = root.getByRole('button', { name: 'Reset to defaults' });
+
+  // Clicked where it is, off screen: a click with the mouse would scroll to it first.
+  await toggle.evaluate((el: HTMLElement) => el.click());
+  await expect(bar).toBeVisible();
+  // The end of the page with the bar up: a page that got shorter as it went would be pulled back.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const from = (await reset.boundingBox())!.y;
+  await toggle.evaluate((el: HTMLElement) => el.click());
+  await expect(toggle).toBeChecked({ checked: loaded });
+  await expect(bar).toBeHidden();
+  expect((await reset.boundingBox())!.y).toBe(from);
 });
 
 test('on a small phone the save bar’s message sits on a line above its buttons, and the page doesn’t scroll sideways', async ({

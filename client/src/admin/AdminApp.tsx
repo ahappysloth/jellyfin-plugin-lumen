@@ -299,7 +299,7 @@ export function AdminApp({
   return (
     <form
       ref={formRef}
-      class={`lmn-admin${shown ? ' has-savebar' : ''}`}
+      class="lmn-admin"
       style={{ '--a-accent': config.AccentColor } as Record<string, string>}
       onSubmit={(e) => {
         e.preventDefault();
@@ -562,17 +562,13 @@ export function AdminApp({
             Discard
           </button>
         )}
-        {/* Out of the TV layout's D-pad while hidden: jellyfin-web's arrow-key navigation counts any button with a
-            box, and this one waits just below the window, so Down from a control above it would pick it and go
-            nowhere. */}
-        <button
-          type="submit"
-          class="lmna-btn lmna-btn--primary"
-          disabled={busy}
-          tabIndex={shown ? undefined : -1}
-        >
-          Save
-        </button>
+        {/* Only with something to save: gone once saved, and while the bar is down, where jellyfin-web's arrow-key
+            navigation on TVs would still find it just below the window. */}
+        {(dirty || status === 'saving') && (
+          <button type="submit" class="lmna-btn lmna-btn--primary" disabled={busy}>
+            Save
+          </button>
+        )}
       </div>
     </form>
   );
