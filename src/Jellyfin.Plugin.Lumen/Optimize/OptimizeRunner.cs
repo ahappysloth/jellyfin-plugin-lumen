@@ -174,7 +174,8 @@ public sealed class OptimizeRunner
             Retry: retry,
             SourcePrint: prints.Source,
             OptimizedPrint: prints.Optimized,
-            Drive: drive);
+            Drive: drive,
+            Quality: settings.Quality);
 
         var probed = await _tools.RunAsync(ffprobe, OptimizeCommand.Probe(plan.Source), null, ProbeLimit, cancellationToken).ConfigureAwait(false);
         var source = probed.Ok ? OptimizeProbe.Parse(probed.Output) : null;
@@ -673,7 +674,7 @@ public sealed class OptimizeRunner
         Func<bool> stillOn,
         CancellationToken cancellationToken)
     {
-        var job = new OptimizeJob(plan.Source, plan.Work, settings.Codec, with, source.BitDepth, _host.Threads, settings.Codec, source.VideoOrdinal, source.SubtitleCodecs);
+        var job = new OptimizeJob(plan.Source, plan.Work, settings.Codec, with, source.BitDepth, _host.Threads, settings.Codec, source.VideoOrdinal, source.SubtitleCodecs, settings.Quality);
         var reader = new OptimizeProgress();
         var frames = source.VideoFrames ?? ((source.VideoSeconds ?? source.Seconds) * source.FrameRate);
         var grown = false;

@@ -26,7 +26,7 @@ public class OptimizePreviewTests
             File("Clip", 50_000_000, seconds: 30, library: Shows),
         };
 
-        var preview = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, TestData.Now);
+        var preview = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, OptimizeSettings.Standard, TestData.Now);
 
         Assert.Equal(OptimizeSettings.Hevc, preview.Codec);
         Assert.Equal(TestData.Now, preview.ComputedAt);
@@ -44,7 +44,7 @@ public class OptimizePreviewTests
     {
         var files = Enumerable.Range(1, 20).Select(i => File($"Film {i:00}", (3 + i) * Gb)).ToList();
 
-        var biggest = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, TestData.Now).Biggest;
+        var biggest = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, OptimizeSettings.Standard, TestData.Now).Biggest;
 
         Assert.Equal(OptimizePreview.TopCount, biggest.Count);
         Assert.Equal("Film 20", biggest[0].Name);
@@ -58,12 +58,12 @@ public class OptimizePreviewTests
     {
         var shared = File("Shared", 10 * Gb) with { LibraryIds = [Movies, Shows] };
 
-        var preview = OptimizePreview.Build([shared, File("Arrival (2016)", codec: "hevc")], Libraries, OptimizeSettings.Hevc, TestData.Now);
+        var preview = OptimizePreview.Build([shared, File("Arrival (2016)", codec: "hevc")], Libraries, OptimizeSettings.Hevc, OptimizeSettings.Standard, TestData.Now);
 
         Assert.Equal((1, 10 * Gb), (preview.Candidates.Files, preview.Candidates.Size));
         Assert.Equal(["Movies", "Shows"], preview.Libraries.Select(l => l.Name));
 
-        var none = OptimizePreview.Build([File("Arrival (2016)", codec: "hevc")], Libraries, OptimizeSettings.Hevc, TestData.Now);
+        var none = OptimizePreview.Build([File("Arrival (2016)", codec: "hevc")], Libraries, OptimizeSettings.Hevc, OptimizeSettings.Standard, TestData.Now);
         Assert.Empty(none.Libraries);
         Assert.Equal(0, none.Candidates.Files);
     }
@@ -79,7 +79,7 @@ public class OptimizePreviewTests
             File("Arrival (2016)", 9 * Gb, codec: "hevc", library: Shows),
         };
 
-        var preview = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, TestData.Now, chosen: new HashSet<Guid> { Movies });
+        var preview = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, OptimizeSettings.Standard, TestData.Now, chosen: new HashSet<Guid> { Movies });
 
         // In either of its libraries is enough for the one in two.
         Assert.Equal((2, 22 * Gb), (preview.Candidates.Files, preview.Candidates.Size));
@@ -99,8 +99,8 @@ public class OptimizePreviewTests
     {
         var files = new[] { File("Heat (1995)", 12 * Gb), File("The Wire S01E01", 3 * Gb, library: Shows) };
 
-        var unset = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, TestData.Now);
-        var none = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, TestData.Now, chosen: new HashSet<Guid>());
+        var unset = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, OptimizeSettings.Standard, TestData.Now);
+        var none = OptimizePreview.Build(files, Libraries, OptimizeSettings.Hevc, OptimizeSettings.Standard, TestData.Now, chosen: new HashSet<Guid>());
 
         Assert.Equal(2, unset.Candidates.Files);
         Assert.Equal(2, none.Candidates.Files);
@@ -117,6 +117,7 @@ public class OptimizePreviewTests
             [tried, fresh],
             Libraries,
             OptimizeSettings.Hevc,
+            OptimizeSettings.Standard,
             TestData.Now,
             f => f == tried ? OptimizeSkip.TriedBefore : OptimizeSkip.None);
 
@@ -127,7 +128,7 @@ public class OptimizePreviewTests
     [Fact]
     public void ChoosingH264_NeverCountsAnHevcLibraryAsSavings()
     {
-        var preview = OptimizePreview.Build([File(codec: "hevc"), File(codec: "h264")], Libraries, OptimizeSettings.H264, TestData.Now);
+        var preview = OptimizePreview.Build([File(codec: "hevc"), File(codec: "h264")], Libraries, OptimizeSettings.H264, OptimizeSettings.Standard, TestData.Now);
 
         Assert.Equal(0, preview.Candidates.Files);
         Assert.Equal(2, preview.Skipped.Single(s => s.Reason == "AlreadyEfficient").Files);

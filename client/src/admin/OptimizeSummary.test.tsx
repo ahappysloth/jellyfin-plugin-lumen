@@ -59,15 +59,20 @@ describe('OptimizeSummary', () => {
     await waitFor(() => expect(card).toHaveTextContent(/About 1\sGB\s+to save from 12 files/));
     expect(card).not.toHaveTextContent('in the libraries turned on');
     expect(card).toHaveTextContent('The optimizer is off.');
-    expect(getOptimizePreview).toHaveBeenCalledWith('hevc', []);
+    expect(getOptimizePreview).toHaveBeenCalledWith('hevc', [], 'standard');
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Optimize' }));
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
-  it('asks for the saved format and libraries, and says the estimate is for those', async () => {
+  it('asks for the saved format, quality and libraries, and says the estimate is for those', async () => {
     const { getOptimizePreview } = show(
-      saved({ OptimizeEnabled: true, OptimizeCodec: 'h264', OptimizeLibraries: [MOVIES, SHOWS] }),
+      saved({
+        OptimizeEnabled: true,
+        OptimizeCodec: 'h264',
+        OptimizeQuality: 'highest',
+        OptimizeLibraries: [MOVIES, SHOWS],
+      }),
       async () => ready(4, 8 * GB, 5 * GB, 'h264'),
     );
 
@@ -76,7 +81,7 @@ describe('OptimizeSummary', () => {
       expect(card).toHaveTextContent(/About 3\sGB\s+to save from 4 files in the libraries turned on/),
     );
     expect(card).toHaveTextContent('The optimizer is on for 2 libraries.');
-    expect(getOptimizePreview).toHaveBeenCalledWith('h264', [MOVIES, SHOWS]);
+    expect(getOptimizePreview).toHaveBeenCalledWith('h264', [MOVIES, SHOWS], 'highest');
   });
 
   it('counts one library as one', async () => {

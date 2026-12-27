@@ -43,6 +43,7 @@ function config(overrides: Partial<LumenConfig> = {}): LumenConfig {
     OptimizeEnabled: false,
     OptimizeCodec: 'hevc',
     OptimizeEncoder: 'auto',
+    OptimizeQuality: 'standard',
     OptimizeOriginalsDays: 0,
     OptimizeLocation: 'library',
     OptimizeFolder: null,
@@ -239,7 +240,7 @@ describe('OptimizeSettings preview', () => {
     expect(await within(section).findByText('About 360 GB')).toBeInTheDocument();
     expect(section).toHaveTextContent('from 120 files: 900 GB now, about 540 GB optimized');
     expect(section).toHaveTextContent('no file is read or changed');
-    expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc', []);
+    expect(api.getOptimizePreview).toHaveBeenCalledWith('hevc', [], 'standard');
 
     const libraries = within(section).getByRole('list', { name: 'Savings by library' });
     expect(within(libraries).getByText('Movies').closest('li')).toHaveTextContent('about 280 GB · 80 files');
@@ -276,7 +277,7 @@ describe('OptimizeSettings preview', () => {
 
     expect(onUpdate).toHaveBeenCalledWith({ OptimizeCodec: 'h264' });
     expect(await screen.findByText('About 4 GB')).toBeInTheDocument();
-    expect(api.getOptimizePreview).toHaveBeenLastCalledWith('h264', []);
+    expect(api.getOptimizePreview).toHaveBeenLastCalledWith('h264', [], 'standard');
     expect(screen.getByText(/Only older formats/)).toBeInTheDocument();
   });
 
@@ -367,7 +368,7 @@ describe('OptimizeSettings libraries', () => {
     expect(library('Music videos').closest('label')).toHaveTextContent('Nothing to optimize right now');
     expect(group).toHaveTextContent('A library you add to Jellyfin later stays off');
     // With none turned on the preview is of every library.
-    expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', []);
+    expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [], 'standard');
   });
 
   it('writes the libraries turned on to the configuration, and asks what those would save', async () => {
@@ -377,11 +378,15 @@ describe('OptimizeSettings libraries', () => {
     await screen.findByText('About 360 GB');
 
     fireEvent.click(library('Shows'));
-    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [SHOWS]));
+    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [SHOWS], 'standard'));
     fireEvent.click(library('Movies'));
-    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [MOVIES, SHOWS]));
+    await waitFor(() =>
+      expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [MOVIES, SHOWS], 'standard'),
+    );
     fireEvent.click(library('Shows'));
-    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [MOVIES]));
+    await waitFor(() =>
+      expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [MOVIES], 'standard'),
+    );
 
     // Written the one way the server stores them, in one order: put back as it was, a choice is the saved one again.
     expect(onUpdate.mock.calls.map((c) => c[0])).toEqual([
@@ -635,6 +640,45 @@ describe('OptimizeSettings choices', () => {
     expect(screen.getByText(/Your library isn’t touched.*extra space.*5% free/)).toBeInTheDocument();
   });
 
+  it('says what each quality costs, and works out the savings again for the one picked', async () => {
+    const onUpdate = vi.fn();
+    const answers: ((status: OptimizePreviewStatus) => void)[] = [];
+    const api = fakeApi({
+      getOptimizePreview: vi.fn((_codec?: string, _libraries?: string[], quality?: string) =>
+        quality === 'highest'
+          ? new Promise<OptimizePreviewStatus>((resolve) => answers.push(resolve))
+          : Promise.resolve(ready()),
+      ),
+    });
+    render(<Page api={api} onUpdate={onUpdate} />);
+    await screen.findByText('About 360 GB');
+    expect(screen.getByText(/^Smallest files.*on the processor.*out of 100/)).toBeInTheDocument();
+
+    pick('Quality', 'Highest: biggest files');
+
+    expect(onUpdate).toHaveBeenCalledWith({ OptimizeQuality: 'highest' });
+    expect(screen.getByText(/^Biggest files.*out of 100.*press Undo, then Try again/)).toBeInTheDocument();
+    // The numbers for Standard aren't shown for Highest while its own are worked out.
+    await waitFor(() => expect(api.getOptimizePreview).toHaveBeenLastCalledWith('hevc', [], 'highest'));
+    expect(screen.queryByText('About 360 GB')).toBeNull();
+    answers[0]!(ready(preview({ Candidates: { Files: 120, Size: 900 * GB, EstimatedSize: 800 * GB } })));
+    expect(await screen.findByText('About 100 GB')).toBeInTheDocument();
+  });
+
+  it('gives no measured numbers for an encoder or format nobody measured', async () => {
+    render(<Page api={fakeApi()} />);
+    await screen.findByText('About 360 GB');
+
+    pick('Encoding method', 'Graphics card');
+    expect(screen.getByText(/^Smallest files/)).not.toHaveTextContent('out of 100');
+
+    pick('Encoding method', 'Processor');
+    expect(screen.getByText(/^Smallest files/)).toHaveTextContent('out of 100');
+
+    pick('Format', 'H.264: plays on everything');
+    expect(screen.getByText(/^Smallest files/)).not.toHaveTextContent('out of 100');
+  });
+
   it('asks again where files go when the saved choice is one it doesn’t know', async () => {
     const onUpdate = vi.fn();
     render(<Page api={fakeApi()} initial={config({ OptimizeLocation: 'moon' })} onUpdate={onUpdate} />);
@@ -847,7 +891,13 @@ describe('OptimizeSettings activity', () => {
               CanUndo: false,
               OriginalKept: false,
             }),
-            result({ Id: 'r3', Name: 'Thief (1981)', CanUndo: false, OriginalKept: false }),
+            result({
+              Id: 'r3',
+              Name: 'Thief (1981)',
+              CanUndo: false,
+              OriginalKept: false,
+              Quality: 'highest',
+            }),
           ],
         }),
       ),
@@ -869,6 +919,7 @@ describe('OptimizeSettings activity', () => {
     expect(within(ronin).queryByRole('button')).toBeNull();
     const thief = within(results).getByRole('link', { name: 'Thief (1981)' }).closest('li')!;
     expect(thief).toHaveTextContent('original deleted');
+    expect(thief).toHaveTextContent('highest quality');
     expect(within(thief).queryByRole('button')).toBeNull();
 
     fireEvent.click(within(heat).getByRole('button', { name: 'Undo Heat (1995)' }));
@@ -1745,6 +1796,7 @@ describe('optimizer settings model', () => {
     delete bare.OptimizeEnabled;
     delete bare.OptimizeCodec;
     delete bare.OptimizeEncoder;
+    delete bare.OptimizeQuality;
     delete bare.OptimizeOriginalsDays;
     delete bare.OptimizeLocation;
     delete bare.OptimizeFolder;
@@ -1752,6 +1804,7 @@ describe('optimizer settings model', () => {
       enabled: false,
       codec: 'hevc',
       encoder: 'auto',
+      quality: 'standard',
       days: 0,
       location: 'library',
       folder: '',
@@ -1764,6 +1817,7 @@ describe('optimizer settings model', () => {
         config({
           OptimizeCodec: 'vp9',
           OptimizeEncoder: 'magic',
+          OptimizeQuality: 'perfect',
           OptimizeOriginalsDays: -3,
         }),
       ),
@@ -1785,6 +1839,7 @@ describe('optimizer settings model', () => {
     expect(optimizeDirty(config({ HeroCount: 9, OptimizeFolder: '' }), saved)).toBe(false);
     expect(optimizeDirty(config({ OptimizeEnabled: true }), saved)).toBe(true);
     expect(optimizeDirty(config({ OptimizeOriginalsDays: 7 }), saved)).toBe(true);
+    expect(optimizeDirty(config({ OptimizeQuality: 'higher' }), saved)).toBe(true);
     expect(optimizeDirty(config({ OptimizeLibraries: [MOVIES] }), saved)).toBe(true);
     // The same libraries, listed another way, are the same choice; what is no id is no choice.
     expect(

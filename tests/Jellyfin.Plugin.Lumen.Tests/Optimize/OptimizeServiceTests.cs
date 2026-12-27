@@ -2612,14 +2612,67 @@ public sealed class OptimizeServiceTests : IDisposable
             (status.Preview!.Candidates.Files, status.Preview.Skipped.SingleOrDefault(s => s.Reason == "OtherLibrary")?.Files ?? 0);
 
         // The saved choice (the harness's: Movies, with two of the three files) when the page names none of its own.
-        Assert.Equal((2, 1), Of((await controller.Preview(null, null, CancellationToken.None)).Value!));
+        Assert.Equal((2, 1), Of((await controller.Preview(null, null, null, CancellationToken.None)).Value!));
 
         // What the page shows before it's saved; what isn't an id names no library.
-        Assert.Equal((1, 2), Of((await controller.Preview(null, OptimizeTestData.Shows.ToString("N"), CancellationToken.None)).Value!));
-        Assert.Equal((3, 0), Of((await controller.Preview(null, $"{OptimizeTestData.Shows:D}, {OptimizeTestData.Movies:N},junk", CancellationToken.None)).Value!));
+        Assert.Equal((1, 2), Of((await controller.Preview(null, OptimizeTestData.Shows.ToString("N"), null, CancellationToken.None)).Value!));
+        Assert.Equal((3, 0), Of((await controller.Preview(null, $"{OptimizeTestData.Shows:D}, {OptimizeTestData.Movies:N},junk", null, CancellationToken.None)).Value!));
 
         // No library turned on is said in a word: an empty value reaches here as an absent one, which means the saved ones.
-        Assert.Equal((3, 0), Of((await controller.Preview(null, "none", CancellationToken.None)).Value!));
+        Assert.Equal((3, 0), Of((await controller.Preview(null, "none", null, CancellationToken.None)).Value!));
+    }
+
+    [Fact]
+    public async Task ThePreview_GoesByTheQualityAsked_OrTheSavedOne()
+    {
+        _h.Scanner.Files.Add(OptimizeTestData.File("Heat (1995)", path: _h.Library.Film(1000)));
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeQuality = OptimizeSettings.Highest };
+        var controller = Controller(Substitute.For<ITaskManager>());
+        async Task<long> Estimated(string? quality) => (await controller.Preview(null, null, quality, CancellationToken.None)).Value!.Preview!.Candidates.EstimatedSize;
+
+        var saved = await Estimated(null);
+
+        Assert.Equal(await Estimated(OptimizeSettings.Highest), saved);
+        Assert.True(await Estimated(OptimizeSettings.Standard) < saved);
+        Assert.IsType<BadRequestObjectResult>((await controller.Preview(null, null, "perfect", CancellationToken.None)).Result);
+
+        // What Lumen already tried counts by the quality asked for too.
+        var film = _h.Scanner.Files.Single();
+        _h.Journal.Save(new OptimizeRecord("j", film.ItemId, film.Name, film.Path!, film.Path!, null, "w", film.Size!.Value, 0, "h264", "hevc", "libx265", OptimizeState.NoSaving, "bigger", TestData.Now, Quality: OptimizeSettings.Higher));
+        Assert.Equal(0, await Estimated(null));
+        Assert.NotEqual(0, await Estimated(OptimizeSettings.Standard));
+    }
+
+    [Fact]
+    public async Task AFileThatSavedNothingAtTheHighestQuality_IsTriedOnceMore_OnlyAtALowerOne()
+    {
+        _h.Film();
+        _h.Tools.WorkSize = _ => 5000;
+        async Task<int> EncodesAfterARunAt(string quality)
+        {
+            _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeQuality = quality };
+            await _h.Service.RunAsync(_progress, CancellationToken.None);
+            return _h.Tools.Encodes.Count;
+        }
+
+        Assert.Equal(1, await EncodesAfterARunAt(OptimizeSettings.Highest));
+        Assert.Equal(1, await EncodesAfterARunAt(OptimizeSettings.Highest));
+        Assert.Equal(2, await EncodesAfterARunAt(OptimizeSettings.Standard));
+        Assert.Equal(2, await EncodesAfterARunAt(OptimizeSettings.Highest));
+        Assert.Equal(2, await EncodesAfterARunAt(OptimizeSettings.Standard));
+    }
+
+    [Fact]
+    public async Task TheChosenQuality_ReachesTheEncode_AndTheResult()
+    {
+        _h.Film();
+        _h.Config = new PluginConfiguration { OptimizeEnabled = true, OptimizeLibraries = OptimizeTestData.Chosen, OptimizeQuality = OptimizeSettings.Highest };
+
+        await _h.Service.RunAsync(_progress, CancellationToken.None);
+
+        Assert.Contains("-crf 20", Assert.Single(_h.Tools.EncodeArguments), StringComparison.Ordinal);
+        Assert.Equal(OptimizeSettings.Highest, Assert.Single(_h.Journal.All()).Quality);
+        Assert.Equal(OptimizeSettings.Highest, Assert.Single(_h.Service.Status().Recent).Quality);
     }
 
     [Fact]
@@ -2630,9 +2683,9 @@ public sealed class OptimizeServiceTests : IDisposable
         _h.Scanner.Files.Add(film);
         var controller = Controller(Substitute.For<ITaskManager>());
 
-        var before = (await controller.Preview(null, null, CancellationToken.None)).Value!;
+        var before = (await controller.Preview(null, null, null, CancellationToken.None)).Value!;
         _h.Journal.Save(new OptimizeRecord("j", film.ItemId, film.Name, film.Path!, film.Path!, null, "w", film.Size!.Value, 0, "h264", "hevc", "libx265", OptimizeState.NoSaving, "bigger", TestData.Now));
-        var after = (await controller.Preview(null, null, CancellationToken.None)).Value!;
+        var after = (await controller.Preview(null, null, null, CancellationToken.None)).Value!;
 
         Assert.Equal(1, before.Preview!.Candidates.Files);
         Assert.Equal(0, after.Preview!.Candidates.Files);

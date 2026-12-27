@@ -235,7 +235,8 @@ public sealed class OptimizeService
                     r.OriginalKept && !r.Held && r.OriginalDueAt > _time.GetUtcNow() ? r.OriginalDueAt : null,
                     tries[^1].Id,
                     tries.Count,
-                    gone.Contains(r.Id)))
+                    gone.Contains(r.Id),
+                    r.Quality ?? OptimizeSettings.Standard))
                 .ToList(),
             more,
             _storage.LastScan()?.At);
@@ -818,7 +819,7 @@ public sealed class OptimizeService
         // among those the one left longest goes first, so one that outlasts the night can't hold up the rest every
         // night.
         var cutShort = CutShort();
-        var candidates = OptimizePreview.Candidates(files, settings.Codec, _journal.History(settings.Codec, _time.GetUtcNow()), minSize: MinSize)
+        var candidates = OptimizePreview.Candidates(files, settings.Codec, settings.Quality, _journal.History(settings.Codec, settings.Quality, _time.GetUtcNow()), minSize: MinSize)
             .OrderBy(c => c.File.Path is { } path && cutShort.TryGetValue(path, out var last) ? last : DateTimeOffset.MinValue)
             .ThenByDescending(c => c.File.Size!.Value - c.Decision.EstimatedSize)
             .Select(c => c.File)
@@ -919,7 +920,7 @@ public sealed class OptimizeService
 
     /// <summary>
     /// Why a run under way goes no further, or null while it may: the optimizer was turned off, or what it's to do
-    /// (the format, how it's encoded, where optimized files go, which libraries it works in) was changed, and that was saved. The run chose its
+    /// (the format, the quality, how it's encoded, where optimized files go, which libraries it works in) was changed, and that was saved. The run chose its
     /// files, its encoder and its folders by the settings it began with, so it doesn't carry on by them once they're
     /// no longer what the page shows. The days originals are kept don't come into it: they shape no file's optimizing.
     /// </summary>

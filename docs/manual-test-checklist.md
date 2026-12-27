@@ -364,6 +364,10 @@ real phone shows what the installer and the launch do.
 - [ ] Optimize: a file that comes out no smaller is listed as "Kept original" and is byte-for-byte unchanged. **Undo**
       puts an original back (the title still plays, and isn't optimized again); **Delete kept originals…** asks first,
       then frees the space. Start playing something: no new file starts until playback ends.
+- [ ] Optimize, **Quality**: picking Higher or Highest lowers what "What you'd save" and each library's row say (not for
+      files already close to the smallest size), and asks to be saved. After a run at Highest, the file's Activity row says "highest quality" and it's bigger than at
+      Standard. **Undo**, then **Try again** on an optimized file, and a run started about a minute later makes it at
+      the quality chosen now.
 - [ ] Optimize on a small disk (a 2 GB volume, say) with less room left than a file's size plus 512 MB: **Start now**
       leaves that file alone, and Activity says how many are "waiting for free disk space".
 - [ ] Optimize with "In another folder": the new file appears under that folder, and the library file is untouched.

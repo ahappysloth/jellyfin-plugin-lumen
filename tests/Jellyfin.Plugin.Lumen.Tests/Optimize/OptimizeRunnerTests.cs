@@ -207,11 +207,13 @@ public sealed class OptimizeRunnerTests : IDisposable
         _h.Tools.EncoderWorks = encoder => encoder == "libx265";
         var choice = new EncoderChoice(new OptimizeEncoder("hevc_nvenc"), new OptimizeEncoder("libx265"), null);
 
-        var outcome = await Run(film, choice: choice);
+        var outcome = await Run(film, TempLibrary.InLibrary with { Quality = OptimizeSettings.Highest }, choice);
 
         Assert.Equal(OptimizeState.Done, outcome.Record!.State);
         Assert.Equal("libx265", outcome.Record.Encoder);
         Assert.Equal(["hevc_nvenc", "libx265"], _h.Tools.Encodes);
+        Assert.Contains("-cq 16 ", _h.Tools.EncodeArguments[0], StringComparison.Ordinal);
+        Assert.Contains("-crf 20 ", _h.Tools.EncodeArguments[1], StringComparison.Ordinal);
     }
 
     // As with cover art among its streams. The film has 2,880 frames: 120 s at 24 a second, or as many as it says itself,
@@ -242,7 +244,7 @@ public sealed class OptimizeRunnerTests : IDisposable
         // Not a failure of the file: it's tried again, after the files no run has got to yet.
         var note = Assert.Single(_h.Journal.Saves);
         Assert.Equal((OptimizeState.Failed, true), (note.State, note.Retry));
-        Assert.Equal(OptimizeSkip.None, _h.Journal.History("hevc")(film));
+        Assert.Equal(OptimizeSkip.None, _h.Journal.History("hevc", OptimizeSettings.Standard)(film));
         AssertOriginalInPlace(film);
     }
 

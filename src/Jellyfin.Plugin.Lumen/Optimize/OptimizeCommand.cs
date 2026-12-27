@@ -13,6 +13,7 @@ namespace Jellyfin.Plugin.Lumen.Optimize;
 /// <param name="VideoOrdinal">Which of the source's video streams is the film, counting from 0: not always the first,
 /// since cover art is a video stream too.</param>
 /// <param name="Subtitles">Each subtitle track's codec, in order; null when not known.</param>
+/// <param name="Quality">How much of the picture to keep, as <see cref="OptimizeSettings.Quality"/> says it.</param>
 public sealed record OptimizeJob(
     string Input,
     string Output,
@@ -22,7 +23,8 @@ public sealed record OptimizeJob(
     int Threads,
     string Marker,
     int VideoOrdinal = 0,
-    IReadOnlyList<string>? Subtitles = null);
+    IReadOnlyList<string>? Subtitles = null,
+    string Quality = OptimizeSettings.Standard);
 
 /// <summary>
 /// Builds FFmpeg's arguments, as a list: never a shell string, so a file's name is only ever a file's name.
@@ -89,8 +91,8 @@ public static class OptimizeCommand
     public static bool IsMp4(string path) => Path.GetExtension(path).ToLowerInvariant() is ".mp4" or ".m4v" or ".mov";
 
     /// <summary>The quality number an encoder is given for a codec.</summary>
-    public static int Quality(string codec, OptimizeEncoder encoder) =>
-        Math.Max(0, OptimizeRules.Quality(codec) - (encoder.Hardware ? HardwareHeadroom : 0));
+    public static int Quality(string codec, string quality, OptimizeEncoder encoder) =>
+        Math.Max(0, OptimizeRules.Quality(codec, quality) - (encoder.Hardware ? HardwareHeadroom : 0));
 
     /// <summary>
     /// Why a file can't be re-encoded into the container it would get, when it can't: known before the encode, so
@@ -148,7 +150,7 @@ public static class OptimizeCommand
         }
 
         args.AddRange([$"-c:{video}", job.Encoder.Name]);
-        AppendQuality(args, family, Quality(job.Codec, job.Encoder));
+        AppendQuality(args, family, Quality(job.Codec, job.Quality, job.Encoder));
         if (job.Encoder.Name == OptimizeEncoders.X265)
         {
             // Closed captions carried inside the video (TV recordings, some discs) are dropped by x265 unless asked

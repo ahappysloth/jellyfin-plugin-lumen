@@ -24,6 +24,7 @@ export const START_WATCH_MS = 15_000;
 
 export type Codec = 'hevc' | 'h264';
 type Encoder = 'auto' | 'hardware' | 'software';
+type Quality = 'standard' | 'higher' | 'highest';
 type Location = 'library' | 'folder' | '';
 
 /**
@@ -35,6 +36,7 @@ export function optimizeSettings(config: LumenConfig): {
   enabled: boolean;
   codec: Codec;
   encoder: Encoder;
+  quality: Quality;
   days: number;
   location: Location;
   folder: string;
@@ -47,11 +49,16 @@ export function optimizeSettings(config: LumenConfig): {
       config.OptimizeEncoder === 'hardware' || config.OptimizeEncoder === 'software'
         ? config.OptimizeEncoder
         : 'auto',
+    quality: qualityOf(config.OptimizeQuality),
     days: Math.max(0, config.OptimizeOriginalsDays ?? 0),
     location: locationOf(config.OptimizeLocation ?? 'library'),
     folder: config.OptimizeFolder ?? '',
     libraries: libraryKeys(config.OptimizeLibraries),
   };
+}
+
+function qualityOf(value: string | undefined): Quality {
+  return value === 'higher' || value === 'highest' ? value : 'standard';
 }
 
 function locationOf(value: string): Location {
@@ -116,6 +123,44 @@ const ENCODER_HINTS: Record<Encoder, string> = {
     'Fast, with slightly bigger files. Needs hardware acceleration set up under Dashboard → Playback → Transcoding.',
   software: 'Slow, with the smallest files. Works on any server.',
 };
+
+const QUALITY_OPTIONS: { value: Quality; label: string }[] = [
+  { value: 'standard', label: 'Standard: smallest files' },
+  { value: 'higher', label: 'Higher' },
+  { value: 'highest', label: 'Highest: biggest files' },
+];
+
+const QUALITY_HINTS: Record<Quality, string> = {
+  standard: 'Smallest files, with a little detail lost.',
+  higher: 'Bigger files than Standard, with less detail lost.',
+  highest: 'Biggest files, with the least detail lost. More files come out no smaller and stay as they are.',
+};
+
+/** What each quality came to on real films and episodes: H.264 to HEVC on the processor, the picture scored by VMAF. */
+const QUALITY_MEASURED: Record<Quality, string> = {
+  standard: 'In tests on the processor, 25–75% smaller, with a picture score of about 93 out of 100.',
+  higher: 'In tests on the processor, 5–65% smaller, with a picture score of about 94 out of 100.',
+  highest: 'In tests on the processor, up to 55% smaller, with a picture score of about 95 out of 100.',
+};
+
+function qualityHint({
+  quality,
+  codec,
+  encoder,
+}: {
+  quality: Quality;
+  codec: Codec;
+  encoder: Encoder;
+}): string {
+  return [
+    QUALITY_HINTS[quality],
+    // The other combinations weren't measured, so they get no numbers.
+    codec === 'hevc' && encoder !== 'hardware' ? QUALITY_MEASURED[quality] : null,
+    'Used for files optimized from now on. To redo one whose original is kept, press Undo, then Try again.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
 
 const CODEC_HINTS: Record<Codec, string> = {
   hevc: 'H.264 and older video is re-encoded. Most devices from the last few years play HEVC; Jellyfin converts it for the rest.',
@@ -330,13 +375,17 @@ export function OptimizeSettings({
   const settings = optimizeSettings(config);
   const unsaved = optimizeDirty(config, saved);
   const rootRef = useRef<HTMLDivElement>(null);
-  // Asked for the libraries turned on now, saved or not, as it is for the format: what's shown is what saving would do.
+  // Asked for the libraries turned on now, saved or not, as it is for the format and quality: what's shown is what saving would do.
   const chosen = settings.libraries.join(',');
   const preview = usePolled<AskedPreview>(
     rootRef,
-    async () => ({ ...(await api.getOptimizePreview(settings.codec, settings.libraries)), asked: chosen }),
+    async () => ({
+      ...(await api.getOptimizePreview(settings.codec, settings.libraries, settings.quality)),
+      asked: chosen,
+      quality: settings.quality,
+    }),
     (p) => p.State === 'Computing',
-    `${settings.codec}|${chosen}`,
+    `${settings.codec}|${settings.quality}|${chosen}`,
     pollMs,
   );
   // Written as the server stores them, so a choice put back as it was is the saved one again.
@@ -351,14 +400,13 @@ export function OptimizeSettings({
   const gone = librariesFailed
     ? []
     : settings.libraries.filter((key) => !offered.some((l) => libraryKey(l.id) === key));
-  // What each library would save, for its row. Only once the answer is for the format picked now.
-  const savings = new Map(
-    (preview.value?.Preview?.Codec === settings.codec ? preview.value.Preview.Libraries : []).map((l) => [
-      libraryKey(l.Id),
-      l.Candidates,
-    ]),
-  );
-  const previewed = preview.value?.Preview?.Codec === settings.codec && preview.value.State === 'Ready';
+  // What each library would save, for its row. Only once the answer is for the format and quality picked now.
+  const answered =
+    preview.value?.Preview?.Codec === settings.codec && preview.value.quality === settings.quality
+      ? preview.value
+      : null;
+  const savings = new Map((answered?.Preview?.Libraries ?? []).map((l) => [libraryKey(l.Id), l.Candidates]));
+  const previewed = answered?.State === 'Ready';
   // Every result that can still be undone or tried again, however old, once asked for: the latest results alone would
   // hide them.
   const [showAll, setShowAll] = useState(false);
@@ -568,7 +616,12 @@ export function OptimizeSettings({
       intro="Re-encodes the videos that would be much smaller, and uses a new file only if it passes its checks and really is smaller. Re-encoding loses some picture quality. Originals are kept until you delete them, or for the days you choose."
     >
       <div ref={rootRef} class="lmna-optimize">
-        <Preview status={preview.value} failed={preview.failed} codec={settings.codec} chosen={chosen} />
+        <Preview
+          status={preview.value}
+          failed={preview.failed}
+          current={answered?.asked === chosen}
+          chosen={chosen}
+        />
 
         {/* Said plainly and always in view: nothing here measures the picture, so nothing here may promise it. */}
         <section class="lmna-storage__section" aria-label="What re-encoding changes">
@@ -673,6 +726,15 @@ export function OptimizeSettings({
                 value={settings.encoder}
                 options={ENCODER_OPTIONS}
                 onChange={(v) => update({ OptimizeEncoder: v })}
+              />
+            </Field>
+            <Field label="Quality" hint={qualityHint(settings)}>
+              <Dropdown
+                label="Quality"
+                hideLabel
+                value={settings.quality}
+                options={QUALITY_OPTIONS}
+                onChange={(v) => update({ OptimizeQuality: v })}
               />
             </Field>
             <Field
@@ -1009,6 +1071,7 @@ function detailsOf(r: OptimizeResult, sayKeptUntil: boolean): string {
       ? `${formatBytes(r.SourceSize)} → ${formatBytes(r.OptimizedSize)}`
       : formatBytes(r.SourceSize),
     outcome(r).detail,
+    r.Quality && (r.State === 'Done' || r.State === 'NoSaving') ? `${qualityOf(r.Quality)} quality` : null,
     r.State === 'Done' && !r.OriginalKept && !r.CanUndo ? 'original deleted' : null,
     r.Reason,
     r.KeptUntil && sayKeptUntil
@@ -1118,23 +1181,23 @@ function Running({ status }: { status: OptimizeStatus }) {
 }
 
 /** A preview with the libraries it was asked for: the answer itself doesn't say. */
-type AskedPreview = OptimizePreviewStatus & { asked: string };
+type AskedPreview = OptimizePreviewStatus & { asked: string; quality: string };
 
 function Preview({
   status,
   failed,
-  codec,
+  current: isCurrent,
   chosen,
 }: {
   status: AskedPreview | null;
   failed: boolean;
-  codec: Codec;
+  /** Whether the answer is for the format, quality and libraries picked now: the last one may still be for others. */
+  current: boolean;
   /** The libraries turned on now, as the preview is asked for them. */
   chosen: string;
 }) {
   const preview = status?.Preview ?? null;
-  // Shown for the format and libraries picked now: the last answer may still be for other ones.
-  const current = preview && preview.Codec === codec && status?.asked === chosen ? preview : null;
+  const current = isCurrent ? preview : null;
   const computing = !failed && (!status || status.State === 'Computing' || (!!preview && !current));
   return (
     <section

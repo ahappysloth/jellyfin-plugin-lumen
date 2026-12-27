@@ -12,6 +12,7 @@ public static class OptimizePreview
     /// <param name="files">The storage scan's files.</param>
     /// <param name="libraries">The libraries, in the server's order.</param>
     /// <param name="codec">The target codec.</param>
+    /// <param name="quality">The quality to re-encode at.</param>
     /// <param name="computedAt">When the scan finished.</param>
     /// <param name="history">What Lumen already did with a file, if anything: a skip that comes before the rules'.</param>
     /// <param name="chosen">The libraries the optimizer is to work in. A candidate in none of them is counted as left
@@ -21,6 +22,7 @@ public static class OptimizePreview
         IReadOnlyList<StorageFile> files,
         IReadOnlyList<StorageLibraryDto> libraries,
         string codec,
+        string quality,
         DateTimeOffset computedAt,
         Func<StorageFile, OptimizeSkip>? history = null,
         IReadOnlySet<Guid>? chosen = null)
@@ -30,7 +32,7 @@ public static class OptimizePreview
         var skipped = new SortedDictionary<OptimizeSkip, (int Files, long Size)>();
         var candidates = new List<(StorageFile File, long Estimated)>();
 
-        foreach (var (file, decision) in Candidates(files, codec, history, includeSkipped: true))
+        foreach (var (file, decision) in Candidates(files, codec, quality, history, includeSkipped: true))
         {
             if (!decision.Eligible)
             {
@@ -86,13 +88,14 @@ public static class OptimizePreview
     public static IEnumerable<(StorageFile File, OptimizeDecision Decision)> Candidates(
         IEnumerable<StorageFile> files,
         string codec,
+        string quality,
         Func<StorageFile, OptimizeSkip>? history = null,
         bool includeSkipped = false,
         long minSize = OptimizeRules.MinSize)
     {
         foreach (var file in files)
         {
-            var decision = OptimizeRules.Decide(file, codec, minSize);
+            var decision = OptimizeRules.Decide(file, codec, quality, minSize);
             if (decision.Eligible && history?.Invoke(file) is { } known and not OptimizeSkip.None)
             {
                 decision = new OptimizeDecision(known, 0);

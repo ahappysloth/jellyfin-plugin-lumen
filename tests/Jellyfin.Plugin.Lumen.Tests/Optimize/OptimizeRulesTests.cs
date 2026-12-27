@@ -9,7 +9,7 @@ public class OptimizeRulesTests
     [Fact]
     public void ABigH264Film_IsACandidateForHevc_AndComesOutSmaller()
     {
-        var decision = OptimizeRules.Decide(File(), OptimizeSettings.Hevc);
+        var decision = OptimizeRules.Decide(File(), OptimizeSettings.Hevc, OptimizeSettings.Standard);
 
         Assert.True(decision.Eligible);
 
@@ -27,7 +27,7 @@ public class OptimizeRulesTests
     [InlineData("vc1", OptimizeSkip.None)]
     public void ForHevc_OnlyLessEfficientCodecsAreCandidates(string codec, OptimizeSkip expected)
     {
-        Assert.Equal(expected, OptimizeRules.Decide(File(codec: codec), OptimizeSettings.Hevc).Skip);
+        Assert.Equal(expected, OptimizeRules.Decide(File(codec: codec), OptimizeSettings.Hevc, OptimizeSettings.Standard).Skip);
     }
 
     [Theory]
@@ -37,14 +37,14 @@ public class OptimizeRulesTests
     [InlineData("mpeg2video", OptimizeSkip.None)]
     public void ForH264_NothingAsEfficientOrBetterIsEverReencoded(string codec, OptimizeSkip expected)
     {
-        Assert.Equal(expected, OptimizeRules.Decide(File(codec: codec), OptimizeSettings.H264).Skip);
+        Assert.Equal(expected, OptimizeRules.Decide(File(codec: codec), OptimizeSettings.H264, OptimizeSettings.Standard).Skip);
     }
 
     [Fact]
     public void AnOlderCodec_ShrinksMoreThanH264Does()
     {
-        var fromH264 = OptimizeRules.Decide(File(codec: "h264"), OptimizeSettings.Hevc).EstimatedSize;
-        var fromMpeg2 = OptimizeRules.Decide(File(codec: "mpeg2video"), OptimizeSettings.Hevc).EstimatedSize;
+        var fromH264 = OptimizeRules.Decide(File(codec: "h264"), OptimizeSettings.Hevc, OptimizeSettings.Standard).EstimatedSize;
+        var fromMpeg2 = OptimizeRules.Decide(File(codec: "mpeg2video"), OptimizeSettings.Hevc, OptimizeSettings.Standard).EstimatedSize;
 
         Assert.True(fromMpeg2 < fromH264);
     }
@@ -52,14 +52,14 @@ public class OptimizeRulesTests
     [Fact]
     public void HdrAndDolbyVision_AreLeftAlone()
     {
-        Assert.Equal(OptimizeSkip.Hdr, OptimizeRules.Decide(File(hdr: "HDR10", bitDepth: 10), OptimizeSettings.Hevc).Skip);
-        Assert.Equal(OptimizeSkip.Hdr, OptimizeRules.Decide(File(hdr: "Dolby Vision", bitDepth: 10), OptimizeSettings.Hevc).Skip);
+        Assert.Equal(OptimizeSkip.Hdr, OptimizeRules.Decide(File(hdr: "HDR10", bitDepth: 10), OptimizeSettings.Hevc, OptimizeSettings.Standard).Skip);
+        Assert.Equal(OptimizeSkip.Hdr, OptimizeRules.Decide(File(hdr: "Dolby Vision", bitDepth: 10), OptimizeSettings.Hevc, OptimizeSettings.Standard).Skip);
     }
 
     [Fact]
     public void InterlacedVideo_IsLeftAlone()
     {
-        Assert.Equal(OptimizeSkip.Interlaced, OptimizeRules.Decide(File(codec: "mpeg2video", interlaced: true), OptimizeSettings.Hevc).Skip);
+        Assert.Equal(OptimizeSkip.Interlaced, OptimizeRules.Decide(File(codec: "mpeg2video", interlaced: true), OptimizeSettings.Hevc, OptimizeSettings.Standard).Skip);
     }
 
     [Theory]
@@ -73,7 +73,7 @@ public class OptimizeRulesTests
     public void DvdStyleFilesAndDiscImages_AreLeftAlone(string path, bool left)
     {
         // FFmpeg can miss a track that starts late in one, and no check would show the new file lacks it.
-        var decision = OptimizeRules.Decide(File(codec: "mpeg2video", path: path), OptimizeSettings.Hevc);
+        var decision = OptimizeRules.Decide(File(codec: "mpeg2video", path: path), OptimizeSettings.Hevc, OptimizeSettings.Standard);
 
         Assert.Equal(left ? OptimizeSkip.ProgramStream : OptimizeSkip.None, decision.Skip);
     }
@@ -92,8 +92,8 @@ public class OptimizeRulesTests
     [Fact]
     public void SmallFiles_AreNotWorthIt()
     {
-        Assert.Equal(OptimizeSkip.TooSmall, OptimizeRules.Decide(File(size: OptimizeRules.MinSize - 1, seconds: 60), OptimizeSettings.Hevc).Skip);
-        Assert.True(OptimizeRules.Decide(File(size: OptimizeRules.MinSize, seconds: 60), OptimizeSettings.Hevc).Eligible);
+        Assert.Equal(OptimizeSkip.TooSmall, OptimizeRules.Decide(File(size: OptimizeRules.MinSize - 1, seconds: 60), OptimizeSettings.Hevc, OptimizeSettings.Standard).Skip);
+        Assert.True(OptimizeRules.Decide(File(size: OptimizeRules.MinSize, seconds: 60), OptimizeSettings.Hevc, OptimizeSettings.Standard).Eligible);
     }
 
     [Theory]
@@ -102,10 +102,10 @@ public class OptimizeRulesTests
     [InlineData(null, OptimizeSkip.HighBitDepth)]
     public void H264_IsOnlyFor8BitSources(int? bitDepth, OptimizeSkip expected)
     {
-        Assert.Equal(expected, OptimizeRules.Decide(File(codec: "mpeg2video", bitDepth: bitDepth), OptimizeSettings.H264).Skip);
+        Assert.Equal(expected, OptimizeRules.Decide(File(codec: "mpeg2video", bitDepth: bitDepth), OptimizeSettings.H264, OptimizeSettings.Standard).Skip);
 
         // HEVC keeps 10 bits, so the depth doesn't matter there.
-        Assert.True(OptimizeRules.Decide(File(codec: "mpeg2video", bitDepth: bitDepth), OptimizeSettings.Hevc).Eligible);
+        Assert.True(OptimizeRules.Decide(File(codec: "mpeg2video", bitDepth: bitDepth), OptimizeSettings.Hevc, OptimizeSettings.Standard).Eligible);
     }
 
     [Fact]
@@ -114,11 +114,11 @@ public class OptimizeRulesTests
         // 1080p for two hours at 1 bit per pixel per second is 1.8662 GB: just under is compact, just over a candidate.
         const long atFloor = (long)(1920 * 1080 * 1.0 * 7200 / 8);
 
-        Assert.Equal(OptimizeSkip.AlreadyCompact, OptimizeRules.Decide(File(size: atFloor - 1), OptimizeSettings.Hevc).Skip);
-        Assert.True(OptimizeRules.Decide(File(size: atFloor), OptimizeSettings.Hevc).Eligible);
+        Assert.Equal(OptimizeSkip.AlreadyCompact, OptimizeRules.Decide(File(size: atFloor - 1), OptimizeSettings.Hevc, OptimizeSettings.Standard).Skip);
+        Assert.True(OptimizeRules.Decide(File(size: atFloor), OptimizeSettings.Hevc, OptimizeSettings.Standard).Eligible);
 
         // H.264 needs twice the bits to be worth trying.
-        Assert.Equal(OptimizeSkip.AlreadyCompact, OptimizeRules.Decide(File(codec: "mpeg2video", size: (2 * atFloor) - 1), OptimizeSettings.H264).Skip);
+        Assert.Equal(OptimizeSkip.AlreadyCompact, OptimizeRules.Decide(File(codec: "mpeg2video", size: (2 * atFloor) - 1), OptimizeSettings.H264, OptimizeSettings.Standard).Skip);
     }
 
     [Fact]
@@ -126,7 +126,7 @@ public class OptimizeRulesTests
     {
         // Just over the floor: 60 % of the video would be under it, so the estimate stops at the floor.
         const long size = 2 * Gb;
-        var decision = OptimizeRules.Decide(File(size: size, audioBitrate: null), OptimizeSettings.Hevc);
+        var decision = OptimizeRules.Decide(File(size: size, audioBitrate: null), OptimizeSettings.Hevc, OptimizeSettings.Standard);
 
         Assert.True(decision.Eligible);
         Assert.Equal((long)(1920 * 1080 * 1.0 * 7200 / 8), decision.EstimatedSize);
@@ -136,7 +136,7 @@ public class OptimizeRulesTests
     [Fact]
     public void AudioThatClaimsMostOfTheFile_CountsForHalfAtMost()
     {
-        var decision = OptimizeRules.Decide(File(size: 4 * Gb, audioBitrate: 100_000_000), OptimizeSettings.Hevc);
+        var decision = OptimizeRules.Decide(File(size: 4 * Gb, audioBitrate: 100_000_000), OptimizeSettings.Hevc, OptimizeSettings.Standard);
 
         Assert.True(decision.Eligible);
         Assert.InRange(decision.EstimatedSize, 2 * Gb, 4 * Gb);
@@ -145,17 +145,62 @@ public class OptimizeRulesTests
     [Fact]
     public void RemoteAndUnprobedFiles_AreNotCandidates()
     {
-        Assert.Equal(OptimizeSkip.NoFile, OptimizeRules.Decide(File(path: null), OptimizeSettings.Hevc).Skip);
-        Assert.Equal(OptimizeSkip.NoFile, OptimizeRules.Decide(File(size: null), OptimizeSettings.Hevc).Skip);
-        Assert.Equal(OptimizeSkip.NotProbed, OptimizeRules.Decide(File(codec: null), OptimizeSettings.Hevc).Skip);
-        Assert.Equal(OptimizeSkip.NotProbed, OptimizeRules.Decide(File(width: 0, height: 0), OptimizeSettings.Hevc).Skip);
-        Assert.Equal(OptimizeSkip.NotProbed, OptimizeRules.Decide(File(seconds: null), OptimizeSettings.Hevc).Skip);
+        Assert.Equal(OptimizeSkip.NoFile, OptimizeRules.Decide(File(path: null), OptimizeSettings.Hevc, OptimizeSettings.Standard).Skip);
+        Assert.Equal(OptimizeSkip.NoFile, OptimizeRules.Decide(File(size: null), OptimizeSettings.Hevc, OptimizeSettings.Standard).Skip);
+        Assert.Equal(OptimizeSkip.NotProbed, OptimizeRules.Decide(File(codec: null), OptimizeSettings.Hevc, OptimizeSettings.Standard).Skip);
+        Assert.Equal(OptimizeSkip.NotProbed, OptimizeRules.Decide(File(width: 0, height: 0), OptimizeSettings.Hevc, OptimizeSettings.Standard).Skip);
+        Assert.Equal(OptimizeSkip.NotProbed, OptimizeRules.Decide(File(seconds: null), OptimizeSettings.Hevc, OptimizeSettings.Standard).Skip);
+    }
+
+    [Theory]
+    [InlineData(OptimizeSettings.Hevc, OptimizeSettings.Standard, 24)]
+    [InlineData(OptimizeSettings.Hevc, OptimizeSettings.Higher, 22)]
+    [InlineData(OptimizeSettings.Hevc, OptimizeSettings.Highest, 20)]
+    [InlineData(OptimizeSettings.H264, OptimizeSettings.Standard, 20)]
+    [InlineData(OptimizeSettings.H264, OptimizeSettings.Higher, 18)]
+    [InlineData(OptimizeSettings.H264, OptimizeSettings.Highest, 16)]
+    public void Quality_GoesByTheCodecAndTheChoice(string codec, string quality, int expected) =>
+        Assert.Equal(expected, OptimizeRules.Quality(codec, quality));
+
+    [Fact]
+    public void ABetterQuality_IsExpectedToSaveLess_ButTakesUpTheSameFiles()
+    {
+        long Estimated(string quality)
+        {
+            var decision = OptimizeRules.Decide(File(size: 4 * Gb), OptimizeSettings.Hevc, quality);
+            Assert.True(decision.Eligible);
+            return decision.EstimatedSize;
+        }
+
+        var (standard, higher, highest) = (Estimated(OptimizeSettings.Standard), Estimated(OptimizeSettings.Higher), Estimated(OptimizeSettings.Highest));
+
+        Assert.True(standard < higher, $"{standard} {higher}");
+        Assert.True(higher < highest, $"{higher} {highest}");
+        Assert.InRange(highest, 3.5 * Gb, 3.7 * Gb);
     }
 
     [Fact]
-    public void Quality_IsTransparentForEachCodec()
+    public void ABetterQuality_IsExpectedToSaveLess_OnASmallFilmToo()
     {
-        Assert.Equal(24, OptimizeRules.Quality(OptimizeSettings.Hevc));
-        Assert.Equal(20, OptimizeRules.Quality(OptimizeSettings.H264));
+        // Small enough that Standard and Higher both stop at the bits the picture needs.
+        long Estimated(string quality) =>
+            OptimizeRules.Decide(File(size: 2_400_000_000, audioBitrate: null), OptimizeSettings.Hevc, quality).EstimatedSize;
+
+        Assert.True(Estimated(OptimizeSettings.Standard) < Estimated(OptimizeSettings.Higher));
+        Assert.True(Estimated(OptimizeSettings.Higher) < Estimated(OptimizeSettings.Highest));
+    }
+
+    [Theory]
+    [InlineData("h264", OptimizeSettings.Hevc)]
+    [InlineData("mpeg2video", OptimizeSettings.H264)]
+    public void NoQuality_IsExpectedToMakeAFileBigger(string from, string to)
+    {
+        // The smallest file of its length that is taken up at all.
+        var least = (long)(OptimizeRules.Floor(to) * 1920 * 1080 * 7200 / 8);
+
+        var decision = OptimizeRules.Decide(File(codec: from, size: least, seconds: 7200), to, OptimizeSettings.Highest);
+
+        Assert.True(decision.Eligible);
+        Assert.InRange(decision.EstimatedSize, 1, least);
     }
 }

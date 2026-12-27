@@ -130,13 +130,56 @@ public sealed class OptimizeJournalTests : IDisposable
         var file = OptimizeTestData.File(path: "/m/Heat.mkv", size: 1000);
         journal.Save(Record("a", OptimizeState.NoSaving));
 
-        Assert.Equal(OptimizeSkip.TriedBefore, journal.History("hevc")(file));
-        Assert.Equal(OptimizeSkip.None, journal.History("h264")(file));
+        Assert.Equal(OptimizeSkip.TriedBefore, journal.History("hevc", OptimizeSettings.Standard)(file));
+        Assert.Equal(OptimizeSkip.None, journal.History("h264", OptimizeSettings.Standard)(file));
 
         // The same path at another size is another file.
-        Assert.Equal(OptimizeSkip.None, journal.History("hevc")(file with { Size = 2000 }));
-        Assert.Equal(OptimizeSkip.None, journal.History("hevc")(file with { Path = "/m/Ronin.mkv" }));
-        Assert.Equal(OptimizeSkip.None, journal.History("hevc")(file with { Path = null }));
+        Assert.Equal(OptimizeSkip.None, journal.History("hevc", OptimizeSettings.Standard)(file with { Size = 2000 }));
+        Assert.Equal(OptimizeSkip.None, journal.History("hevc", OptimizeSettings.Standard)(file with { Path = "/m/Ronin.mkv" }));
+        Assert.Equal(OptimizeSkip.None, journal.History("hevc", OptimizeSettings.Standard)(file with { Path = null }));
+    }
+
+    [Theory]
+    [InlineData(OptimizeSettings.Highest, OptimizeSettings.Highest, OptimizeSkip.TriedBefore)]
+    [InlineData(OptimizeSettings.Highest, OptimizeSettings.Higher, OptimizeSkip.None)]
+    [InlineData(OptimizeSettings.Higher, OptimizeSettings.Standard, OptimizeSkip.None)]
+    [InlineData(OptimizeSettings.Standard, OptimizeSettings.Highest, OptimizeSkip.TriedBefore)]
+
+    // From a history written before there was a choice: it was Standard.
+    [InlineData(null, OptimizeSettings.Standard, OptimizeSkip.TriedBefore)]
+    [InlineData(null, OptimizeSettings.Highest, OptimizeSkip.TriedBefore)]
+    public void History_TriesAFileThatSavedNothingAgain_OnlyForSmallerFiles(string? tried, string now, OptimizeSkip expected)
+    {
+        var journal = Journal();
+        journal.Save(Record("a", OptimizeState.NoSaving) with { Quality = tried });
+
+        Assert.Equal(expected, journal.History("hevc", now)(OptimizeTestData.File(path: "/m/Heat.mkv", size: 1000)));
+    }
+
+    [Theory]
+    [InlineData(OptimizeSettings.Standard)]
+    [InlineData(OptimizeSettings.Highest)]
+    public void History_TakesUpAFileInLineForAnotherTry_WhateverAnEarlierTryCameTo(string now)
+    {
+        var journal = Journal();
+        journal.Save(Record("a", OptimizeState.NoSaving) with { Quality = OptimizeSettings.Highest });
+        journal.Save(Record("b", OptimizeState.Failed) with { Quality = OptimizeSettings.Standard, Retry = true });
+
+        // The page says "Will be tried again" of it, so it has to be.
+        Assert.Equal(OptimizeSkip.None, journal.History("hevc", now)(OptimizeTestData.File(path: "/m/Heat.mkv", size: 1000)));
+    }
+
+    [Fact]
+    public void History_LeavesAFailedOrOptimizedFileAlone_WhateverTheQuality()
+    {
+        var journal = Journal();
+        var file = OptimizeTestData.File(path: "/m/Heat.mkv", size: 1000);
+
+        journal.Save(Record("a", OptimizeState.Failed) with { Quality = OptimizeSettings.Highest });
+        Assert.Equal(OptimizeSkip.TriedBefore, journal.History("hevc", OptimizeSettings.Standard)(file));
+
+        journal.Save(Record("b", OptimizeState.Done));
+        Assert.Equal(OptimizeSkip.AlreadyOptimized, journal.History("hevc", OptimizeSettings.Highest)(file));
     }
 
     [Theory]
@@ -149,7 +192,7 @@ public sealed class OptimizeJournalTests : IDisposable
         var journal = Journal();
         journal.Save(Record("a", state));
 
-        Assert.Equal(expected, journal.History("hevc")(OptimizeTestData.File(path: "/m/Heat.mkv", size: 1000)));
+        Assert.Equal(expected, journal.History("hevc", OptimizeSettings.Standard)(OptimizeTestData.File(path: "/m/Heat.mkv", size: 1000)));
     }
 
     [Fact]
@@ -159,7 +202,7 @@ public sealed class OptimizeJournalTests : IDisposable
         journal.Save(Record("a", OptimizeState.Failed));
         journal.Save(Record("b", OptimizeState.Done));
 
-        var history = journal.History("hevc");
+        var history = journal.History("hevc", OptimizeSettings.Standard);
 
         Assert.Equal(OptimizeSkip.AlreadyOptimized, history(OptimizeTestData.File(path: "/m/Heat.mkv", size: 1000)));
         Assert.Equal(OptimizeSkip.AlreadyOptimized, history(OptimizeTestData.File(path: "/m/Heat.mkv", size: 400)));
