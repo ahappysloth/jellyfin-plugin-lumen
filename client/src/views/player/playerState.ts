@@ -8,6 +8,8 @@ export interface PlayerSnapshot {
   item: PlayerState['NowPlayingItem'];
   /** The playing media source (for trickplay). */
   mediaSourceId: string | undefined;
+  /** The stream's session on the server. */
+  playSessionId: string | undefined;
   positionMs: number;
   durationMs: number;
   /** End of the buffered range that contains the playhead. */
@@ -51,9 +53,12 @@ function attempt<T>(fn: () => T, fallback: T): T {
   }
 }
 
-/** jellyfin-web's playing position alone, in ms: for what looks at it often and needs nothing else. */
+/**
+ * jellyfin-web's playing position alone, in ms: for what looks at it often and needs nothing else. 0 while there is none
+ * (jellyfin-web works it out as NaN then).
+ */
 export const readPosition = (pm: PlaybackManager, player: Player): number =>
-  attempt(() => pm.currentTime(player), 0);
+  attempt(() => pm.currentTime(player), 0) || 0;
 
 export function readPlayerState(pm: PlaybackManager, player: Player): PlayerSnapshot {
   const state = attempt(() => pm.getPlayerState(player), {} as PlayerState);
@@ -68,6 +73,7 @@ export function readPlayerState(pm: PlaybackManager, player: Player): PlayerSnap
     player,
     item: state.NowPlayingItem,
     mediaSourceId: state.MediaSource?.Id,
+    playSessionId: state.PlayState?.PlaySessionId,
     positionMs,
     durationMs,
     bufferedMs: buffered ? buffered.end / TICKS_PER_MS : positionMs,
@@ -113,7 +119,7 @@ export function readVolume(pm: PlaybackManager, player: Player): number {
  */
 export function snapshotKey(snap: PlayerSnapshot, withPosition: boolean): string {
   return JSON.stringify(snap, (key, value: unknown) => {
-    if (key === 'player') return undefined;
+    if (key === 'player' || key === 'playSessionId') return undefined;
     if (key === 'item') return (value as PlayerSnapshot['item'])?.Id;
     if (!withPosition && (key === 'positionMs' || key === 'bufferedMs')) return undefined;
     return value;
