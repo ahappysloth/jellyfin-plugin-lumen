@@ -846,27 +846,14 @@ public sealed class OptimizeServiceTests : IDisposable
         Assert.True(_h.Activity.TryBegin());
 
         // The run is still going when Redo looks first, and over once the files are free.
-        Task<(bool Found, string? Problem)> press;
-        using (var held = new ManualResetEventSlim())
-        using (var free = new ManualResetEventSlim())
+        Press<(bool Found, string? Problem)> press;
+        lock (OptimizeFiles.Gate)
         {
-            var holder = Task.Run(() =>
-            {
-                lock (OptimizeFiles.Gate)
-                {
-                    held.Set();
-                    free.Wait(TimeSpan.FromSeconds(10));
-                }
-            });
-            held.Wait(TimeSpan.FromSeconds(10));
-            press = Task.Run(() => RedoAsync(record.Id));
-            await Task.Delay(200);
+            press = new(() => RedoAsync(record.Id).GetAwaiter().GetResult());
             _h.Activity.End(null);
-            free.Set();
-            await holder;
         }
 
-        Assert.StartsWith("Stop the optimizer first.", (await press).Problem, StringComparison.Ordinal);
+        Assert.StartsWith("Stop the optimizer first.", press.Answer().Problem, StringComparison.Ordinal);
         Assert.Equal((byte)'N', TempLibrary.First(film.Path!));
         Assert.True(_h.Journal.Find(record.Id)!.OriginalDueAt > _h.Time.GetUtcNow());
     }
