@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using Jellyfin.Plugin.Lumen.Requests;
 using Xunit;
 
@@ -23,6 +25,32 @@ public class RequestProgressTests
     {
         Assert.Equal(RequestProgressState.Ready, RequestProgress.Map(Request(SeerrRequestStatus.Approved, mediaStatus: 5), Now).State);
         Assert.Equal(RequestProgressState.Ready, RequestProgress.Map(Request(SeerrRequestStatus.Pending, mediaStatus: 5), Now).State);
+    }
+
+    [Theory]
+    [InlineData(SeerrRequestStatus.Approved, true)]
+    [InlineData(SeerrRequestStatus.Failed, true)]
+    [InlineData(SeerrRequestStatus.Pending, false)]
+    [InlineData(SeerrRequestStatus.Declined, false)]
+    [InlineData(SeerrRequestStatus.Completed, false)]
+    public void AReason_IsKept_OnlyWhileWaitingOrFailed(int status, bool kept)
+    {
+        var request = new SeerrUserRequest { Id = 1, Status = status, Reason = " Not released yet ", Media = new SeerrRequestMedia { Status = 3 } };
+
+        Assert.Equal(kept ? "Not released yet" : null, RequestProgress.Map(request, Now).Reason);
+    }
+
+    [Fact]
+    public void AReason_IsLeftOut_WhileDownloading_AndCutWhenItGoesOn()
+    {
+        SeerrUserRequest With(string? reason, params SeerrDownload[] downloads) =>
+            new() { Id = 1, Status = SeerrRequestStatus.Approved, Reason = reason, Media = new SeerrRequestMedia { Status = 3, DownloadStatus = downloads } };
+
+        Assert.Null(RequestProgress.Map(With("Old news", Download(1000, 500, "downloading")), Now).Reason);
+        Assert.Null(RequestProgress.Map(With("  "), Now).Reason);
+        Assert.Null(RequestProgress.Map(With(null), Now).Reason);
+        Assert.Equal(new string('a', 300) + "…", RequestProgress.Map(With(new string('a', 5000)), Now).Reason);
+        Assert.Equal(new string('a', 299) + "…", RequestProgress.Map(With(new string('a', 299) + "🐰 and more"), Now).Reason);
     }
 
     [Fact]
@@ -105,6 +133,42 @@ public class RequestProgressTests
         memory.Observe(regrab, Now.AddMinutes(1));
 
         Assert.Equal(0, RequestProgress.Map(Request(downloads: regrab), Now.AddMinutes(1), memory).Percent);
+    }
+
+    [Theory]
+    [InlineData(null, RequestProgressState.Processing)]
+    [InlineData("Nothing suitable found yet.", RequestProgressState.Queued)]
+    public void ADownloadThatLeftTheQueue_CountsAsImporting_UnlessTheServerSaysWhyItWaits(string? reason, string state)
+    {
+        var memory = new DownloadMemory();
+        memory.Observe([Download(1000, 600, "downloading")], Now);
+        memory.Observe([], Now.AddMinutes(1));
+        var request = new SeerrUserRequest { Id = 1, Status = SeerrRequestStatus.Approved, Reason = reason, Media = new SeerrRequestMedia { Status = 3, DownloadStatus = [] } };
+
+        var progress = RequestProgress.Map(request, Now.AddMinutes(2), memory);
+
+        Assert.Equal(state, progress.State);
+        Assert.Equal(reason, progress.Reason);
+        Assert.Equal(reason is null ? 100 : null, progress.Percent);
+    }
+
+    [Theory]
+    [InlineData("\"Not released yet\"", "Not released yet")]
+    [InlineData("null", null)]
+    [InlineData("7", null)]
+    [InlineData("true", null)]
+    [InlineData("""{ "code": [1, 2] }""", null)]
+    [InlineData("[\"a\"]", null)]
+    public async Task AReasonThatIsNotWords_IsNoReason_AndTheRestIsStillRead(string json, string? reason)
+    {
+        // Read the way an answer is: longer than one part, so its end isn't there yet when the reason is read
+        var answer = $$"""{ "results": [{ "id": 1, "reason": {{json}}, "status": 2 }, { "id": 2 }], "more": "{{new string('a', 100_000)}}" }""";
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(answer));
+        var page = (await JsonSerializer.DeserializeAsync<SeerrUserRequestPage>(stream, JsonSerializerOptions.Web))!;
+
+        Assert.Equal([1, 2], page.Results!.Select(r => r.Id));
+        Assert.Equal(reason, page.Results![0].Reason);
+        Assert.Equal(2, page.Results![0].Status);
     }
 
     [Fact]

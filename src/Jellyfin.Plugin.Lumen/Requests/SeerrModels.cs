@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.Lumen.Requests;
@@ -224,8 +225,33 @@ public sealed class SeerrUserRequest
 
     public SeerrRequestMedia? Media { get; init; }
 
+    /// <summary>
+    /// Why it's waiting or failed, in words for the user. Seerr doesn't send this: Lumen's own engine, which answers as
+    /// Seerr does, adds it. Anything but words is no reason, and must not cost the user the whole list.
+    /// </summary>
+    [JsonConverter(typeof(WordsOnlyConverter))]
+    public string? Reason { get; init; }
+
     /// <summary>Who filed it: read for everyone's requests (<c>GET /request</c>), which an administrator may list.</summary>
     public SeerrRequester? RequestedBy { get; init; }
+}
+
+/// <summary>Reads a field Seerr doesn't define: its words, or null for a value of any other kind.</summary>
+public sealed class WordsOnlyConverter : JsonConverter<string?>
+{
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            return reader.GetString();
+        }
+
+        // Skip refuses while the rest of a long answer is still on its way. The value itself is always all here.
+        reader.TrySkip();
+        return null;
+    }
+
+    public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options) => writer.WriteStringValue(value);
 }
 
 /// <summary>

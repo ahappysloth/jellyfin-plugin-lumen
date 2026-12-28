@@ -66,6 +66,7 @@
 }
 .lmn-title__note {
   margin: 14px 0 0;
+  overflow-wrap: break-word;
   color: var(--lmn-text-2);
   font-size: 14px;
 }
@@ -278,7 +279,9 @@ a.lmn-button {
   font-variant-numeric: tabular-nums;
 }
 .lmn-request-progress__status > * {
+  min-width: 0;
   margin: 4px 10px 0 0;
+  overflow-wrap: break-word;
 }
 .lmn-request-progress__status strong {
   color: #fff;

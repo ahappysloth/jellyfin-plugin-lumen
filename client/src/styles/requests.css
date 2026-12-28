@@ -155,16 +155,13 @@
   color: var(--lmn-text-3);
   font-size: 13px;
 }
-/* The status on the left, how far along on the right, the bar under both. */
+/* The status on the left, how far along on the right (a longer reason under it), the bar under both. */
 .lmn-request .lmn-request-progress__status {
   align-items: baseline;
-}
-.lmn-request .lmn-request-progress__status > * {
-  margin-right: 0;
+  justify-content: space-between;
 }
 .lmn-request .lmn-request-progress__status > span {
-  margin-left: auto;
-  padding-left: 12px;
+  margin-right: 0;
   font-size: 13px;
 }
 .lmn-request .lmn-request-progress__bar {

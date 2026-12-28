@@ -86,11 +86,12 @@
 //   POST /__stub/jellyfin  { name, serverId }                       → sets the linked Jellyfin server (test control)
 //   POST /__stub/library  { tmdbId, jellyfinMediaId }                → makes that title available (mediaInfo status 5,
 //                                                                       jellyfinMediaId) everywhere it appears (test control)
-//   POST /__stub/progress { [tmdbId]: { requestStatus?, mediaStatus?, mediaStatus4k?, downloads?: [{ size, sizeLeft, status?,
+//   POST /__stub/progress { [tmdbId]: { requestStatus?, mediaStatus?, mediaStatus4k?, reason?, downloads?: [{ size, sizeLeft, status?,
 //                          etaSeconds?, downloadId?, season?, episode? }], step? } | null }
 //        → how that title's requests stand in GET /user/:id/requests: the request's status, its media's status and
 //          download queue (media.downloadStatus, as Seerr gets it from Radarr/Sonarr). `step` advances every download
 //          by that many bytes on each such call (a download moving between polls); one that reaches 0 is "completed".
+//          `reason` is why it waits or failed, which Seerr doesn't send but Lumen's own engine does.
 //          null clears it (test control)
 //   Movies 701–799 have details too ("Stub Request 7xx", or the names in REQUEST_TITLES), for requests in each state.
 //   POST /__stub/fail     { ['movie/603']: 503, requests: 400 }     → those title lookups answer that status, and with
@@ -421,6 +422,7 @@ const listedRequest = (r) => ({
   is4k: false,
   seasons: (Array.isArray(r.body.seasons) ? r.body.seasons : []).map((n) => ({ seasonNumber: n, status: 2 })),
   media: requestMedia(r.body),
+  ...(progress[r.body.mediaId]?.reason ? { reason: progress[r.body.mediaId].reason } : {}),
 });
 // Who filed a request, as Seerr's GET /request has it: the user object, email included (Lumen must not pass it on).
 // Seerr users 900 and up have no username or media server name, so Seerr's display name for them is their email.

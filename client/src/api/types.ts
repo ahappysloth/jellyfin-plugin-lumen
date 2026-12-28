@@ -341,6 +341,8 @@ export interface MyRequest {
   RequestedAt?: string | null;
   /** It became ready since Lumen saw it in flight, and the user hasn't been told yet. */
   Announce: boolean;
+  /** Why it's waiting or failed, in the server's words. Null when it didn't say (a real Seerr never does). */
+  Reason?: string | null;
   /** Who requested it: only in everyone's requests (GET /Lumen/Requests/All). */
   RequestedBy?: Requester | null;
 }

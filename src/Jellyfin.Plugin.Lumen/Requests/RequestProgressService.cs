@@ -172,7 +172,8 @@ public sealed class RequestProgressService : IRequestProgressService
                 progress.EpisodesDone,
                 progress.EpisodesTotal,
                 title.All.Min(r => r.Request.CreatedAt),
-                progress.State == RequestProgressState.Ready && title.All.Any(r => announce.Contains(r.Request.Id))));
+                progress.State == RequestProgressState.Ready && title.All.Any(r => announce.Contains(r.Request.Id)),
+                Reason: progress.Reason));
         }
 
         return new MyRequestsDto(result);

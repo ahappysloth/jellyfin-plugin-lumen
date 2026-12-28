@@ -135,7 +135,8 @@ public sealed class EveryonesRequests : IEveryonesRequests
                 progress.EpisodesTotal,
                 group.Min(r => r.Request.CreatedAt),
                 false,
-                requester));
+                requester,
+                progress.Reason));
         }
 
         return new AllRequestsDto(result, partial);
