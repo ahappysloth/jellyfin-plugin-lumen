@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PlaybackManager, Player } from '../../compat/playbackManager';
-import { readVolume, snapshotKey, type PlayerSnapshot } from './playerState';
+import { readPosition, readVolume, snapshotKey, type PlayerSnapshot } from './playerState';
 import { PLAYER_ICONS } from './playerIcons';
 import { volumeIcon } from './volume';
 
@@ -31,6 +31,14 @@ describe('snapshotKey', () => {
   it('ignores the position only while it is off screen', () => {
     expect(snapshotKey(snap({ positionMs: 2000 }), true)).not.toBe(snapshotKey(snap(), true));
     expect(snapshotKey(snap({ positionMs: 2000, bufferedMs: 9000 }), false)).toBe(snapshotKey(snap(), false));
+  });
+});
+
+describe('readPosition', () => {
+  it('is 0 while there is none, never NaN', () => {
+    const at = (ms: number) => ({ currentTime: () => ms }) as unknown as PlaybackManager;
+    expect(readPosition(at(Number.NaN), { id: 'p' })).toBe(0);
+    expect(readPosition(at(1500), { id: 'p' })).toBe(1500);
   });
 });
 

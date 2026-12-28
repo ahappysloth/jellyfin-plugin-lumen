@@ -77,6 +77,12 @@ function fakeManager() {
   };
 }
 
+/** What jellyfin-web does on beforeunload: its player is torn down, so there's none to read, nor a position. */
+function jellyfinWebStops(pm: ReturnType<typeof fakeManager>): void {
+  pm.getCurrentPlayer.mockReturnValue(null as never);
+  pm.currentTime.mockReturnValue(Number.NaN);
+}
+
 describe('PlayerView extras', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => {
@@ -1856,8 +1862,11 @@ describe("PlayerView's address", () => {
     vi.stubGlobal('fetch', fetch);
     const pm = fakeManager();
     await open(pm);
-    // jellyfin-web stops its player on beforeunload, before pagehide: no position left to read.
-    pm.currentTime.mockReturnValue(Number.NaN);
+    jellyfinWebStops(pm);
+    // A reload goes on for as long as the server takes to answer: polls in between find no player.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
 
     // Into the back-forward cache: it may come back playing, so nothing's reported.
     window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
@@ -1869,9 +1878,139 @@ describe("PlayerView's address", () => {
     expect(fetch).toHaveBeenCalledWith('http://jf/Sessions/Playing/Stopped', {
       method: 'POST',
       keepalive: true,
-      headers: { 'Content-Type': 'application/json', 'X-Emby-Token': 'token1' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'MediaBrowser Token="token1"' },
       body: JSON.stringify({ ItemId: 'e1', PositionTicks: 30_000_000 }),
     });
+    vi.unstubAllGlobals();
+  });
+
+  it('reports where a hidden tab had played on to, and the episode it had got to, once jellyfin-web has stopped its player', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response()));
+    vi.stubGlobal('fetch', fetch);
+    const pm = fakeManager();
+    const state = pm.getPlayerState;
+    let id = 'e1';
+    pm.getPlayerState = () => ({
+      ...state(),
+      PlayState: { ...state().PlayState, PlaySessionId: `s-${id}` },
+      NowPlayingItem: { ...state().NowPlayingItem, Id: id },
+    });
+    // jellyfin-web's own listener is there from the start, before the player opens: only capturing gets in first.
+    const onBeforeUnload = () => jellyfinWebStops(pm);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    await open(pm);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    const drawn = document.querySelector('.lmn-osd')?.innerHTML;
+
+    // The next episode begins, and a minute of it plays, all unseen.
+    id = 'e2';
+    pm.currentTime.mockReturnValue(50_000);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(document.querySelector('.lmn-osd')?.innerHTML).toBe(drawn);
+    pm.currentTime.mockReturnValue(60_000); // since the last poll, which a hidden tab's timers can put a minute back
+    window.dispatchEvent(new Event('beforeunload'));
+    window.removeEventListener('beforeunload', onBeforeUnload);
+    window.dispatchEvent(new Event('pagehide'));
+
+    expect(JSON.parse(String(fetch.mock.calls[0]![1]!.body))).toEqual({
+      ItemId: 'e2',
+      PlaySessionId: 's-e2',
+      PositionTicks: 600_000_000,
+    });
+    hidden.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps a hidden tab's last polled position when jellyfin-web stopped its player first, as it does in older browsers", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response()));
+    vi.stubGlobal('fetch', fetch);
+    const pm = fakeManager();
+    await open(pm);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    pm.currentTime.mockReturnValue(50_000);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    jellyfinWebStops(pm);
+
+    window.dispatchEvent(new Event('beforeunload'));
+    window.dispatchEvent(new Event('pagehide'));
+
+    expect(JSON.parse(String(fetch.mock.calls[0]![1]!.body))).toMatchObject({ PositionTicks: 500_000_000 });
+    hidden.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  // As the page goes in the moment an episode gives way to the next, on a phone (pagehide alone) and elsewhere.
+  it.each([['pagehide'], ['beforeunload', 'pagehide']])(
+    'never reports one episode with the position or session of another (%s first)',
+    async (...events) => {
+      const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response()));
+      vi.stubGlobal('fetch', fetch);
+      const pm = fakeManager();
+      const state = pm.getPlayerState;
+      let id = 'e1';
+      pm.getPlayerState = () => ({
+        ...state(),
+        PlayState: { ...state().PlayState, PlaySessionId: `s-${id}` },
+        NowPlayingItem: id ? { ...state().NowPlayingItem, Id: id } : (undefined as never),
+        MediaSource: { ...state().MediaSource, Id: `m-${id}` },
+      });
+      await open(pm);
+
+      // The next one plays, since the last poll.
+      id = 'e2';
+      pm.currentTime.mockReturnValue(2000);
+      for (const event of events) window.dispatchEvent(new Event(event));
+      expect(JSON.parse(String(fetch.mock.calls[0]![1]!.body))).toEqual({
+        ItemId: 'e2',
+        MediaSourceId: 'm-e2',
+        PlaySessionId: 's-e2',
+        PositionTicks: 20_000_000,
+      });
+
+      // That one's over (jellyfin-web has reported its end), and the one after is on its way, then there but not started.
+      sessionStorage.removeItem('lmnPosition');
+      pm.currentTime.mockReturnValue(0);
+      for (id of ['', 'e3']) for (const event of events) window.dispatchEvent(new Event(event));
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem('lmnPosition')).toBeNull();
+      vi.unstubAllGlobals();
+    },
+  );
+
+  it.each([0, Number.NaN])(
+    "reports nothing before the video has a position (%s), which would cost it the server's resume point",
+    async (none) => {
+      const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response()));
+      vi.stubGlobal('fetch', fetch);
+      const pm = fakeManager();
+      pm.currentTime.mockReturnValue(none);
+      await open(pm);
+
+      window.dispatchEvent(new Event('beforeunload'));
+      window.dispatchEvent(new Event('pagehide'));
+
+      expect(fetch).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem('lmnPosition')).toBeNull();
+      vi.unstubAllGlobals();
+    },
+  );
+
+  it('leaves a title gone back to its start there, whatever it was at before', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response()));
+    vi.stubGlobal('fetch', fetch);
+    const pm = fakeManager();
+    await open(pm);
+    pm.currentTime.mockReturnValue(0);
+
+    window.dispatchEvent(new Event('beforeunload'));
+    window.dispatchEvent(new Event('pagehide'));
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('lmnPosition')).toBeNull();
     vi.unstubAllGlobals();
   });
 

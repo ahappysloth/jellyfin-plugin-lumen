@@ -95,6 +95,16 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
   /** What playing reads last, for the report as the page goes (below). */
   const latest = useRef<PlayerSnapshot | null>(null);
 
+  /**
+   * Brings `latest` up to date without drawing anything: whole, even without an item or a position, so one episode never
+   * gets another's, nor a title the spot it was at before going back to its start. Once jellyfin-web has torn its player
+   * down there's none to read, and the last reading still holds.
+   */
+  const remember = (): void => {
+    const player = pm.current?.getCurrentPlayer();
+    if (player) latest.current = readPlayerState(pm.current!, player);
+  };
+
   // Poll the player. Give it a moment to appear; if it never does, fall back to the stock controls. Without a playback
   // manager there's nothing to wait for (the takeover normally checks before mounting: takeover.ts playerCheck).
   useEffect(() => {
@@ -110,7 +120,8 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
     if (restoring !== null && !pm.current.getCurrentPlayer())
       void restorePlayback(ctx, restoring, pm.current);
     const read = (): void => {
-      if (document.hidden) return;
+      // Nothing to draw, but it may play on (picture in picture, another tab): the report as the page goes needs it.
+      if (document.hidden) return remember();
       const manager = pm.current;
       const player = manager?.getCurrentPlayer();
       if (!manager || !player) {
@@ -205,30 +216,39 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
   // the stop as the page goes (beforeunload) with an ordinary request, which the browser may cancel with the page, and
   // its last report before that can be 10 s old. A keepalive request outlives the page.
   useEffect(() => {
+    // Capturing, so it comes before jellyfin-web's own beforeunload listener, which stops its player. (Browsers from
+    // before 2021 call the two in the order they were added, jellyfin-web's first: there the last poll stands in.)
+    window.addEventListener('beforeunload', remember, true);
     const onHide = (e: PageTransitionEvent): void => {
-      const last = latest.current;
       // Kept whole for Back and Forward (the back-forward cache): it may come back playing.
       if (e.persisted) return;
+      // Phones' browsers can skip beforeunload: the player may still be there, and further on than the last poll.
+      remember();
+      const last = latest.current;
       const token = ctx.client.accessToken();
-      if (!last?.item || !token) return;
-      // jellyfin-web has stopped its player by now (on beforeunload, which comes first): it has no position left, so the
-      // last reading (a quarter of a second old at most) stands in.
-      const live = readPosition(pm.current!, last.player);
-      const ticks = Math.round((live > 0 ? live : last.positionMs) * 10_000);
+      // Between episodes, and until a video has a position, there's nothing to add to what jellyfin-web has reported.
+      // Saying so would cost a title its resume point: the server takes 0 for the beginning, none for watched to the end.
+      if (!last?.item || !token || !(last.positionMs > 0)) return;
+      const ticks = Math.round(last.positionMs * 10_000);
       rememberPosition(last.item.Id, ticks);
       void fetch(ctx.client.getUrl('Sessions/Playing/Stopped'), {
         method: 'POST',
         keepalive: true,
-        headers: { 'Content-Type': 'application/json', 'X-Emby-Token': token },
+        headers: { 'Content-Type': 'application/json', Authorization: `MediaBrowser Token="${token}"` },
         body: JSON.stringify({
           ItemId: last.item.Id,
           MediaSourceId: last.mediaSourceId,
+          // Lets the server end the stream's conversion now rather than when it times out.
+          PlaySessionId: last.playSessionId,
           PositionTicks: ticks,
         }),
       }).catch(() => undefined);
     };
     window.addEventListener('pagehide', onHide);
-    return () => window.removeEventListener('pagehide', onHide);
+    return () => {
+      window.removeEventListener('beforeunload', remember, true);
+      window.removeEventListener('pagehide', onHide);
+    };
   }, []);
 
   // Is there an episode after this one in the play queue? (Read once per item; the queue is a promise.)

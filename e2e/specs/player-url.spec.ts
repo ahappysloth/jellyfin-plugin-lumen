@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { ADMIN, loadState } from '../support/api';
+import { ADMIN, api, loadState } from '../support/api';
 import { CANNOT_PLAY, cannotPlay } from '../support/browsers';
 import { login } from '../support/login';
 import { forgetPlayback } from '../support/playback';
@@ -204,3 +204,59 @@ for (const [name, size, tv] of [
     await expect(subtitle).toHaveAttribute('title', /translated as it appears\)/);
   });
 }
+
+test.describe('closing the tab', () => {
+  // Jellyfin keeps no resume point for anything under 5 minutes long: with that off, the 20 s fixture has one.
+  const setMinResume = async (seconds: number): Promise<void> => {
+    const { admin } = loadState();
+    const config = await api<Record<string, unknown>>('/System/Configuration', { token: admin.token });
+    await api('/System/Configuration', { method: 'POST', token: admin.token, body: { ...config, MinResumeDurationSeconds: seconds } });
+  };
+  test.beforeAll(() => setMinResume(0));
+  // Jellyfin's default (not what was there before: a failed test starts a new worker, which would read the 0).
+  test.afterAll(() => setMinResume(300));
+
+  test('saves on the server where a tab playing in the background had got to', async ({ page }) => {
+    const { admin } = loadState();
+    const id = loadState().items['Lumen Alpha']!;
+    await forgetPlayback(page, [id]); // so it starts from the beginning, whatever an earlier run left
+    await login(page, ADMIN);
+    const tab = await page.context().newPage();
+    // jellyfin-web's own reports never arrive, as when the browser cancels them with the page: Lumen's (keepalive) is
+    // the only one that could have saved the position.
+    await tab.addInitScript(() => {
+      const report = /\/Sessions\/Playing(\/Progress|\/Stopped)?(\?|$)/;
+      const { fetch } = window;
+      window.fetch = (input, init) =>
+        report.test(input instanceof Request ? input.url : String(input)) && !init?.keepalive
+          ? Promise.reject(new TypeError('Cancelled'))
+          : fetch(input, init);
+      const { open } = XMLHttpRequest.prototype;
+      XMLHttpRequest.prototype.open = function (this: XMLHttpRequest, method: string, url: string | URL) {
+        open.call(this, method, report.test(String(url)) ? 'data:,' : url, true);
+      };
+    });
+    try {
+      await tab.goto(`/web/#/details/video?id=${id}`);
+      await expect.poll(() => position(tab), { timeout: 20_000 }).toBeGreaterThan(2);
+      // Headless browsers never hide a tab, so the page is told it's hidden.
+      await tab.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { get: () => true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      const hiddenAt = await position(tab);
+      await expect.poll(() => position(tab), { timeout: 20_000 }).toBeGreaterThan(hiddenAt + 4);
+      const closedAt = await position(tab);
+
+      await tab.close({ runBeforeUnload: true });
+
+      const saved = async () =>
+        (await api<{ UserData: { PlaybackPositionTicks: number } }>(`/Items/${id}`, { token: admin.token, query: { userId: admin.userId } }))
+          .UserData.PlaybackPositionTicks / 10_000_000;
+      await expect.poll(saved).toBeGreaterThan(closedAt - 1);
+      expect(await saved()).toBeLessThan(closedAt + 3);
+    } finally {
+      await tab.close(); // before afterEach resets the title: left playing, it would report its position after that
+    }
+  });
+});
