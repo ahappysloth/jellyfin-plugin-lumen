@@ -60,6 +60,15 @@ public sealed class EveryonesRequestsTests
     }
 
     [Fact]
+    public async Task PassesOnWhyARequestFailed()
+    {
+        var request = Request(SeerrRequestStatus.Failed, id: 1, tmdbId: 601);
+        Seerr(new SeerrUserRequest { Id = 1, Status = request.Status, Type = request.Type, Media = request.Media, Reason = "No search site is set up" });
+
+        Assert.Equal("No search site is set up", Assert.Single((await Get()).Requests).Reason);
+    }
+
+    [Fact]
     public async Task AsksSeerrOnceForEveryAdministrator_AndCachesItBriefly()
     {
         Seerr(By(Request(id: 1, tmdbId: 601), 7));

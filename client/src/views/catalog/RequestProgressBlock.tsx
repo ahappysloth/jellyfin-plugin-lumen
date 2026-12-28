@@ -15,7 +15,7 @@ function detailFrom(request: MyRequest, at: number): string {
 
 /**
  * How a request is going, in its row in My requests: the status and how far along ("Downloading · 45% · 12 min left"),
- * and a progress bar while it downloads. The bar is a progressbar (its value is read when it's reached, not announced
+ * and a progress bar while it downloads. Where the server said why it waits or failed, that is the detail. The bar is a progressbar (its value is read when it's reached, not announced
  * on every update). A title's page shows the same word, bar and detail on its link here (TitleView).
  */
 export function RequestProgressBlock({
@@ -27,7 +27,8 @@ export function RequestProgressBlock({
   receivedAt?: number;
 }) {
   const label = progressLabel(request.Status);
-  const detail = receivedAt === undefined ? progressDetail(request) : detailFrom(request, receivedAt);
+  const detail =
+    request.Reason || (receivedAt === undefined ? progressDetail(request) : detailFrom(request, receivedAt));
   const percent = isMoving(request.Status) && request.Percent != null ? request.Percent : null;
   const problem = request.Status === 'Declined' || request.Status === 'Failed';
   return (

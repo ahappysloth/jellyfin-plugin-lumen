@@ -231,7 +231,7 @@ function TitleHeader({
   // The user's own request shows as a link to it in My requests instead of the state: the word its row there shows,
   // with the row's bar while it downloads, and the row's detail under it (or what the word means, where it has none).
   const mine = useRequestProgress(title.Key);
-  const mineDetail = mine && (progressDetail(mine) || titleStrings.progressNote[mine.Status]);
+  const mineDetail = mine && (mine.Reason || progressDetail(mine) || titleStrings.progressNote[mine.Status]);
   const meta = [
     title.Rating ? title.Rating.toFixed(1) : undefined,
     title.Year?.toString(),

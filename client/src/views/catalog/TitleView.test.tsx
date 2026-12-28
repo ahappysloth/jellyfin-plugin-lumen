@@ -131,36 +131,43 @@ describe('TitleView', () => {
   });
 
   it.each([
-    ['Requested', 'Pending', 'Waiting for approval.'],
-    ['Queued', 'Queued', 'Waiting to download'],
-    ['Declined', 'Declined', 'Your request was declined.'],
-    ['Failed', 'Failed', 'The request failed. Ask the server owner to look at it.'],
-  ] as const)('a request %s says %s, as its row does, and links to it', async (Status, word, detail) => {
-    const client = createFakeClient(
-      routes({
-        'Lumen/Requests/Title/movie/603': { ...movie, State: 'Requested', CanRequest: false },
-        'Lumen/Requests/Mine': { Requests: [myRequest({ Status, Percent: null, SecondsLeft: null })] },
-        'Lumen/Requests/Status': {
-          Enabled: true,
-          CanRequestMovies: true,
-          CanRequestTv: true,
-          ImageToken: 't',
-        },
-      }),
-    );
-    const ctx = makeContext(client, { config: { ...testConfig, Requests: true } });
-    startRequestProgress(ctx);
-    await act(() => refreshRequestProgress());
-    try {
-      render(<TitleView mediaType="movie" tmdbId={603} ctx={ctx} />);
-      const status = await screen.findByRole('link', { name: `${word}, My requests` });
-      expect(status).toHaveAttribute('href', '#/home?lumen=requests&request=movie-603');
-      expect(status).toHaveAccessibleDescription(detail);
-      expect(status.querySelector('.lmn-progress')).toBeNull();
-    } finally {
-      reset();
-    }
-  });
+    ['Requested', 'Pending', 'Waiting for approval.', null],
+    ['Queued', 'Queued', 'Waiting to download', null],
+    ['Queued', 'Queued', 'Not released yet', 'Not released yet'],
+    ['Declined', 'Declined', 'Your request was declined.', null],
+    ['Failed', 'Failed', 'The request failed. Ask the server owner to look at it.', null],
+    ['Failed', 'Failed', 'No search site is set up', 'No search site is set up'],
+  ] as const)(
+    'a request %s says %s, as its row does, and links to it',
+    async (Status, word, detail, Reason) => {
+      const client = createFakeClient(
+        routes({
+          'Lumen/Requests/Title/movie/603': { ...movie, State: 'Requested', CanRequest: false },
+          'Lumen/Requests/Mine': {
+            Requests: [myRequest({ Status, Percent: null, SecondsLeft: null, Reason })],
+          },
+          'Lumen/Requests/Status': {
+            Enabled: true,
+            CanRequestMovies: true,
+            CanRequestTv: true,
+            ImageToken: 't',
+          },
+        }),
+      );
+      const ctx = makeContext(client, { config: { ...testConfig, Requests: true } });
+      startRequestProgress(ctx);
+      await act(() => refreshRequestProgress());
+      try {
+        render(<TitleView mediaType="movie" tmdbId={603} ctx={ctx} />);
+        const status = await screen.findByRole('link', { name: `${word}, My requests` });
+        expect(status).toHaveAttribute('href', '#/home?lumen=requests&request=movie-603');
+        expect(status).toHaveAccessibleDescription(detail);
+        expect(status.querySelector('.lmn-progress')).toBeNull();
+      } finally {
+        reset();
+      }
+    },
+  );
 
   it('shows the title with Request, trailer link, cast and recommendations', async () => {
     setup(movie, () => ({}));

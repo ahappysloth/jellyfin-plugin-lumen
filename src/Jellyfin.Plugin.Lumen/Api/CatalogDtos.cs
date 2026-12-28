@@ -75,6 +75,7 @@ public sealed record ErrorDto(string Error);
 /// <c>SecondsLeft</c> is counted from when the response was made (never a time, so a TV's wrong clock doesn't matter);
 /// <c>EpisodesDone</c>/<c>EpisodesTotal</c> are set for a show with more than one episode in the download queue.
 /// <c>Announce</c>: it became ready since Lumen saw it in flight and the user hasn't been told yet (POST Announced).
+/// <c>Reason</c>: why it's waiting or failed, to show as it is; null when the server didn't say (Seerr never does).
 /// </summary>
 public sealed record MyRequestDto(
     IReadOnlyList<int> RequestIds,
@@ -86,7 +87,8 @@ public sealed record MyRequestDto(
     int? EpisodesTotal,
     DateTimeOffset? RequestedAt,
     bool Announce,
-    RequesterDto? RequestedBy = null);
+    RequesterDto? RequestedBy = null,
+    string? Reason = null);
 
 /// <summary>
 /// Who filed a request, in everyone's requests (GET /Lumen/Requests/All). <c>UserId</c> ("N" format) and

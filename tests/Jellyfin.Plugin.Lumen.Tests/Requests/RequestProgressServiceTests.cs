@@ -47,6 +47,18 @@ public class RequestProgressServiceTests
     }
 
     [Fact]
+    public async Task PassesOnWhyARequestWaits_WhenTheServerSaid()
+    {
+        var request = Request(id: 1, tmdbId: 601);
+        Requests(7, new SeerrUserRequest { Id = 1, Status = request.Status, Type = request.Type, Media = request.Media, Reason = "Not released yet" }, Request(id: 2, tmdbId: 602));
+
+        var mine = (await Get(7)).Requests;
+
+        Assert.Equal("Not released yet", mine.Single(r => r.Item.Key == "movie-601").Reason);
+        Assert.Null(mine.Single(r => r.Item.Key == "movie-602").Reason);
+    }
+
+    [Fact]
     public async Task AsksSeerrAsTheUser_ForTheirOwnRequestsOnly()
     {
         Requests(7);

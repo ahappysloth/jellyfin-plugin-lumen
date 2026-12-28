@@ -41,6 +41,9 @@ public static class RequestProgressState
 /// </summary>
 public sealed record RequestProgressInfo(string State, double? Percent = null, DateTimeOffset? Eta = null, int? EpisodesDone = null, int? EpisodesTotal = null)
 {
+    /// <summary>Why it's waiting or failed, when the server said (<see cref="SeerrUserRequest.Reason"/>).</summary>
+    public string? Reason { get; init; }
+
     /// <summary>Whole seconds from <paramref name="now"/> to <see cref="Eta"/>, while downloading; null when unknown or past.</summary>
     public int? SecondsLeftAt(DateTimeOffset now) =>
         State == RequestProgressState.Downloading && Eta is { } eta && eta > now
@@ -63,12 +66,58 @@ public static class RequestProgress
     /// <summary>Seerr's MediaStatus DELETED: it was on the server and has been removed.</summary>
     private const int Deleted = 7;
 
+    /// <summary>A reason is a sentence or two. A longer one is cut, so it can't fill the page.</summary>
+    private const int MaxReason = 300;
+
     /// <summary>
     /// The request's progress. <paramref name="memory"/> (already updated with this answer, see
     /// <see cref="DownloadMemory.Observe"/>) counts downloads that have left the queue as done. A show's progress covers
     /// <paramref name="seasons"/>, by default the request's own (Seerr's queue is the whole series').
     /// </summary>
     public static RequestProgressInfo Map(SeerrUserRequest request, DateTimeOffset now, DownloadMemory? memory = null, IReadOnlySet<int>? seasons = null)
+    {
+        var progress = Stand(request, now, memory, seasons);
+
+        // One that's moving or done speaks for itself.
+        return progress.State is RequestProgressState.Queued or RequestProgressState.Processing or RequestProgressState.Failed
+            ? progress with { Reason = Reason(request) }
+            : progress;
+    }
+
+    /// <summary>
+    /// Whether Seerr calls the request Completed only because its title was removed from the server (Seerr marks a
+    /// request Completed when its media becomes DELETED): it isn't ready to watch, so it's not one to show.
+    /// </summary>
+    public static bool IsRemoved(SeerrUserRequest request) => request.Status == SeerrRequestStatus.Completed && MediaStatus(request) == Deleted;
+
+    /// <summary>The title's MediaStatus for the request's quality (a 4K request has its own).</summary>
+    public static int? MediaStatus(SeerrUserRequest request) => request.Is4k ? request.Media?.Status4k : request.Media?.Status;
+
+    /// <summary>The queue entries for the request's quality (4K requests have their own server), for the whole title.</summary>
+    public static IReadOnlyList<SeerrDownload> Downloads(SeerrUserRequest request) =>
+        (request.Is4k ? request.Media?.DownloadStatus4k : request.Media?.DownloadStatus) ?? [];
+
+    /// <summary>The seasons a show's request is for; null for a movie, or when Seerr didn't say (then the whole show).</summary>
+    public static IReadOnlySet<int>? SeasonsOf(SeerrUserRequest request) =>
+        request.Seasons is { Count: > 0 } seasons ? seasons.Select(s => s.SeasonNumber).ToHashSet() : null;
+
+    /// <summary>A release Radarr or Sonarr gave up on (they blocklist it and look for another).</summary>
+    internal static bool IsFailed(SeerrDownload download) => IsStatus(download, "failed");
+
+    private static string? Reason(SeerrUserRequest request)
+    {
+        var reason = request.Reason?.Trim();
+        if (string.IsNullOrEmpty(reason) || reason.Length <= MaxReason)
+        {
+            return string.IsNullOrEmpty(reason) ? null : reason;
+        }
+
+        // Never between the two halves of an emoji.
+        var end = char.IsHighSurrogate(reason[MaxReason - 1]) ? MaxReason - 1 : MaxReason;
+        return string.Concat(reason.AsSpan(0, end).TrimEnd(), "…");
+    }
+
+    private static RequestProgressInfo Stand(SeerrUserRequest request, DateTimeOffset now, DownloadMemory? memory, IReadOnlySet<int>? seasons)
     {
         switch (request.Status)
         {
@@ -106,8 +155,8 @@ public static class RequestProgress
         if (live.Count == 0)
         {
             // Nothing downloading: either nothing has been grabbed yet (or another release is being looked for), or it was
-            // and has been imported since.
-            return downloads.Count == 0 && memory?.LastQueued(seasons) is { } last && now - last <= ProcessingWindow
+            // and has been imported since. That is a guess, so a server that says why it's waiting knows better.
+            return downloads.Count == 0 && Reason(request) is null && memory?.LastQueued(seasons) is { } last && now - last <= ProcessingWindow
                 ? new RequestProgressInfo(RequestProgressState.Processing, 100)
                 : new RequestProgressInfo(RequestProgressState.Queued);
         }
@@ -157,26 +206,6 @@ public static class RequestProgress
             total > 1 ? done : null,
             total > 1 ? total : null);
     }
-
-    /// <summary>
-    /// Whether Seerr calls the request Completed only because its title was removed from the server (Seerr marks a
-    /// request Completed when its media becomes DELETED): it isn't ready to watch, so it's not one to show.
-    /// </summary>
-    public static bool IsRemoved(SeerrUserRequest request) => request.Status == SeerrRequestStatus.Completed && MediaStatus(request) == Deleted;
-
-    /// <summary>The title's MediaStatus for the request's quality (a 4K request has its own).</summary>
-    public static int? MediaStatus(SeerrUserRequest request) => request.Is4k ? request.Media?.Status4k : request.Media?.Status;
-
-    /// <summary>The queue entries for the request's quality (4K requests have their own server), for the whole title.</summary>
-    public static IReadOnlyList<SeerrDownload> Downloads(SeerrUserRequest request) =>
-        (request.Is4k ? request.Media?.DownloadStatus4k : request.Media?.DownloadStatus) ?? [];
-
-    /// <summary>The seasons a show's request is for; null for a movie, or when Seerr didn't say (then the whole show).</summary>
-    public static IReadOnlySet<int>? SeasonsOf(SeerrUserRequest request) =>
-        request.Seasons is { Count: > 0 } seasons ? seasons.Select(s => s.SeasonNumber).ToHashSet() : null;
-
-    /// <summary>A release Radarr or Sonarr gave up on (they blocklist it and look for another).</summary>
-    internal static bool IsFailed(SeerrDownload download) => IsStatus(download, "failed");
 
     private static bool IsFor(SeerrDownload download, IReadOnlySet<int>? seasons) =>
         seasons is null || download.Episode is not { } episode || seasons.Contains(episode.SeasonNumber);

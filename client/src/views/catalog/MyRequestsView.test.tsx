@@ -30,6 +30,35 @@ async function load(requests: MyRequest[]) {
 afterEach(reset);
 
 describe('MyRequestsView', () => {
+  it('says why a request waits or failed when the server said, and the usual words when it did not', async () => {
+    const ctx = await load([
+      myRequest({
+        key: 'movie-1',
+        title: 'Out Later',
+        Status: 'Queued',
+        Percent: null,
+        Reason: 'Not released yet',
+      }),
+      myRequest({ key: 'movie-2', title: 'No Reason', Status: 'Queued', Percent: null, Reason: null }),
+      myRequest({
+        key: 'movie-3',
+        title: 'Broken',
+        Status: 'Failed',
+        Percent: null,
+        Reason: 'It <b>broke</b>',
+      }),
+    ]);
+    render(<MyRequestsView ctx={ctx} />);
+
+    const rows = within(await screen.findByRole('list', { name: 'My requests' })).getAllByRole('link');
+    expect(rows[0]).toHaveTextContent('Not released yet');
+    expect(rows[0]).not.toHaveTextContent('Waiting to download');
+    expect(rows[1]).toHaveTextContent('Waiting to download');
+    // As words, whatever is in them.
+    expect(rows[2]).toHaveTextContent('It <b>broke</b>');
+    expect(rows[2]!.querySelector('b')).toBeNull();
+  });
+
   it('lists the requests with their status, progress and a link to each title', async () => {
     const ctx = await load([
       myRequest({

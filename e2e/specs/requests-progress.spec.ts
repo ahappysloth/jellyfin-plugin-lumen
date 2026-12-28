@@ -30,6 +30,8 @@ interface Scenario {
   /** Seerr's request status: 1 waiting for approval, 2 approved (the default), 3 declined, 4 failed. */
   requestStatus?: number;
   mediaStatus?: number;
+  /** Why it waits or failed: only Lumen's own engine says, not Seerr. */
+  reason?: string;
   downloads?: Download[];
   /** Bytes every download moves on by with each Seerr call. */
   step?: number;
@@ -239,7 +241,7 @@ test('My requests lists the user’s requests newest first, and opens each title
   // Oldest first: one in each state.
   await request(705, { requestStatus: 1 }); // waiting for approval
   await request(702, { requestStatus: 3 }); // declined
-  await request(703, { requestStatus: 4 }); // failed
+  await request(703, { requestStatus: 4, reason: 'No search site is set up' }); // failed, and the server says why
   await request(701, { mediaStatus: 3 }); // approved, nothing downloading yet
   await request(704, { mediaStatus: 3, downloads: [{ size: 1000, sizeLeft: 0 }] }); // downloaded, being imported
   // On the server (as Lumen Alpha). A title only these tests use: Seerr's title cache, shared with other specs' rows,
@@ -270,6 +272,7 @@ test('My requests lists the user’s requests newest first, and opens each title
   await expect(rows.nth(0).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '75');
   await expect(rows.nth(2).locator('.lmn-request-progress__status')).toHaveText('DownloadingAdding to your library');
   await expect(rows.nth(3).locator('.lmn-request-progress__status')).toHaveText('QueuedWaiting to download');
+  await expect(rows.nth(4).locator('.lmn-request-progress__status')).toHaveText('FailedNo search site is set up');
   // A chip for each word the rows show, named the same, in a request's order.
   await expect(page.getByRole('group', { name: 'Show' }).getByRole('button')).toHaveText([
     'All7',
