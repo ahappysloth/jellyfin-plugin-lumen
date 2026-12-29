@@ -224,6 +224,9 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
     // before 2021 call the two in the order they were added, jellyfin-web's first: there the last poll stands in.)
     window.addEventListener('beforeunload', remember, true);
     const onHide = (e: PageTransitionEvent): void => {
+      // jellyfin-web sends an event of the same name up from each of its own pages as it hides it (viewManager.js), as
+      // the player opens too: taken for the real one, it had the server end the conversion that had just begun.
+      if (e.target instanceof Element) return;
       // Kept whole for Back and Forward (the back-forward cache): it may come back playing.
       if (e.persisted) return;
       // Phones' browsers can skip beforeunload: the player may still be there, and further on than the last poll.

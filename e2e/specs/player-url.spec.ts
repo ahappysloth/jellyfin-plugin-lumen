@@ -57,6 +57,20 @@ test('a reload in the player brings it back where it was, and Back goes to its p
   await expect(page.locator('#lmn-root .lmn-home')).toBeVisible();
 });
 
+test("the server isn't told that playback stopped while it plays, only once Back ends it", async ({ page }) => {
+  const told: string[] = [];
+  page.on('request', (r) => {
+    const what = /\/Sessions\/Playing(\/Stopped)?(\?|$)/.exec(r.url());
+    if (what) told.push(what[1] ? 'stopped' : 'started');
+  });
+  await playAlpha(page, 3);
+  expect(told).toEqual(['started']);
+  await page.mouse.move(400, 300);
+  await backButton(page).click();
+  await expect(video(page)).toHaveCount(0);
+  await expect.poll(() => told).toEqual(['started', 'stopped']);
+});
+
 test("a title's player URL opened in a new tab plays it; Back goes to its page, and from there home", async ({ page }) => {
   const id = loadState().items['Lumen Alpha']!;
   await login(page, ADMIN);
