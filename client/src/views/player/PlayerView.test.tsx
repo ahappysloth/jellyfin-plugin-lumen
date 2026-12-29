@@ -1923,6 +1923,21 @@ describe("PlayerView's address", () => {
     vi.unstubAllGlobals();
   });
 
+  it('tells the server nothing when jellyfin-web hides one of its own pages, which it calls pagehide too', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response()));
+    vi.stubGlobal('fetch', fetch);
+    const pm = fakeManager();
+    pm.currentTime.mockReturnValue(50_000);
+    await open(pm);
+    const view = document.body.appendChild(document.createElement('div'));
+    view.dispatchEvent(new CustomEvent('pagehide', { bubbles: true }));
+    expect(fetch).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    view.remove();
+    vi.unstubAllGlobals();
+  });
+
   it("keeps a hidden tab's last polled position when jellyfin-web stopped its player first, as it does in older browsers", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response()));
     vi.stubGlobal('fetch', fetch);
