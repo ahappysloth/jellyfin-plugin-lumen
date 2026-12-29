@@ -3,11 +3,14 @@ import { STUB_SEERR } from './support/api';
 
 // CI splits the chromium run across two jobs, each with its own Jellyfin (.github/workflows/e2e.yml).
 // LUMEN_E2E_PART=1 runs these specs, LUMEN_E2E_PART=2 every other one, and leaving it unset runs them all.
-// The list holds about half the suite's time on CI: the specs were 320 s of a 629 s chromium run.
-// Playwright's own --shard splits by test count, which put 4 of the 10.5 minutes on one side.
+// The list holds about half the suite's time: the player's specs, which wait for videos to play.
+// Playwright's own --shard splits by test count, which is far from even: those are few and long.
 const PART_ONE = [
+  '**/media-segments.spec.ts',
+  '**/playback-diagnostics.spec.ts',
   '**/playback.spec.ts',
   '**/player-touch.spec.ts',
+  '**/player-url.spec.ts',
   '**/tv-dpad.spec.ts',
   '**/lazy-loading.spec.ts',
   '**/stock-routes.spec.ts',
