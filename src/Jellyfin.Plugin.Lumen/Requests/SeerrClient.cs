@@ -266,9 +266,9 @@ public sealed class SeerrClient : ISeerrClient
                 return value.Length > 300 ? value[..300] : value;
             }
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            // Not JSON: no message to pass on.
+            // Not JSON, or not valid text (half an emoji, say): no message to pass on.
         }
 
         return null;

@@ -101,6 +101,16 @@ public sealed class SeerrClientTests : IDisposable
     }
 
     [Fact]
+    public async Task AnErrorWhoseMessageEndsInHalfAnEmoji_IsStillSeerrsError()
+    {
+        _http.Respond = _ => FakeHttp.Json("""{"message":"Cut \ud83d"}""", HttpStatusCode.InternalServerError);
+
+        var error = await Assert.ThrowsAsync<SeerrException>(() => Client().GetStatusAsync(Endpoint, CancellationToken.None));
+
+        Assert.Contains("HTTP 500", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task NonJsonAnswer_SuggestsTheWrongAddress()
     {
         _http.Respond = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>router login</html>") };

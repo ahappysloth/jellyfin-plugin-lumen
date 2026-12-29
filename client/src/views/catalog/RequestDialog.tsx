@@ -23,6 +23,25 @@ export function requestedState(title: CatalogTitle, result: RequestResult): Cata
   return result.State === 'None' ? 'Requested' : result.State;
 }
 
+/** The title once Seerr has accepted a request for those of its seasons (null: a movie, or all of them). */
+export function afterRequest(
+  title: CatalogTitle,
+  result: RequestResult,
+  seasons: number[] | null,
+): CatalogTitle {
+  const Seasons = title.Seasons.map((s) =>
+    s.State === 'None' && (seasons === null || seasons.includes(s.Number))
+      ? { ...s, State: 'Requested' as const }
+      : s,
+  );
+  return {
+    ...title,
+    State: requestedState(title, result),
+    Seasons,
+    CanRequest: title.MediaType === 'tv' && Seasons.some((s) => s.State === 'None'),
+  };
+}
+
 type Phase =
   | { kind: 'form' }
   | { kind: 'sending' }
@@ -42,10 +61,14 @@ export function RequestDialog({ title, ctx, onClose, onRequested }: Props) {
   const isTv = title.MediaType === 'tv';
   const allSelected = requestable.length > 0 && requestable.every((n) => selected.has(n));
 
-  // Focus goes back to the button that opened the dialog.
+  // Focus goes back to the button that opened the dialog, or to the first one beside it if the request took it away.
   useEffect(() => {
-    const back = opener.current;
-    return () => (back as HTMLElement | null)?.focus?.({ preventScroll: true });
+    const back = opener.current as HTMLElement | null;
+    const beside = back?.parentElement;
+    return () =>
+      (back?.isConnected ? back : beside?.querySelector<HTMLElement>('button, a'))?.focus?.({
+        preventScroll: true,
+      });
   }, []);
   // Focus starts on the main button, and waits on the dialog itself while that's disabled for sending. Left to drop to
   // the page, it would take a remote's arrows and Back there.

@@ -24,7 +24,10 @@ public sealed class RequestsController : ControllerBase
 {
     public const int MaxQueryLength = 100;
     public const int MaxPage = 50;
-    public const int MaxSeason = 1000;
+
+    /// <summary>Some shows number their seasons by year.</summary>
+    public const int MaxSeason = 9999;
+
     private const string Unavailable = "Seerr is unavailable.";
 
     private readonly ISeerrUserMap _users;

@@ -7,6 +7,7 @@ import { resumeTicks } from '../../playback/play';
 import { strings } from '../../strings';
 import { Icon } from '../../components/icons';
 import { useItemMenu, useMoreButton } from '../itemMenu/lazyItemMenu';
+import { LazyMoreSeasons } from '../catalog/lazyTitle';
 import type { DetailsProps } from './DetailsView';
 import { CastRow } from './CastRow';
 import { DetailsHeader } from './DetailsHeader';
@@ -165,6 +166,7 @@ export function SeriesDetails({ series, initialSeasonId, ctx, reload }: Props) {
               <Icon name="more" size={20} />
             </button>
           )}
+          <LazyMoreSeasons series={series} ctx={ctx} />
         </div>
         {episodes && (
           <EpisodeList

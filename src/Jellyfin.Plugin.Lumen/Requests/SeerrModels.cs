@@ -243,7 +243,15 @@ public sealed class WordsOnlyConverter : JsonConverter<string?>
     {
         if (reader.TokenType == JsonTokenType.String)
         {
-            return reader.GetString();
+            try
+            {
+                return reader.GetString();
+            }
+            catch (InvalidOperationException)
+            {
+                // Not valid text, such as half an emoji where a server cut it
+                return null;
+            }
         }
 
         // Skip refuses while the rest of a long answer is still on its way. The value itself is always all here.

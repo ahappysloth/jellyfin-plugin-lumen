@@ -271,6 +271,27 @@ describe('TitleView', () => {
     expect(ctx.navigate).toHaveBeenCalledWith('#/details?id=abc');
   });
 
+  it('offers the seasons left of a show that is partly in the library, beside its library page', async () => {
+    setup({ ...show, JellyfinItemId: 'abc' }, () => ({}));
+
+    expect(await screen.findByRole('button', { name: 'Open in library' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Request more seasons' }));
+    expect(screen.getByRole('checkbox', { name: /Season 1/ })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: /Season 3/ })).toBeChecked();
+  });
+
+  it('leaves the focus on Open in library once every season is asked for', async () => {
+    setup({ ...show, JellyfinItemId: 'abc' }, () => ({ State: 'PartlyAvailable', NeedsApproval: false }));
+    const more = await screen.findByRole('button', { name: 'Request more seasons' });
+    more.focus();
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole('button', { name: 'Request' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Done' }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open in library' })).toHaveFocus());
+    expect(screen.queryByRole('button', { name: 'Request more seasons' })).toBeNull();
+  });
+
   it('explains when the user may not request', async () => {
     setup({ ...movie, CanRequest: false }, () => ({}));
 

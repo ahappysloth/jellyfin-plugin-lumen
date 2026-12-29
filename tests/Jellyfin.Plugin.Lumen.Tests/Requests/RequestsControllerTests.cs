@@ -386,7 +386,7 @@ public sealed class RequestsControllerTests : IDisposable
     [InlineData(null, 1, null)]
     [InlineData("movie", 0, null)]
     [InlineData("tv", 1, new[] { 0 })]
-    [InlineData("tv", 1, new[] { 1, 1001 })]
+    [InlineData("tv", 1, new[] { 1, 10000 })]
     [InlineData("tv", 1, new[] { -1 })]
     public async Task Request_RejectsInvalidInput(string? mediaType, int tmdbId, int[]? seasons)
     {
@@ -425,11 +425,11 @@ public sealed class RequestsControllerTests : IDisposable
         GrantAccess();
         _seerr.CreateRequestAsync(default!, default, default!, default, default, default).ReturnsForAnyArgs(new SeerrRequestResult(5, 1, 2));
 
-        var result = (await Create().CreateRequest(new CatalogRequestDto("tv", 1399, [3, 2, 3]), CancellationToken.None)).Value;
+        var result = (await Create().CreateRequest(new CatalogRequestDto("tv", 1399, [2024, 2, 2024]), CancellationToken.None)).Value;
 
         Assert.Equal(new RequestResultDto("Requested", true), result);
         await _seerr.Received(1).CreateRequestAsync(
-            Arg.Any<SeerrEndpoint>(), 9, "tv", 1399, Arg.Is<IReadOnlyList<int>?>(s => s != null && s.Count == 2 && s[0] == 2 && s[1] == 3), Arg.Any<CancellationToken>());
+            Arg.Any<SeerrEndpoint>(), 9, "tv", 1399, Arg.Is<IReadOnlyList<int>?>(s => s != null && s.Count == 2 && s[0] == 2 && s[1] == 2024), Arg.Any<CancellationToken>());
     }
 
     [Fact]

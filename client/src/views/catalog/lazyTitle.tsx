@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { CatalogItem, CatalogMediaType } from '../../api/types';
+import type { BaseItem, CatalogItem, CatalogMediaType } from '../../api/types';
 import { LoadError } from '../../components/LoadError';
 import { showToast } from '../../components/Toast';
 import { useAutoFocus } from '../../components/useAutoFocus';
@@ -10,6 +10,7 @@ import { liftVeil } from '../../veil/veil';
 import type { ViewContext } from '../context';
 import { PageError } from '../pageError';
 import { goBack } from '../details/useItemActions';
+import { loadRequestStatus } from './catalog';
 
 type TitleModule = typeof import('./TitleView');
 
@@ -130,6 +131,29 @@ export function LazyQuickRequest(props: { item: CatalogItem; ctx: ViewContext; o
     };
   }, []);
   return module ? <module.QuickRequest {...props} /> : null;
+}
+
+/**
+ * "Request more seasons" on a library show's page (MoreSeasons), whose code comes with the title page's: only for
+ * someone who may ask for shows. The page is whole without it, so nothing shows if it can't load.
+ */
+export function LazyMoreSeasons({ series, ctx }: { series: BaseItem; ctx: ViewContext }) {
+  const tmdbId = Number(series.ProviderIds?.Tmdb);
+  const [module, setModule] = useState<TitleModule | null>(null);
+  useEffect(() => {
+    if (!ctx.config.Requests || !(tmdbId > 0)) return;
+    let cancelled = false;
+    void loadRequestStatus(ctx)
+      .then((status) => (status.Enabled && status.CanRequestTv ? loadTitle() : null))
+      .then(
+        (m) => !cancelled && setModule(m),
+        () => undefined,
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [tmdbId]);
+  return module && tmdbId > 0 ? <module.MoreSeasons tmdbId={tmdbId} ctx={ctx} /> : null;
 }
 
 /**

@@ -82,6 +82,8 @@ export interface BaseItem {
   CanDownload?: boolean;
   /** The file's path on the server; single-item fetches. */
   Path?: string;
+  /** Its ids elsewhere (`Tmdb`, `Tvdb`, …); single-item fetches. */
+  ProviderIds?: Record<string, string | undefined>;
   UserData?: UserData;
   MediaStreams?: MediaStream[];
   /**

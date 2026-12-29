@@ -85,7 +85,8 @@
 //   POST /__stub/users  { [jellyfinUserId]: { id, permissions } }   → replaces the user map (test control)
 //   POST /__stub/jellyfin  { name, serverId }                       → sets the linked Jellyfin server (test control)
 //   POST /__stub/library  { tmdbId, jellyfinMediaId }                → makes that title available (mediaInfo status 5,
-//                                                                       jellyfinMediaId) everywhere it appears (test control)
+//                                                                       jellyfinMediaId) everywhere it appears (test control);
+//                                                                       Lumen Saga (1399) stays partly available
 //   POST /__stub/progress { [tmdbId]: { requestStatus?, mediaStatus?, mediaStatus4k?, reason?, downloads?: [{ size, sizeLeft, status?,
 //                          etaSeconds?, downloadId?, season?, episode? }], step? } | null }
 //        → how that title's requests stand in GET /user/:id/requests: the request's status, its media's status and
@@ -376,7 +377,7 @@ const PICKS_INFO = { name: 'Lumen Picks', privacy: 'public', ids: { trakt: 4242,
 // A title's MediaStatus as Seerr has it (see the header). `base` is the fixture's; a show that's partly available stays
 // so, as in Seerr.
 const mediaStatus = (tmdbId, base) => {
-  if (library[tmdbId]) return 5;
+  if (library[tmdbId] && base !== 4) return 5;
   const scenario = progress[tmdbId];
   if (scenario?.mediaStatus) return scenario.mediaStatus;
   if (base >= 4) return base;

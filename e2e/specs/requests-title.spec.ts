@@ -88,6 +88,49 @@ test('a partly available show requests only the chosen missing seasons', async (
   expect(filed.map((r) => r.body)).toEqual([expect.objectContaining({ mediaType: 'tv', mediaId: 1399, seasons: [3] })]);
 });
 
+test("a show that is partly in the library offers its missing seasons on its own page", async ({ page }) => {
+  // The fixture show has no TMDB id: here it is the stub's Lumen Saga, which Seerr has in part.
+  const show = loadState().items['Lumen Show']!;
+  await fetch(`${STUB_SEERR}/__stub/library`, {
+    method: 'POST',
+    body: JSON.stringify({ tmdbId: 1399, jellyfinMediaId: show.replace(/-/g, '') }),
+  });
+  await page.route(new RegExp(`/Items/${show}\\?`, 'i'), async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), ProviderIds: { Tmdb: '1399' } } });
+  });
+  await login(page, ADMIN);
+  await page.goto(`/web/#/details?id=${show}`);
+
+  const more = page.getByRole('button', { name: 'Request more seasons' });
+  await expect(more).toBeVisible();
+  // On a small phone it keeps its size, on the screen, and so does a season picker with a long name.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 320, height: 640 });
+  const picker = page.locator('.lmn-episodes-header .lmn-dropdown');
+  await picker.locator('.lmn-dropdown__value').evaluate((el) => (el.textContent = 'A season with a very long name '.repeat(3)));
+  for (const control of [more, picker]) {
+    const box = (await control.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(40);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+  }
+  await page.setViewportSize(size);
+  await more.click();
+  const dialog = page.getByRole('dialog', { name: 'Request Lumen Saga' });
+  await expect(dialog.getByRole('checkbox', { name: /Season 1/ })).toBeDisabled();
+  await expect(dialog.getByRole('checkbox', { name: /Season 3/ })).toBeChecked();
+  expect((await page.locator('.lmn-dialog').boundingBox())!.x).toBe(0); // over the whole page
+  await dialog.getByRole('button', { name: 'Request', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Done' }).click();
+
+  await expect(dialog).toHaveCount(0);
+  await expect(more).toHaveCount(0); // none left to ask for
+  await expect(page).toHaveURL(/#\/details\?id=/);
+  const filed = await requests();
+  expect(filed.map((r) => r.body)).toEqual([expect.objectContaining({ mediaType: 'tv', mediaId: 1399, seasons: [3] })]);
+});
+
 test('TV layout: the remote stays in the request dialog, and OK picks seasons', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.addInitScript(() => localStorage.setItem('layout', 'tv'));
