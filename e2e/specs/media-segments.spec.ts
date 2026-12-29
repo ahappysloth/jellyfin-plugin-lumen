@@ -46,6 +46,8 @@ interface Setup {
   segments: Segments;
   /** Which episode has them and plays: its place in the show. */
   episode?: number;
+  /** Every episode has them, not only that one. */
+  every?: boolean;
   /**
    * jellyfin-web's own segment manager works too, as on a server that has these segments: it goes by the media source's
    * HasSegments flag, which the server only sets for segments of its own.
@@ -75,7 +77,7 @@ async function setUp(page: Page, setup: Setup): Promise<void> {
     const lumens = !url.searchParams.has('includeSegmentTypes');
     if (lumens && (setup.failLumen || (setup.failNext && !first))) return route.fulfill({ status: 500 });
     const wanted = url.searchParams.getAll('includeSegmentTypes');
-    const Items = (first ? setup.segments : [])
+    const Items = (first || setup.every ? setup.segments : [])
       .filter(([type]) => wanted.length === 0 || wanted.includes(type))
       .map(([Type, start, end], i) => ({
         Id: `0000000000000000000000000000000${i}`,
@@ -127,6 +129,8 @@ const nowPlaying = (page: Page) => page.locator('.lmn-player__subtitle');
 
 /** Plays an episode (the first) from its page. */
 async function play(page: Page, episode = 0): Promise<void> {
+  // A "stopped" report of the test before can land after its clean-up, and would leave Resume here, not Play.
+  await forgetPlayback(page, [episodes[episode]!.Id]);
   await page.goto(`/web/#/details?id=${episodes[episode]!.Id}`);
   await page.locator('#lmn-root').getByRole('button', { name: 'Play' }).first().click();
   await expect(page).toHaveURL(/#\/(details\/)?video/);
@@ -560,6 +564,68 @@ test.describe('the next-episode card', () => {
     await card(page).getByRole('button', { name: 'Play now' }).click();
 
     await expect(nowPlaying(page)).toContainText('S1:E2');
+  });
+
+  // jellyfin-web asks "Are you still watching?" by the number of episodes played, whatever the person did meanwhile.
+  test.describe('and "Are you still watching?"', () => {
+    test.afterEach(async ({ page }) => forgetPlayback(page, [episodes[2]!.Id]));
+    const prompt = (page: Page) => page.locator('.dialogContainer .dialog.opened').filter({ hasText: 'still watching' });
+
+    /** Set to ask after 2 episodes or an hour, with a clock that can be put forward; plays on into the second episode. */
+    async function watchTwo(page: Page): Promise<void> {
+      await page.addInitScript((user) => {
+        localStorage.setItem(`${user}-stillWatchingPrompt`, 'short');
+        const Real = Date;
+        let ahead = 0;
+        const now = (): number => Real.now() + ahead;
+        window.Date = class extends Real {
+          constructor(...args: unknown[]) {
+            super(...((args.length ? args : [now()]) as [number]));
+          }
+          static override now = now;
+        } as DateConstructor;
+        (window as unknown as { hoursLater: (hours: number) => void }).hoursLater = (hours) => void (ahead += hours * 3_600_000);
+      }, loadState().admin.userId);
+      await setUp(page, { segments: [['Outro', 5, 16]], stock: true, every: true });
+      await play(page);
+      await expect(card(page)).toBeVisible({ timeout: 10_000 });
+      await expect(nowPlaying(page)).toContainText('S1:E2', { timeout: 20_000 });
+      await page.evaluate(() => (window as unknown as { hoursLater: (hours: number) => void }).hoursLater(2));
+    }
+
+    test('it is not asked of someone who presses Play now, after an episode nobody touched', async ({ page }) => {
+      await watchTwo(page);
+      await expect(card(page)).toBeVisible({ timeout: 10_000 });
+
+      await card(page).getByRole('button', { name: 'Play now' }).click();
+
+      await expect(nowPlaying(page)).toContainText('S1:E3');
+      await expect.poll(() => time(page)).toBeGreaterThan(0.5);
+      await expect(prompt(page)).toHaveCount(0);
+    });
+
+    test('nor of someone who pressed a key during the episode', async ({ page }) => {
+      await watchTwo(page);
+      await page.keyboard.press('m');
+
+      await expect(nowPlaying(page)).toContainText('S1:E3', { timeout: 25_000 });
+      await expect(prompt(page)).toHaveCount(0);
+    });
+
+    test('it is asked when nobody has touched anything, and Continue plays on', async ({ page }) => {
+      await watchTwo(page);
+
+      // The episode ends behind the question, where jellyfin-web asks for the next one again: a move of the mouse
+      // meanwhile is no answer.
+      await expect(prompt(page).last()).toBeVisible({ timeout: 25_000 });
+      await page.mouse.move(200, 200);
+      await page.mouse.move(400, 300, { steps: 5 });
+      await page.waitForTimeout(3_000);
+      await expect(nowPlaying(page)).not.toContainText('S1:E3');
+      await prompt(page).last().getByRole('button', { name: /continue/i }).click();
+
+      await expect(nowPlaying(page)).toContainText('S1:E3');
+    });
   });
 
   test("isn't offered for the last episode in the queue: its credits get Skip Credits", async ({ page }) => {

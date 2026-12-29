@@ -238,6 +238,9 @@ stream, and real episode lengths.
       no card (and its credits get **Skip Credits**); a movie has no card.
 - [ ] *Play next episode automatically* off: the card has no countdown, and Play now still plays the next episode.
       *Show next video info during playback* off: no card. Repeat → This episode: no card (Skip Credits instead).
+- [ ] Jellyfin's Settings → Playback → "Are you still watching?" on *Short*: **Play now** on every card for more than
+      two episodes never brings the question up; three episodes in a row with nothing touched, over at least an hour,
+      do. On a TV the remote counts as touching; a phone's lock-screen buttons and headphone buttons don't.
 - [ ] Watch together, two members, an episode with credits: the card has no countdown for either, and nothing starts
       by itself; one member's Watch credits isn't overridden by the other waiting; Play now moves the group on. With
       Intro on *Skip*, Lumen doesn't seek for the group by itself.
