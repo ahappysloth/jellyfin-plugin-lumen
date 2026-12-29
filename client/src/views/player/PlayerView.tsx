@@ -96,6 +96,8 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
   const readNow = useRef<() => void>(() => undefined);
   /** What playing reads last, for the report as the page goes (below). */
   const latest = useRef<PlayerSnapshot | null>(null);
+  /** The page is about to go (beforeunload), and that report isn't sent yet. */
+  const going = useRef(false);
 
   /**
    * Brings `latest` up to date without drawing anything: whole, even without an item or a position, so one episode never
@@ -122,6 +124,8 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
     if (restoring !== null && !pm.current.getCurrentPlayer())
       void restorePlayback(ctx, restoring, pm.current);
     const read = (): void => {
+      // jellyfin-web stops its player as the page goes: one that's still there means it stayed (a download, say).
+      if (pm.current?.getCurrentPlayer()) going.current = false;
       // Nothing to draw, but it may play on (picture in picture, another tab): the report as the page goes needs it.
       if (document.hidden) return remember();
       const manager = pm.current;
@@ -219,19 +223,11 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
 
   // A reload or a closed tab: the server keeps where the video was, for that player to start from. jellyfin-web reports
   // the stop as the page goes (beforeunload) with an ordinary request, which the browser may cancel with the page, and
-  // its last report before that can be 10 s old. A keepalive request outlives the page.
-  useEffect(() => {
-    // Capturing, so it comes before jellyfin-web's own beforeunload listener, which stops its player. (Browsers from
-    // before 2021 call the two in the order they were added, jellyfin-web's first: there the last poll stands in.)
-    window.addEventListener('beforeunload', remember, true);
-    const onHide = (e: PageTransitionEvent): void => {
-      // jellyfin-web sends an event of the same name up from each of its own pages as it hides it (viewManager.js), as
-      // the player opens too: taken for the real one, it had the server end the conversion that had just begun.
-      if (e.target instanceof Element) return;
-      // Kept whole for Back and Forward (the back-forward cache): it may come back playing.
-      if (e.persisted) return;
-      // Phones' browsers can skip beforeunload: the player may still be there, and further on than the last poll.
-      remember();
+  // its last report before that can be 10 s old. A keepalive request outlives the page. (A layout effect:
+  // another's cleanup waits for the next paint, which a page that's going may not get.)
+  useLayoutEffect(() => {
+    const save = (): void => {
+      going.current = false;
       const last = latest.current;
       const token = ctx.client.accessToken();
       // Between episodes, and until a video has a position, there's nothing to add to what jellyfin-web has reported.
@@ -252,10 +248,30 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
         }),
       }).catch(() => undefined);
     };
+    // Capturing, so it comes before jellyfin-web's own beforeunload listener, which stops its player. (Browsers from
+    // before 2021 call the two in the order they were added, jellyfin-web's first: there the last poll stands in.)
+    const onUnload = (): void => {
+      remember();
+      going.current = true;
+    };
+    window.addEventListener('beforeunload', onUnload, true);
+    const onHide = (e: PageTransitionEvent): void => {
+      // Unless jellyfin-web's player was just stopped by beforeunload, two of these say nothing. jellyfin-web sends an
+      // event of the same name up from each of its own pages as it hides it (viewManager.js), as the player opens too:
+      // taken for the real one, it had the server end the conversion that had just begun. And a page kept whole for Back
+      // and Forward (the back-forward cache) may come back playing.
+      if (!going.current && (e.target instanceof Element || e.persisted)) return;
+      // Phones' browsers can skip beforeunload: the player may still be there, and further on than the last poll.
+      remember();
+      save();
+    };
     window.addEventListener('pagehide', onHide);
     return () => {
-      window.removeEventListener('beforeunload', remember, true);
+      window.removeEventListener('beforeunload', onUnload, true);
       window.removeEventListener('pagehide', onHide);
+      // Stopped by beforeunload, jellyfin-web's player goes back a page, and Firefox does that before the window's
+      // pagehide: this player is gone by then.
+      if (going.current) save();
     };
   }, []);
 

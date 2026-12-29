@@ -96,7 +96,8 @@ console.log(`lumen bundle: ${kb(total)} gzipped (budget ${BUDGET / 1024} KB): ${
 // Audio & Subtitles fitting its longest track. 18 KB leaves it about 30 bytes.
 // 18.1 KB with Playback info's rows for the last problem (about 60 bytes: the rows themselves are the diagnostics').
 // 18.5 KB with what the person does counted as watching, for jellyfin-web's "Are you still watching?" (about 320 bytes).
-const PLAYER_BUDGET = 18.5 * 1024;
+// 18.6 KB with the position saved however the page goes (Firefox takes the player away first).
+const PLAYER_BUDGET = 18.6 * 1024;
 const player = gz(`dist/${playerChunk}`) + gz('dist/lumen-player.css');
 console.log(`lumen player + styles: ${kb(player)} gzipped (budget ${PLAYER_BUDGET / 1024} KB)`);
 // The player's Skip Intro button, "Skipped intro" notice and next-episode card, with their stylesheet
