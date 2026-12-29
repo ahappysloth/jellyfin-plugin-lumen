@@ -20,6 +20,7 @@ import { AudioSubtitlesPanel, QualityPanel, qualityLabel } from './PlayerPanels'
 import { ARRIVED_MS, PENDING_MAX_MS, ProgressBar } from './ProgressBar';
 import { SkipIcon } from './SkipIcon';
 import { setUserData, useUserData } from '../userDataStore';
+import { diagnostics } from '../../playback/diagnostics/lazyDiagnostics';
 import { clearStarting, useStarting } from '../../playback/starting';
 import {
   endsAt,
@@ -545,6 +546,7 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
    * title's page in its place, or home, never out of the app.
    */
   const leave = (): void => {
+    diagnostics?.note('back');
     const id = latest.current?.item?.Id;
     goBack(id ? detailsHash(id, ctx.client.serverId?.() ?? undefined) : undefined);
   };
@@ -859,7 +861,10 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
                 class="lmn-player__icon lmn-player__next"
                 aria-label={playerStrings.nextEpisode}
                 title={playerStrings.nextEpisode}
-                onClick={act(() => manager.nextTrack(player))}
+                onClick={act(() => {
+                  diagnostics?.note('next');
+                  manager.nextTrack(player);
+                })}
               >
                 <Icon name={PLAYER_ICONS.skipNext} size={26} />
                 <span class="lmn-player__next-label">{playerStrings.nextEpisode}</span>

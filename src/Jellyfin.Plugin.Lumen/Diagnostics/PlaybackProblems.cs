@@ -21,7 +21,14 @@ public sealed record PlaybackFailure(
     string? Sent,
     string? Decoder,
     bool? CanConvert,
-    bool? Claimed);
+    bool? Claimed,
+    string? Session = null);
+
+/// <summary>
+/// Something that happened around a problem: a step on the device (<see cref="PlaybackProblems.Steps"/>) or a stream the
+/// server was told had started or stopped. All at the server's time.
+/// </summary>
+public sealed record PlaybackMoment(DateTimeOffset At, string What, string? Session = null, string? Method = null, bool OtherTitle = false);
 
 /// <summary>A playback that ran into trouble: whose, of what, on which device, what failed and how it ended.</summary>
 public sealed record PlaybackProblem(
@@ -34,11 +41,20 @@ public sealed record PlaybackProblem(
     DateTimeOffset At,
     string Outcome,
     string? Now,
-    IReadOnlyList<PlaybackFailure> Failures);
+    IReadOnlyList<PlaybackFailure> Failures,
+    string? Shown = null,
+    IReadOnlyList<PlaybackMoment>? Timeline = null);
 
 /// <summary>What a report may say, and how it reads in Jellyfin's log.</summary>
 public static partial class PlaybackProblems
 {
+    internal const string UnknownWindow = "unknown";
+
+    internal const int SessionLength = 8;
+
+    /// <summary>How many steps before a failure its log line names.</summary>
+    internal const int LoggedSteps = 4;
+
     /// <summary>The kinds of failure a device names (client/src/playback/diagnostics/report.ts, PlaybackDiagnostics.kt), in words.</summary>
     internal static readonly IReadOnlyDictionary<string, string> Kinds = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -63,6 +79,50 @@ public static partial class PlaybackProblems
         ["gaveUp"] = "playback ended",
     };
 
+    /// <summary>What a device says it did around the failure (client/src/playback/diagnostics/trail.ts), in words.</summary>
+    internal static readonly IReadOnlyDictionary<string, string> Steps = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["play"] = "Play pressed",
+        ["nextCard"] = "Play now pressed on the next-episode card",
+        ["nextAuto"] = "next episode started by its countdown",
+        ["next"] = "Next pressed",
+        ["prompt"] = "asked whether they're still watching",
+        ["asked"] = "stream requested",
+        ["retried"] = "converted stream requested",
+        ["started"] = "player started",
+        ["opened"] = "player page opened",
+        ["back"] = "Back pressed",
+        ["left"] = "player page left",
+        ["moved"] = "went to another page",
+        ["stopped"] = "player stopped",
+        ["canceled"] = "start canceled",
+        ["problem"] = "playback failed",
+        ["error"] = "error window shown",
+    };
+
+    /// <summary>
+    /// The keys of the texts jellyfin-web shows under "Playback Error" (playbackmanager.js), and
+    /// <see cref="UnknownWindow"/> for one Lumen doesn't know. The text itself is never sent.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> ErrorWindows = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "ErrorDefault",
+        "ErrorPlayerNotFound",
+        "PlaybackErrorNoCompatibleStream",
+        "PlaybackErrorPlaceHolder",
+        "PlaybackError.ASS_RENDER_ERROR",
+        "PlaybackError.FATAL_HLS_ERROR",
+        "PlaybackError.MEDIA_DECODE_ERROR",
+        "PlaybackError.MEDIA_NOT_SUPPORTED",
+        "PlaybackError.NETWORK_ERROR",
+        "PlaybackError.NO_MEDIA_ERROR",
+        "PlaybackError.NotAllowed",
+        "PlaybackError.PLAYER_ERROR",
+        "PlaybackError.RateLimitExceeded",
+        "PlaybackError.SERVER_ERROR",
+        UnknownWindow,
+    };
+
     internal static bool IsFinal(string outcome) => outcome is not ("checking" or "retrying");
 
     /// <summary>
@@ -82,6 +142,13 @@ public static partial class PlaybackProblems
     /// <summary>An error's name: Media3's and the browsers' are capitals and underscores, or it's a MediaError's number.</summary>
     internal static string? CleanCode(string? value) => value is not null && ErrorCode().IsMatch(value) ? value : null;
 
+    /// <summary>
+    /// The start of a play session's id: enough to find a stream by, and not the id itself, which the server takes in
+    /// requests. Null for anything that isn't one.
+    /// </summary>
+    internal static string? ShortSession(string? value) =>
+        value is not null && SessionId().IsMatch(value) ? value[..SessionLength].ToLowerInvariant() : null;
+
     /// <summary>One line for the log. A title or name comes from metadata, so its line breaks and the like are dropped.</summary>
     internal static string Describe(PlaybackProblem problem)
     {
@@ -96,16 +163,32 @@ public static partial class PlaybackProblems
             failure.Code is null ? string.Empty : $" ({failure.Code})",
             $" at {position}",
             failure.AtStart ? " before the first frame" : string.Empty,
+            problem.Shown is null ? string.Empty : problem.Shown == UnknownWindow ? ". Jellyfin showed an error Lumen doesn't know" : $". Jellyfin showed {problem.Shown}",
             facts.Length == 0 ? string.Empty : $". {facts}",
+            failure.Session is null ? string.Empty : $". Session {failure.Session}",
             failure.Sent is null ? string.Empty : $". Server sent {failure.Sent}",
+            Before(problem),
             $". Result: {Outcomes[problem.Outcome]}",
             problem.Now is null ? "." : $" ({problem.Now}).");
+    }
+
+    /// <summary>The device's last steps before the failure (the last one, as the rest of the line), each with how long before it.</summary>
+    private static string Before(PlaybackProblem problem)
+    {
+        var device = (problem.Timeline ?? []).Where(m => Steps.ContainsKey(m.What)).ToList();
+        var failed = device.FindLastIndex(m => m.What == "problem");
+        return failed < 1
+            ? string.Empty
+            : ". Before it: " + string.Join(", ", device.Take(failed).TakeLast(LoggedSteps).Select(m => string.Create(CultureInfo.InvariantCulture, $"{Steps[m.What]} ({(device[failed].At - m.At).TotalSeconds:0.0} s)")));
     }
 
     private static string OneLine(string value) => string.Concat(value.Select(c => char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c));
 
     [GeneratedRegex(@"\A([A-Z][A-Z_]{2,59}|MediaError [0-9])\z")]
     private static partial Regex ErrorCode();
+
+    [GeneratedRegex(@"\A[0-9A-Fa-f]{8}([0-9A-Fa-f]{24})?\z")]
+    private static partial Regex SessionId();
 
     [GeneratedRegex(@"\A(?!.*[A-Za-z0-9_-]{25})[A-Za-z0-9 ,.+()_-]{1,80}\z")]
     private static partial Regex SafeText();

@@ -434,6 +434,12 @@ export const GLOBALIZE_METHODS = {
 } as const;
 
 /**
+ * The texts jellyfin-web words its "Playback Error" window and its "Are you still watching?" with, by their keys
+ * (components/playback/playbackmanager.js, plugins/stillWatching/plugin.ts, 12.1–12.4; compat/errorWindow.ts).
+ */
+export const ERROR_WINDOW = { title: 'HeaderPlaybackError', question: 'ConfirmStillWatching' } as const;
+
+/**
  * jellyfin-web's media segments (apps/legacy/features/playback in 12.4: the segment manager in features/mediaSegments,
  * the settings in utils/mediaSegmentSettings.ts), which Lumen's player draws its own Skip button and next-episode card
  * for (views/player/segments.ts):

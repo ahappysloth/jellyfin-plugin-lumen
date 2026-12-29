@@ -9,10 +9,19 @@ import { WEB_PLUGIN_KEY } from '../../compat/webPlugin';
 import { ToastHost } from '../../components/Toast';
 import { clearStarting, showStarting, startingInfo } from '../starting';
 import { watchPlayback } from './lazyDiagnostics';
-import { ProblemRows, watch } from './PlaybackDiagnostics';
+import { note, ProblemRows, watch } from './PlaybackDiagnostics';
+import { trail } from './trail';
 import * as page from '../../util/reloadPage';
 import { resetSessionCaches } from '../../util/sessionCaches';
-import { currentReport, forget, HANDED_WAIT_MS, resetWatch, RETRY_WAIT_MS, STALL_MS } from './watch';
+import {
+  AFTERMATH_MS,
+  currentReport,
+  forget,
+  HANDED_WAIT_MS,
+  resetWatch,
+  RETRY_WAIT_MS,
+  STALL_MS,
+} from './watch';
 
 const direct = {
   PlayState: { PlayMethod: 'DirectPlay', PlaySessionId: 'one', AudioStreamIndex: 1, SubtitleStreamIndex: -1 },
@@ -41,6 +50,8 @@ let media: {
 };
 let state: compat.PlayerState;
 let handlers: Map<string, (event: unknown, arg?: unknown) => void>;
+/** jellyfin-web's globalize: it words the error window. */
+let globalize: { translate(key: string): string };
 const player: compat.Player = { isLocalPlayer: true };
 const pm = {
   getCurrentPlayer: vi.fn((): compat.Player | null => player),
@@ -85,7 +96,10 @@ beforeEach(() => {
   delete player.isChangingStream;
   vi.spyOn(compat, 'getPlaybackManager').mockReturnValue(pm as unknown as compat.PlaybackManager);
   (window as unknown as Record<string, unknown>)[WEB_PLUGIN_KEY] = {
-    deps: { events: { on: (_t: unknown, name: string, fn: () => void) => handlers.set(name, fn) } },
+    deps: {
+      events: { on: (_t: unknown, name: string, fn: () => void) => handlers.set(name, fn) },
+      globalize: (globalize = { translate: (key) => key }),
+    },
   };
   media = { error: null, currentTime: 0, paused: false, readyState: 1 };
   video = document.createElement('video');
@@ -131,6 +145,317 @@ describe('playback diagnostics', () => {
     // One report per change, not per second.
     await pass(RETRY_WAIT_MS * 2);
     expect(sent()).toHaveLength(4);
+  });
+
+  describe("and jellyfin-web's error window", () => {
+    interface Sent {
+      Id: string;
+      ItemId?: string;
+      Outcome: string;
+      Ago: number;
+      Shown?: string;
+      Steps: { Step: string; At: number }[];
+      Failures: { Kind: string; Code?: string; Session?: string }[];
+    }
+    const sent = (): Sent[] =>
+      client.requests
+        .filter((r) => r.url.endsWith('Lumen/PlaybackProblems'))
+        .map((r) => JSON.parse(r.data as string) as Sent);
+    /** What jellyfin-web words it with. */
+    const showWindow = (key: string): void => {
+      globalize.translate(key);
+      globalize.translate('HeaderPlaybackError');
+    };
+    let ask: (item: string | undefined) => void;
+    beforeEach(() => {
+      const watched = vi.spyOn(retries, 'watchRetries');
+      watch(makeContext(client));
+      ask = watched.mock.calls[0]![2];
+      client.requests.length = 0;
+    });
+
+    it('is part of the failure it ends, sent once, with the steps before it and after it', async () => {
+      const id = '0123456789ABCDEF0123456789abcdef';
+      state = { ...direct, PlayState: { ...direct.PlayState, PlaySessionId: id } };
+      location.hash = '#/details?id=item1';
+      window.dispatchEvent(new Event('hashchange'));
+      showStarting({ title: 'Private Title', backdrop: null });
+      watch(makeContext(client));
+      ask('item1');
+      await pass(1000);
+      handlers.get('playbackstart')!({});
+      location.hash = '#/details/video?id=item1';
+      window.dispatchEvent(new Event('hashchange'));
+      await play(2);
+      note('back');
+      location.hash = '#/details?id=item1';
+      window.dispatchEvent(new Event('hashchange'));
+      await pass(100);
+      handlers.get('playbackerror')!({}, 'PLAYER_ERROR');
+      handlers.get('playbackstop')!({});
+      showWindow('PlaybackError.PLAYER_ERROR');
+      await pass(0);
+      expect(sent()).toMatchObject([
+        {
+          ItemId: 'item1',
+          Outcome: 'gaveUp',
+          Ago: 0,
+          Shown: 'PlaybackError.PLAYER_ERROR',
+          Failures: [{ Kind: 'player', Code: 'PLAYER_ERROR', Session: '01234567' }],
+          Steps: [
+            { Step: 'left', At: -3.1 },
+            { Step: 'play', At: -3.1 },
+            { Step: 'asked', At: -3.1 },
+            { Step: 'started', At: -2.1 },
+            { Step: 'opened', At: -2.1 },
+            { Step: 'back', At: -0.1 },
+            { Step: 'left', At: -0.1 },
+            { Step: 'problem', At: 0 },
+            { Step: 'stopped', At: 0 },
+            { Step: 'error', At: 0 },
+          ],
+        },
+      ]);
+      // Once more for what came next, and that's all.
+      await pass(2000);
+      ask('item2');
+      await pass(AFTERMATH_MS * 3);
+      expect(sent()).toHaveLength(2);
+      expect(sent()[1]).toMatchObject({ Id: sent()[0]!.Id, Ago: AFTERMATH_MS / 1000 });
+      expect(sent()[1]!.Steps.pop()).toEqual({ Step: 'asked', At: 2 });
+      expect(JSON.stringify(sent())).not.toMatch(/Private|TOKEN|http|nas|user1|89ABCDEF/i);
+    });
+
+    it('keeps the steps that led to it, whatever is played right after', async () => {
+      handlers.get('playbackstart')!({});
+      await pass(1000);
+      handlers.get('playbackerror')!({}, 'PLAYER_ERROR');
+      showWindow('PlaybackError.PLAYER_ERROR');
+      await pass(0);
+      const before = sent()[0]!.Steps;
+      expect(before.map((s) => s.Step)).toContain('started');
+      for (let i = 0; i < 30; i++) note(i % 2 ? 'back' : 'play');
+      await pass(AFTERMATH_MS);
+      const { Steps } = sent()[1]!;
+      expect(Steps).toHaveLength(before.length + 12);
+      expect(Steps.slice(0, before.length)).toEqual(before);
+      expect(Steps.at(-1)!.Step).toBe('back');
+    });
+
+    it('counts seeks in a converted stream, each a new request, as one step', async () => {
+      handlers.get('playbackstart')!({});
+      for (let i = 0; i < 15; i++) {
+        await pass(100);
+        ask('item1');
+      }
+      expect(trail().map((s) => s.step)).toEqual(['started', 'asked']);
+      expect(trail().at(-1)!.at).toBe(Date.now());
+    });
+
+    it('is reported alone when the server refuses the start, about the title that was asked for', async () => {
+      pm.getCurrentPlayer.mockReturnValue(null);
+      video.remove();
+      location.hash = '#/details?id=item9';
+      window.dispatchEvent(new Event('hashchange'));
+      ask('item9');
+      location.hash = '#/home';
+      window.dispatchEvent(new Event('hashchange'));
+      showWindow('PlaybackErrorNoCompatibleStream');
+      // jellyfin-web's second, about the same: the first says more.
+      showWindow('ErrorDefault');
+      await pass(0);
+      expect(sent()).toMatchObject([
+        {
+          ItemId: 'item9',
+          Outcome: 'gaveUp',
+          Shown: 'PlaybackErrorNoCompatibleStream',
+          Failures: [{ Kind: 'server' }],
+        },
+      ]);
+      expect(sent()[0]!.Steps.map((s) => s.Step)).toEqual([
+        'left',
+        'asked',
+        'moved',
+        'problem',
+        'error',
+        'error',
+      ]);
+      // jellyfin-web has told them.
+      expect(screen.queryByText('Details')).toBeNull();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      // The next one, of nothing Lumen can name, is another problem.
+      await pass(2000);
+      showWindow('Something: http://nas/x?ApiKey=TOKEN');
+      await pass(0);
+      const last = sent()[sent().length - 1]!;
+      expect(last).toMatchObject({ Shown: 'unknown', Failures: [{ Kind: 'player' }] });
+      expect(last.ItemId).toBeUndefined();
+      expect(last.Id).not.toBe(sent()[0]!.Id);
+      expect(JSON.stringify(sent())).not.toMatch(/TOKEN|http|nas/);
+    });
+
+    it("doesn't end a failure that's still being retried", async () => {
+      fail();
+      await pass(1000);
+      showWindow('PlaybackError.NO_MEDIA_ERROR');
+      await pass(0);
+      expect(currentReport('item1')).toMatchObject({
+        outcome: 'checking',
+        shown: 'PlaybackError.NO_MEDIA_ERROR',
+      });
+      await pass(RETRY_WAIT_MS);
+      expect(currentReport('item1')?.outcome).toBe('notRetried');
+    });
+
+    it('ends the failure when the retry comes to nothing and the player is put away', async () => {
+      fail();
+      await pass(1000);
+      pm.getCurrentPlayer.mockReturnValue(null);
+      video.remove();
+      handlers.get('playbackcancelled')!({});
+      showWindow('PlaybackError.NO_MEDIA_ERROR');
+      await pass(0);
+      expect(sent()[sent().length - 1]).toMatchObject({
+        Id: sent()[0]!.Id,
+        Outcome: 'gaveUp',
+        Shown: 'PlaybackError.NO_MEDIA_ERROR',
+      });
+      const before = sent().length;
+      await pass(AFTERMATH_MS * 3);
+      expect(sent()).toHaveLength(before + 1);
+      expect(screen.queryByText('Details')).toBeNull();
+    });
+
+    it('for a quality the server refuses leaves the stream that plays to go on', async () => {
+      await play(3);
+      ask('item1');
+      showWindow('PlaybackErrorNoCompatibleStream');
+      await pass(0);
+      expect(sent()).toMatchObject([
+        {
+          ItemId: 'item1',
+          Outcome: 'resumed',
+          Shown: 'PlaybackErrorNoCompatibleStream',
+          Failures: [{ Kind: 'server', Position: 3, Method: 'DirectPlay' }],
+        },
+      ]);
+      // Paused at that moment, say: it hasn't failed.
+      await pass(RETRY_WAIT_MS * 2);
+      expect(sent()).toHaveLength(1);
+      expect(screen.queryByText('Details')).toBeNull();
+    });
+
+    it("isn't kept for a later failure of the stream that went on, which is explained as ever", async () => {
+      await play(3);
+      ask('item1');
+      showWindow('PlaybackErrorNoCompatibleStream');
+      await pass(STALL_MS + 1000);
+      expect(currentReport('item1')?.problems.map((p) => p.kind)).toEqual(['server', 'stall']);
+      expect(sent()[sent().length - 1]!.Shown).toBeUndefined();
+      expect(screen.queryByText('Details')).not.toBeNull();
+    });
+
+    it("isn't kept for a later failure either when the stream had stalled before", async () => {
+      await play(3);
+      await pass(STALL_MS + 1000);
+      ask('item1');
+      showWindow('PlaybackErrorNoCompatibleStream');
+      await pass(2000);
+      expect(currentReport('item1')?.shown).toBe('PlaybackErrorNoCompatibleStream');
+      handlers.get('playbackerror')!({}, 'MEDIA_DECODE_ERROR');
+      showWindow('PlaybackError.MEDIA_DECODE_ERROR');
+      expect(currentReport('item1')).toMatchObject({
+        outcome: 'gaveUp',
+        shown: 'PlaybackError.MEDIA_DECODE_ERROR',
+        problems: [{ kind: 'stall' }, { kind: 'decoder' }],
+      });
+    });
+
+    it("isn't added to a failure that is still being seen to, when Next comes to nothing", async () => {
+      fail();
+      await pass(1000);
+      showWindow('PlaybackErrorPlaceHolder');
+      await pass(0);
+      expect(sent().map((r) => [r.ItemId, r.Outcome, r.Shown])).toEqual([
+        ['item1', 'checking', undefined],
+        [undefined, 'gaveUp', 'PlaybackErrorPlaceHolder'],
+      ]);
+      expect(sent()[1]!.Id).not.toBe(sent()[0]!.Id);
+      await pass(RETRY_WAIT_MS);
+      expect(currentReport('item1')).toMatchObject({ outcome: 'notRetried', shown: undefined });
+      // Once that has ended, it's a problem of its own.
+      handlers.get('playbackstop')!({});
+      showWindow('ErrorDefault');
+      await pass(0);
+      const last = sent()[sent().length - 1]!;
+      expect(last).toMatchObject({ Shown: 'ErrorDefault', Failures: [{ Kind: 'server' }] });
+      expect(last.Failures).toHaveLength(1);
+      expect(last.Id).not.toBe(sent()[0]!.Id);
+    });
+
+    it("isn't put down to the last episode when the next one fails before it's asked for", async () => {
+      ask('item1');
+      handlers.get('playbackstart')!({});
+      await play(3);
+      // A placeholder is refused while the last one still plays.
+      ask('item1');
+      showWindow('PlaybackErrorPlaceHolder');
+      await pass(2000);
+      // The next one's details can't be read: by then the last has stopped.
+      handlers.get('playbackstop')!({});
+      showWindow('ErrorDefault');
+      await pass(0);
+      expect(sent().map((r) => [r.ItemId, r.Shown])).toEqual([
+        [undefined, 'PlaybackErrorPlaceHolder'],
+        [undefined, 'ErrorDefault'],
+      ]);
+    });
+
+    it('of three titles in a row is sent once more for each', async () => {
+      pm.getCurrentPlayer.mockReturnValue(null);
+      video.remove();
+      ask('item8');
+      showWindow('ErrorDefault');
+      await pass(200);
+      ask('item9');
+      showWindow('ErrorDefault');
+      await pass(200);
+      showWindow('PlaybackErrorPlaceHolder');
+      await pass(AFTERMATH_MS * 2);
+      const three = ['item8', 'item9', undefined];
+      expect(sent().map((r) => r.ItemId)).toEqual([...three, ...three]);
+    });
+
+    it("is left alone for a song's, once its player is gone", async () => {
+      state = { ...direct, NowPlayingItem: { Id: 'song', MediaType: 'Audio' } };
+      handlers.get('playbackerror')!({}, 'PLAYER_ERROR');
+      handlers.get('playbackstop')!({});
+      pm.getCurrentPlayer.mockReturnValue(null);
+      video.remove();
+      showWindow('PlaybackError.PLAYER_ERROR');
+      await pass(AFTERMATH_MS * 2);
+      expect(sent()).toEqual([]);
+    });
+
+    it('is left alone for music, on another device, and once the session has ended', async () => {
+      state = { ...direct, NowPlayingItem: { Id: 'song', MediaType: 'Audio' } };
+      showWindow('PlaybackError.PLAYER_ERROR');
+      ask('song');
+      showWindow('PlaybackErrorNoCompatibleStream');
+      handlers.get('playbackstop')!({});
+      state = direct;
+      pm.getCurrentPlayer.mockReturnValue({ isLocalPlayer: false });
+      showWindow('PlaybackError.PLAYER_ERROR');
+      pm.getCurrentPlayer.mockReturnValue(player);
+      fail();
+      await pass(RETRY_WAIT_MS + 1000);
+      const before = sent().length;
+      resetSessionCaches();
+      showWindow('PlaybackError.PLAYER_ERROR');
+      await pass(AFTERMATH_MS * 2);
+      expect(sent()).toHaveLength(before);
+      expect(sent().every((r) => !r.Shown)).toBe(true);
+    });
   });
 
   it('notes a decoder error, and that another stream took over', async () => {
@@ -843,6 +1168,18 @@ describe('an error jellyfin-web missed', () => {
     it("isn't judged when nothing was playing here", () => {
       pm.getCurrentPlayer.mockReturnValue(null);
       expect(ask()()).toBe(true);
+    });
+
+    it('is left alone once nobody is watching, and leaves nothing for whoever signs in next', async () => {
+      const watched = vi.spyOn(retries, 'watchRetries');
+      watch(makeContext(client));
+      const [, onRetry, onAsk] = watched.mock.calls[0]!;
+      resetSessionCaches();
+      onAsk('item1');
+      const wanted = onRetry();
+      pm.getCurrentPlayer.mockReturnValue(null);
+      expect(wanted()).toBe(true);
+      expect(trail()).toEqual([]);
     });
 
     it("isn't answered after it was stopped, signed out since or not", () => {

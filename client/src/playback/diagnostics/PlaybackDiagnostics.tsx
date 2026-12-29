@@ -12,6 +12,8 @@ import { diagnosticsStrings as text } from './diagnosticsStrings';
 import { problemText, reportText, type Report } from './report';
 import { currentReport, deadPlayback, endWatch, forget, isLive, startedSince, watchPlayer } from './watch';
 
+export { note } from './trail';
+
 /** Lumen's root is hidden while jellyfin-web shows a page of its own: anything in it would be there unseen. */
 const hidden = (root: Element): boolean => getComputedStyle(root).display === 'none';
 

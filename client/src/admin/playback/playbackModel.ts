@@ -16,6 +16,17 @@ export interface PlaybackFailure {
   Decoder?: string | null;
   CanConvert?: boolean | null;
   Claimed?: boolean | null;
+  /** The start of the stream's play session id. */
+  Session?: string | null;
+}
+
+/** A step on the device, or a stream the server was told had started or stopped. */
+export interface PlaybackMoment {
+  At: string;
+  What: string;
+  Session?: string | null;
+  Method?: string | null;
+  OtherTitle?: boolean;
 }
 
 export interface PlaybackProblem {
@@ -29,6 +40,9 @@ export interface PlaybackProblem {
   Outcome: string;
   Now?: string | null;
   Failures: PlaybackFailure[];
+  /** The key of the error jellyfin-web showed, or `unknown`. */
+  Shown?: string | null;
+  Timeline?: PlaybackMoment[] | null;
 }
 
 const KINDS: Record<string, string> = {
@@ -50,6 +64,56 @@ const OUTCOMES: Record<string, string> = {
   notRetried: 'Did not play: no further stream started',
   gaveUp: 'Did not play: the player gave up',
 };
+
+/** jellyfin-web's own words for its error windows, in English (strings/en-us.json): a user may have seen another language. */
+const SHOWN: Record<string, string> = {
+  ErrorDefault: 'There was an error processing the request',
+  ErrorPlayerNotFound: 'No player found for the requested media',
+  PlaybackErrorNoCompatibleStream: "This client isn't compatible with the media",
+  PlaybackErrorPlaceHolder: 'This is a placeholder for physical media',
+  'PlaybackError.ASS_RENDER_ERROR': 'An error was encountered in the ASS/SSA subtitle renderer',
+  'PlaybackError.FATAL_HLS_ERROR': 'A fatal error was encountered in the HLS stream',
+  'PlaybackError.MEDIA_DECODE_ERROR': 'Playback failed due to an error decoding the media',
+  'PlaybackError.MEDIA_NOT_SUPPORTED': 'The media is not supported by this client',
+  'PlaybackError.NETWORK_ERROR': 'Playback failed due to a network error',
+  'PlaybackError.NO_MEDIA_ERROR': 'Unable to find a valid media source to play',
+  'PlaybackError.NotAllowed': 'Playback of this media is not allowed',
+  'PlaybackError.PLAYER_ERROR': 'Playback failed due to a fatal player error',
+  'PlaybackError.RateLimitExceeded': 'This media cannot be played at this time due to rate limits',
+  'PlaybackError.SERVER_ERROR': 'Playback failed due to a server error',
+};
+
+/** The error window the person saw, for someone matching it to what they were told. */
+export const shownText = (p: PlaybackProblem): string | null =>
+  !p.Shown ? null : SHOWN[p.Shown] ? `“${SHOWN[p.Shown]}” (${p.Shown})` : "An error Lumen doesn't know";
+
+const MOMENTS: Record<string, string> = {
+  play: 'Play pressed',
+  nextCard: 'Play now pressed on the next-episode card',
+  nextAuto: "The next-episode card's countdown ran out",
+  next: 'Next pressed',
+  prompt: 'Asked “Are you still watching?”',
+  asked: 'Stream requested',
+  retried: 'Converted stream requested',
+  started: 'Player started',
+  opened: 'Player page opened',
+  back: 'Back pressed in the player',
+  left: 'Player page left',
+  moved: 'Went to another page while it was starting',
+  stopped: 'Player stopped',
+  canceled: 'Start canceled',
+  problem: 'Playback failed',
+  error: 'Error window shown',
+  serverStarted: 'Jellyfin was told a stream started',
+  serverStopped: 'Jellyfin was told a stream stopped',
+};
+
+export function momentText(m: PlaybackMoment): string {
+  const about = [m.Method, m.Session && `session ${m.Session}`, m.OtherTitle && 'another title'].filter(
+    Boolean,
+  );
+  return `${MOMENTS[m.What] ?? m.What}${about.length ? ` (${about.join(', ')})` : ''}`;
+}
 
 export const recovered = (p: PlaybackProblem): boolean =>
   p.Outcome === 'recovered' || p.Outcome === 'resumed';
@@ -80,7 +144,10 @@ export function streamText(f: PlaybackFailure): string {
 const codecOf = (f: PlaybackFailure): string | undefined => (f.Video || f.Audio)?.replace(/ \d.*$/, '');
 
 /** Where to look, for an admin. What the report shows, and no more: a stall has many causes. */
-export function advice(f: PlaybackFailure): string {
+export function advice(f: PlaybackFailure, shown?: string | null): string {
+  if (shown === 'PlaybackError.NotAllowed') return `Check what this user may play in Dashboard → Users.`;
+  if (shown === 'PlaybackErrorNoCompatibleStream')
+    return `The device can't play the file as it is, and Jellyfin may not convert it. Check that this user may play media that needs converting (Dashboard → Users).`;
   const codec = codecOf(f) ?? 'the video';
   switch (f.Kind) {
     case 'decoder':
@@ -99,7 +166,7 @@ export function advice(f: PlaybackFailure): string {
     case 'network':
       return `Check Jellyfin's log (Dashboard → Logs) at this time, then the connection between the device and the server.`;
     case 'server':
-      return `Check Jellyfin's log and the FFmpeg log (Dashboard → Logs) at this time: converting the file probably failed.`;
+      return `Check Jellyfin's log and the FFmpeg log (Dashboard → Logs) at this time: the server couldn't prepare the file.`;
     case 'stall':
       return f.Method === 'Transcode'
         ? `The server may convert too slowly. Check the FFmpeg log (Dashboard → Logs) at this time, and hardware acceleration in Dashboard → Playback → Transcoding.`
@@ -147,6 +214,7 @@ export function facts(f: PlaybackFailure): [string, string][] {
   const rows: [string, string | null | undefined][] = [
     ['Position', `${clock(f.Position)}${f.AtStart ? ' (before the first frame)' : ''}`],
     ['Stream', streamText(f)],
+    ['Session', f.Session],
     ['Server sent', f.Sent],
     ['Decoder', f.Decoder],
     ['Subtitles', f.Subtitles],
@@ -166,6 +234,8 @@ export const problemsText = (problems: PlaybackProblem[]): string =>
           [`- ${failureText(f)}`, ...facts(f).map(([label, value]) => `  ${label}: ${value}`)].join('\n'),
         ),
         `Result: ${outcomeText(p)}`,
+        ...(p.Shown ? [`Jellyfin showed: ${p.Shown}`] : []),
+        ...(p.Timeline ?? []).map((m) => `  ${new Date(m.At).toISOString()} ${momentText(m)}`),
       ].join('\n'),
     )
     .join('\n\n');

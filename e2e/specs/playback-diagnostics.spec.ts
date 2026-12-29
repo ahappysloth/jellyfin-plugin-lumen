@@ -459,3 +459,106 @@ test("a playback problem is on the settings page's Playback tab, with who, what 
   await page.getByRole('button', { name: 'Clear' }).click();
   await expect(page.getByText('No playback problems reported.')).toBeVisible();
 });
+
+interface Listed {
+  Title: string;
+  Outcome: string;
+  Shown?: string;
+  Failures: { Kind: string; Code?: string; Session?: string }[];
+  Timeline: { At: string; What: string; Session?: string; Method?: string; OtherTitle: boolean }[];
+}
+const listed = (): Promise<Listed[]> =>
+  api<Listed[]>('/Lumen/Admin/PlaybackProblems', { token: loadState().admin.token });
+const clearList = (): Promise<unknown> =>
+  api('/Lumen/Admin/PlaybackProblems', { method: 'DELETE', token: loadState().admin.token });
+/** jellyfin-web's own window. */
+const errorWindow = (page: Page) => page.locator('.dialog.opened').filter({ hasText: 'Playback Error' });
+
+test("a start the server refuses is listed with jellyfin-web's own error, though no player ever started", async ({
+  page,
+}) => {
+  await clearList();
+  await page.route(/\/PlaybackInfo/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), ErrorCode: 'NoCompatibleStream' } });
+  });
+  await play(page);
+  await expect(errorWindow(page).filter({ hasText: "isn't compatible" })).toBeVisible({ timeout: 20_000 });
+  await expect.poll(async () => (await listed()).length).toBe(1);
+  const [problem] = await listed();
+  expect(problem).toMatchObject({
+    Title: 'Lumen Beta (2002)',
+    Outcome: 'gaveUp',
+    Shown: 'PlaybackErrorNoCompatibleStream',
+    Failures: [{ Kind: 'server' }],
+  });
+  // jellyfin-web shows two: that one, and a general one about the same.
+  expect(problem!.Timeline.map((m) => m.What)).toEqual(['play', 'asked', 'problem', 'error', 'canceled', 'error']);
+});
+
+test('going back while a title starts, and the server then failing it, lists the error with what was pressed', async ({
+  page,
+}) => {
+  await clearList();
+  let fail = (): void => undefined;
+  const failed = new Promise<void>((resolve) => (fail = resolve));
+  await page.route(/\/PlaybackInfo/, async (route) => {
+    await failed;
+    await route.fulfill({ status: 500 });
+  });
+  const asked = page.waitForRequest(/\/PlaybackInfo/);
+  await play(page);
+  await asked;
+  await page.evaluate(() => (location.hash = '#/home'));
+  await expect(page.locator('#lmn-root').getByRole('heading').first()).toBeAttached();
+  fail();
+  await expect(errorWindow(page)).toBeVisible({ timeout: 20_000 });
+  await expect.poll(async () => (await listed()).length).toBe(1);
+  const [problem] = await listed();
+  expect(problem).toMatchObject({ Title: 'Lumen Beta (2002)', Outcome: 'gaveUp' });
+  expect(['ErrorDefault', 'PlaybackError.SERVER_ERROR']).toContain(problem!.Shown);
+  expect(problem!.Timeline.map((m) => m.What)).toEqual(['play', 'asked', 'moved', 'canceled', 'problem', 'error']);
+});
+
+test("an error window is listed beside what the server was told, at the server's time", async ({ page }) => {
+  await clearList();
+  // This device's clock is an hour behind.
+  await page.addInitScript(() => {
+    const RealDate = Date;
+    const now = (): number => RealDate.now() - 3_600_000;
+    window.Date = class extends RealDate {
+      constructor(...args: []) {
+        super(...((args.length ? args : [now()]) as []));
+      }
+      static override now = now;
+    } as DateConstructor;
+  });
+  const began = Date.now();
+  await breakDecoder(page, 72);
+  await refuseConversion(page);
+  await play(page);
+  await expect(errorWindow(page)).toContainText('error decoding the media', { timeout: 30_000 });
+  await expect
+    .poll(async () => (await listed())[0]?.Timeline.map((m) => m.What).join(' '), { timeout: 15_000 })
+    .toMatch(/^play asked .*serverStarted .*serverStopped/);
+  const [problem] = await listed();
+  expect(problem).toMatchObject({ Outcome: 'gaveUp', Shown: 'PlaybackError.MEDIA_DECODE_ERROR' });
+  const what = problem!.Timeline.map((m) => m.What);
+  expect(what).toEqual(expect.arrayContaining(['started', 'opened', 'problem', 'error', 'stopped']));
+  for (const m of problem!.Timeline) {
+    expect(Date.parse(m.At)).toBeGreaterThan(began - 1000);
+    expect(Date.parse(m.At)).toBeLessThan(Date.now() + 1000);
+    expect(m.OtherTitle).toBe(false);
+  }
+  // Within a second of each other, though one is the device's and the other the server's.
+  const at = (step: string): number => Date.parse(problem!.Timeline.find((m) => m.What === step)!.At);
+  expect(Math.abs(at('started') - at('serverStarted'))).toBeLessThan(1000);
+  expect(Math.abs(at('stopped') - at('serverStopped'))).toBeLessThan(1000);
+
+  await page.goto('/web/#/configurationpage?name=Lumen&tab=playback');
+  const row = page.locator('[data-problem]');
+  await expect(row).toContainText('“Playback failed due to an error decoding the media”');
+  await row.getByText('Technical details').click();
+  await expect(row).toContainText('Jellyfin was told a stream stopped');
+  if (process.env.SHOTS) await row.screenshot({ path: `${process.env.SHOTS}/row.png` });
+});

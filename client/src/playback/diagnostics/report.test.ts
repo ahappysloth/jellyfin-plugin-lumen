@@ -10,6 +10,7 @@ import {
   safeName,
   sentFacts,
   streamFacts,
+  shownError,
 } from './report';
 
 const state: PlayerState = {
@@ -46,6 +47,18 @@ Object.assign(state.MediaSource!, {
 });
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("jellyfin-web's error window", () => {
+  it.each([
+    ['PlaybackError.PLAYER_ERROR', 'PlaybackError.PLAYER_ERROR', 'player'],
+    ['PlaybackError.NotAllowed', 'PlaybackError.NotAllowed', 'server'],
+    ['PLAYER_ERROR', 'unknown', 'player'],
+    ['PLAYER_PlaybackError.ERROR', 'unknown', 'player'],
+    ['http://nas/PlaybackError.PLAYER_ERROR', 'unknown', 'player'],
+  ])('is known by its whole key: %s', (key, shown, kind) => {
+    expect(shownError(key)).toMatchObject({ shown, kind });
+  });
+});
 
 describe('playback report', () => {
   it('takes only the known error name from a browser message', () => {

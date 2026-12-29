@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { formatDateTime } from '../../util/locale';
+import { formatDateTime, formatTime } from '../../util/locale';
 import type { AdminApi } from '../adminApi';
 import { Card } from '../controls';
 import { copyText } from '../copyText';
@@ -8,18 +8,23 @@ import {
   facts,
   failureText,
   lastFailure,
+  momentText,
   outcomeText,
   patterns,
   type PlaybackProblem,
   problemsText,
   recovered,
+  shownText,
   streamText,
 } from './playbackModel';
 
 const PAGE = 20;
+/** As exact as Jellyfin's log needs. */
+const TO_THE_SECOND: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit', second: '2-digit' };
 
 function Problem({ problem }: { problem: PlaybackProblem }) {
   const last = lastFailure(problem);
+  const shown = shownText(problem);
   return (
     <li class="lmna-health__row" data-problem>
       <div class="lmna-health__head">
@@ -31,6 +36,12 @@ function Problem({ problem }: { problem: PlaybackProblem }) {
       <dl class="lmna-health__facts">
         <dt>What failed</dt>
         <dd>{failureText(last)}</dd>
+        {shown && (
+          <>
+            <dt>What they saw</dt>
+            <dd>{shown}</dd>
+          </>
+        )}
         <dt>Stream</dt>
         <dd>{streamText(last)}</dd>
         <dt>Result</dt>
@@ -38,7 +49,7 @@ function Problem({ problem }: { problem: PlaybackProblem }) {
         {!recovered(problem) && (
           <>
             <dt>What to try</dt>
-            <dd>{advice(last)}</dd>
+            <dd>{advice(last, problem.Shown)}</dd>
           </>
         )}
       </dl>
@@ -56,6 +67,16 @@ function Problem({ problem }: { problem: PlaybackProblem }) {
             ))}
           </div>
         ))}
+        {!!problem.Timeline?.length && (
+          <div>
+            <p>What happened, by the server's clock</p>
+            {problem.Timeline.map((moment, i) => (
+              <p key={i}>
+                <code>{formatTime(new Date(moment.At), TO_THE_SECOND)}</code> {momentText(moment)}
+              </p>
+            ))}
+          </div>
+        )}
       </details>
     </li>
   );
@@ -140,7 +161,7 @@ export function PlaybackTab({
     >
       <Card
         title="Playback problems"
-        intro="When a video fails or stops moving in Lumen, on the web or Lumen's TV app, it's listed here and in Jellyfin's log as “Playback problem”. Other Jellyfin apps don't report theirs, and a video the server refuses before it starts isn't listed for the web. The newest 200 are kept."
+        intro="When a video fails or stops moving in Lumen, on the web or Lumen's TV app, it's listed here and in Jellyfin's log as “Playback problem”. Other Jellyfin apps don't report theirs. The newest 200 are kept."
       >
         <div class="lmna-health__bar">
           <p class="lmna-health__summary" role="status">

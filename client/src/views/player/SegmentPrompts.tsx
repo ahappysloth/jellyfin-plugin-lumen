@@ -4,6 +4,7 @@ import type { PlaybackManager } from '../../compat/playbackManager';
 import { MEDIA_SEGMENTS, STOCK_SELECTORS } from '../../compat/registry';
 import { Icon, type IconPath } from '../../components/icons';
 import { imageUrl, resolveImage } from '../../components/images';
+import { diagnostics } from '../../playback/diagnostics/lazyDiagnostics';
 import type { ViewContext } from '../context';
 import { setUserData } from '../userDataStore';
 import type { PlayerSnapshot } from './playerState';
@@ -216,8 +217,9 @@ export function SegmentPrompts(props: SegmentsProps) {
     if (was && was.next === itemId && Date.now() - was.at < WATCHED_MS)
       void setUserData(ctx, was.item, 'Played', true);
   }, [itemId]);
-  const playNext = (): void => {
+  const playNext = (how: 'nextCard' | 'nextAuto'): void => {
     if (!next || !item) return;
+    diagnostics?.note(how);
     memo.current.played = true;
     watched.current = { item: item as BaseItem, next: next.Id, at: Date.now() };
     try {
@@ -285,7 +287,7 @@ export function SegmentPrompts(props: SegmentsProps) {
       const counts = card && autoplay && !together;
       m.left = counts && plan.credits ? countDown(m.left, now - m.at, snap.paused) : null;
       m.at = now;
-      if (m.left !== null && m.left <= 0) playNext();
+      if (m.left !== null && m.left <= 0) playNext('nextAuto');
       show = {
         // The card is the credits' prompt: Play now skips them.
         prompt: promptSegment(data.segments, (s) => action(s) === 'AskToSkip' && s !== credits, pos),
@@ -408,7 +410,7 @@ export function SegmentPrompts(props: SegmentsProps) {
                 type="button"
                 class="lmn-button lmn-button--primary lmn-seg__primary"
                 onClick={() => {
-                  playNext();
+                  playNext('nextCard');
                   look.current();
                 }}
               >

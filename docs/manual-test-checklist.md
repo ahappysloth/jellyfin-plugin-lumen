@@ -311,6 +311,9 @@ real phone shows what the installer and the launch do.
 - [ ] Native TV: a file no stream can play lists what was tried on "Playback unavailable", with Back and Retry in view.
 - [ ] Lumen’s settings → Playback lists each of these with the user, title, device, reason and what to try. Jellyfin’s
       log has a matching `Playback problem` line with no address, path or token.
+- [ ] Press Play on a title whose file is gone from the disk, or with the server stopped. Whatever Jellyfin's **Playback
+      Error** window says is in the list as "What they saw", and Technical details has the steps before it. Their times
+      match the starts and stops in Jellyfin's log.
 
 ## Official iOS app
 
