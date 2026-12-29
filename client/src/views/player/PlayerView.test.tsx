@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeClient } from '../../../test/fakeClient';
 import { pressRemoteBack, REMOTE_BACK_KEY_CODES } from '../../../test/remoteBack';
@@ -1935,6 +1935,68 @@ describe("PlayerView's address", () => {
     window.dispatchEvent(new Event('pagehide'));
     expect(fetch).toHaveBeenCalledTimes(1);
     view.remove();
+    vi.unstubAllGlobals();
+  });
+
+  // In Firefox jellyfin-web's player, stopped by beforeunload, goes back a page before the window's pagehide: this player
+  // sees that page's own, or none at all before it's gone.
+  it.each(["on jellyfin-web's own pagehide", "on the window's, kept for Back", 'as it goes itself'])(
+    'saves once %s, when the page is going',
+    async (when) => {
+      const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response()));
+      vi.stubGlobal('fetch', fetch);
+      const pm = fakeManager();
+      pm.currentTime.mockReturnValue(50_000);
+      await open(pm);
+      const view = document.body.appendChild(document.createElement('div'));
+      window.dispatchEvent(new Event('beforeunload'));
+      jellyfinWebStops(pm);
+      if (when === "on the window's, kept for Back") {
+        window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+        expect(fetch).toHaveBeenCalledTimes(1);
+      } else if (when !== 'as it goes itself') {
+        view.dispatchEvent(new CustomEvent('pagehide', { bubbles: true }));
+        expect(fetch).toHaveBeenCalledTimes(1);
+        view.dispatchEvent(new CustomEvent('pagehide', { bubbles: true }));
+      }
+      cleanup();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      // Gone at once, its listeners too, not after the next paint.
+      window.dispatchEvent(new Event('pagehide'));
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(fetch.mock.calls[0]![1]!.body))).toMatchObject({ PositionTicks: 500_000_000 });
+      view.remove();
+      vi.unstubAllGlobals();
+    },
+  );
+
+  it('saves nothing once the page stayed after all and the video plays on', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response()));
+    vi.stubGlobal('fetch', fetch);
+    const pm = fakeManager();
+    pm.currentTime.mockReturnValue(50_000);
+    await open(pm);
+    // jellyfin-web doesn't stop its player while it changes the stream.
+    window.dispatchEvent(new Event('beforeunload'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    const view = document.body.appendChild(document.createElement('div'));
+    view.dispatchEvent(new CustomEvent('pagehide', { bubbles: true }));
+    cleanup();
+    expect(fetch).not.toHaveBeenCalled();
+    view.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('saves nothing as it goes when the page stays', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response()));
+    vi.stubGlobal('fetch', fetch);
+    const pm = fakeManager();
+    pm.currentTime.mockReturnValue(50_000);
+    await open(pm);
+    cleanup();
+    expect(fetch).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
 
