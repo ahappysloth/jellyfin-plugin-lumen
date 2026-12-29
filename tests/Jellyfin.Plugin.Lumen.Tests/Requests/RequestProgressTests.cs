@@ -159,6 +159,7 @@ public class RequestProgressTests
     [InlineData("true", null)]
     [InlineData("""{ "code": [1, 2] }""", null)]
     [InlineData("[\"a\"]", null)]
+    [InlineData("\"Half an emoji \\ud83d\"", null)]
     public async Task AReasonThatIsNotWords_IsNoReason_AndTheRestIsStillRead(string json, string? reason)
     {
         // Read the way an answer is: longer than one part, so its end isn't there yet when the reason is read

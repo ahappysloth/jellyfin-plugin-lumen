@@ -158,6 +158,9 @@ Automated tests use a stub Seerr; only a real one shows Radarr's and Sonarr's qu
       row, outlined for a moment, and focused on a TV. Back returns to the title page.
 - [ ] A season pack and a show downloading episode by episode: the progress reads "N of M episodes" and doesn't go
       backwards as episodes are imported.
+- [ ] A show with only some of its seasons in the library: its own page has **Request more seasons** beside the season
+      picker (its icon alone on a phone), and the seasons already there can't be picked. Once every season is there or
+      asked for, the button is gone. Someone who may not request shows doesn't see it.
 - [ ] As a user who needs approval: Pending, then (after an admin approves in Seerr) Queued. My requests' chips show
       only the statuses some request has, named as the rows are. Decline one in Seerr:
       it says Declined. A request Radarr couldn't add says Failed.

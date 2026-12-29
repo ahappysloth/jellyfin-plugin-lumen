@@ -29,15 +29,16 @@ import {
   useCatalogState,
 } from './catalog';
 import { CatalogCard } from './CatalogCard';
-import { RequestDialog, requestedState } from './RequestDialog';
+import { RequestDialog, afterRequest } from './RequestDialog';
 import { myRequestHash } from './requestFilters';
 import { isMoving, progressDetail, progressLabel, usePollFast, useRequestProgress } from './requestProgress';
 import { titleStrings } from './titleStrings';
 
-// The request dialog for a card's Request button (lazyTitle.tsx's LazyQuickRequest) and My requests come in this chunk
-// too: only users with request features ever need them.
+// The request dialog for a card's Request button (lazyTitle.tsx's LazyQuickRequest), My requests and a library
+// show's Request more seasons come in this chunk too: only users with request features ever need them.
 export { QuickRequest } from './QuickRequest';
 export { MyRequestsView } from './MyRequestsView';
+export { MoreSeasons } from './MoreSeasons';
 
 /**
  * A catalog title's page (requests spec §5.3): the details-page header with Request (or the request's state) in place
@@ -114,16 +115,7 @@ export function TitleView({
   if (!title) return <div class="lmn-details lmn-details--loading" aria-busy="true" />;
 
   const onRequested = (result: RequestResult, seasons: number[] | null): void => {
-    const updated: CatalogTitle = {
-      ...title,
-      State: requestedState(title, result),
-      Seasons: title.Seasons.map((s) =>
-        s.State === 'None' && (seasons === null || seasons.includes(s.Number))
-          ? { ...s, State: 'Requested' }
-          : s,
-      ),
-    };
-    updated.CanRequest = updated.MediaType === 'tv' && updated.Seasons.some((s) => s.State === 'None');
+    const updated = afterRequest(title, result, seasons);
     setCatalogState(title.Key, updated.State);
     setTitle(updated);
   };
@@ -298,7 +290,7 @@ function TitleHeader({
         )}
         {title.Overview && <p class="lmn-details__overview">{title.Overview}</p>}
         <div class="lmn-actions">
-          {owned ? (
+          {owned && (
             <button
               type="button"
               class="lmn-button lmn-button--primary lmn-autofocus"
@@ -307,14 +299,21 @@ function TitleHeader({
               <Icon name="play" />
               {titleStrings.openInLibrary}
             </button>
-          ) : title.CanRequest ? (
-            <button type="button" class="lmn-button lmn-button--primary lmn-autofocus" onClick={onRequest}>
+          )}
+          {/* Beside it for a show: having some of its seasons doesn't rule out asking for the rest. */}
+          {title.CanRequest && (!owned || title.MediaType === 'tv') && (
+            // Without an aria-label, as below: its words stay on a phone.
+            <button
+              type="button"
+              class={`lmn-button lmn-button--${owned ? 'secondary' : 'primary lmn-autofocus'}`}
+              onClick={onRequest}
+            >
               <Icon name="plus" />
-              {state === 'PartlyAvailable' || state === 'Requested'
+              {owned || state === 'PartlyAvailable' || state === 'Requested'
                 ? titleStrings.requestMore
                 : strings.request}
             </button>
-          ) : null}
+          )}
           {mine && !owned && (
             // Without an aria-label (a phone shrinks a labelled secondary button to its icon): its words name it.
             <a

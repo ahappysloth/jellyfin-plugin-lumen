@@ -94,12 +94,21 @@
 }
 .lmn-episodes-header {
   display: flex;
+  /* A long season name on a narrow phone takes the buttons after it to a second line, not off the screen. */
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  justify-content: flex-end;
+  row-gap: 8px;
   margin-bottom: 10px;
 }
-.lmn-episodes-header h2 {
+/* A margin, not a gap: Chromium 68 (webOS 5) and Safari 13 have none on flex containers. Not on the request dialog,
+   which opens in here over the page. */
+.lmn-episodes-header > .lmn-dropdown,
+.lmn-episodes-header > button {
+  min-width: 0; /* the season picker cuts a name longer than the screen */
+  margin-left: 16px;
+}
+.lmn-episodes-header > h2 {
   /* The season picker and its ⋯ sit together on the right. */
   margin: 0 auto 0 0;
   font-size: 22px;
@@ -257,8 +266,12 @@
   .lmn-details__overview {
     font-size: 14px;
   }
+  .lmn-episodes-header > .lmn-dropdown,
+  .lmn-episodes-header > button {
+    margin-left: 10px;
+  }
   .lmn-row__title,
-  .lmn-episodes-header h2 {
+  .lmn-episodes-header > h2 {
     font-size: 18px;
   }
   .lmn-details__header {

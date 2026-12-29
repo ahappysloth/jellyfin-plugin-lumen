@@ -78,7 +78,9 @@ if (others.length) {
 // features. Then dropping the build's comments and moving the strings and icons only lazy files use into those files
 // freed about 2.7 KB (strings.ts, components/icons.tsx).
 // Keep TV focus and navigation in the first stylesheet. They must be ready before the remote can move.
-const BUDGET = 73 * 1024;
+// 73.2 KB with a library show's Request more seasons, about 200 bytes where 61 were left: what loads it, and its row; the button
+// and its dialog are in the catalog title's file.
+const BUDGET = 73.2 * 1024;
 const tvNav = gz(`dist/${tvNavChunk}`);
 console.log(`lumen TV navigation: ${kb(tvNav)} gzipped (budget 2 KB)`);
 const startup = ['lumen.js', 'lumen.css', coreChunk];
@@ -138,7 +140,8 @@ console.log(`lumen restart banner: ${kb(restart)} gzipped (budget ${RESTART_BUDG
 // info's file, shared by the two, would be a file of its own; Trailer info itself is still its own file, loaded as it's
 // picked. The button reuses the startup file's More button code and styles.
 // 9.1 KB (about 50 bytes more): the request dialog works with a TV remote: OK picks seasons, and Up reaches them.
-const TITLE_BUDGET = 9.1 * 1024;
+// 9.3 KB with Request more seasons for a library show's page (about 200 bytes).
+const TITLE_BUDGET = 9.3 * 1024;
 const title = gz(`dist/${titleChunk}`) + gz('dist/lumen-requests.css');
 console.log(
   `lumen catalog title + my requests styles: ${kb(title)} gzipped (budget ${TITLE_BUDGET / 1024} KB)`,
