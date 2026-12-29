@@ -58,6 +58,8 @@ public class ServiceRegistratorTests
         Assert.NotNull(provider.GetRequiredService<WebStaticFiles>());
         Assert.NotNull(provider.GetRequiredService<StorageReportService>());
         Assert.NotNull(provider.GetRequiredService<Jellyfin.Plugin.Lumen.Diagnostics.PlaybackProblemLimiter>());
+        Assert.IsType<Jellyfin.Plugin.Lumen.Diagnostics.PlaybackEventsConsumer>(provider.GetRequiredService<MediaBrowser.Controller.Events.IEventConsumer<PlaybackStartEventArgs>>());
+        Assert.IsType<Jellyfin.Plugin.Lumen.Diagnostics.PlaybackEventsConsumer>(provider.GetRequiredService<MediaBrowser.Controller.Events.IEventConsumer<PlaybackStopEventArgs>>());
         Assert.NotNull(provider.GetRequiredService<Jellyfin.Plugin.Lumen.Optimize.OptimizeService>());
         Assert.Contains(provider.GetServices<IStartupFilter>(), f => f is LumenStartupFilter);
 

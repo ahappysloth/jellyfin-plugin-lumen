@@ -55,6 +55,43 @@ describe('PlaybackTab', () => {
     expect(within(row).getByText('0:00 (before the first frame)')).toBeInTheDocument();
   });
 
+  it('says which error window came up, and what happened around it on the device and the server', async () => {
+    const { copy } = show([
+      problem({
+        Outcome: 'gaveUp',
+        Shown: 'PlaybackError.PLAYER_ERROR',
+        Failures: [failure({ Kind: 'player', Code: 'PLAYER_ERROR', Session: '0123abcd' })],
+        Timeline: [
+          { At: '2026-12-23T19:59:58Z', What: 'back' },
+          { At: '2026-12-23T19:59:59Z', What: 'serverStopped', Session: '0123abcd', Method: 'Transcode' },
+          { At: '2026-12-23T20:00:00Z', What: 'error' },
+          { At: '2026-12-23T20:00:01Z', What: 'serverStarted', OtherTitle: true },
+        ],
+      }),
+    ]);
+    const row = (await screen.findByText('Dune (2021)')).closest('li')!;
+    expect(row).toHaveTextContent(
+      'What they saw“Playback failed due to a fatal player error” (PlaybackError.PLAYER_ERROR)',
+    );
+    expect(row).toHaveTextContent(
+      /Back pressed in the player.*stream stopped \(Transcode, session 0123abcd\)/,
+    );
+    expect(row).toHaveTextContent('Jellyfin was told a stream started (another title)');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy report' }));
+    await waitFor(() => expect(copy).toHaveBeenCalled());
+    expect(copy.mock.calls[0]![0]).toContain('2026-12-23T19:59:58.000Z Back pressed in the player');
+    expect(copy.mock.calls[0]![0]).toContain('Jellyfin showed: PlaybackError.PLAYER_ERROR');
+  });
+
+  it('says what a refusal comes down to, and copes with an error it has no words for', async () => {
+    show([problem({ Shown: 'unknown', Failures: [failure({ Kind: 'server', Code: null })] })]);
+    expect(await screen.findByText("An error Lumen doesn't know")).toBeInTheDocument();
+    expect(advice(failure({ Kind: 'server' }), 'PlaybackErrorNoCompatibleStream')).toContain(
+      'may not convert it',
+    );
+    expect(advice(failure({ Kind: 'server' }), 'PlaybackError.NotAllowed')).toContain('Dashboard → Users');
+  });
+
   it('gives no advice for a problem that fixed itself', async () => {
     show([problem({ Outcome: 'recovered', Now: 'Transcode, av1 (converted, nvenc)' })]);
     expect(

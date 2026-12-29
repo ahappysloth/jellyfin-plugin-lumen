@@ -20,18 +20,24 @@ interface Axios {
 
 const watched = new WeakSet<Axios>();
 
+/** A request for a stream, with the title it's for. */
+const PLAYBACK_INFO = /(?:\/Items\/([^/]+))?\/PlaybackInfo(\?|$)/i;
+
 /** Only a retry rules out playing the file as it is; an ordinary start or a change of quality doesn't. */
-function isRetry({ url, data }: Request): boolean {
-  if (!url || !/\/PlaybackInfo(\?|$)/i.test(url)) return false;
+function isRetry({ data }: Request): boolean {
   const body = (typeof data === 'string' ? JSON.parse(data) : data) as { EnableDirectPlay?: boolean } | null;
   return body?.EnableDirectPlay === false;
 }
 
 /**
- * Calls `onRetry` as jellyfin-web asks for one. What it returns is asked when the answer comes: false drops the
+ * Calls `onAsk` with the title as jellyfin-web asks for any stream, and `onRetry` as it asks for a converted one. What it returns is asked when the answer comes: false drops the
  * answer, and jellyfin-web, left waiting for it, does nothing. Without the parts this needs, nothing is watched.
  */
-export function watchRetries(serverId: string | undefined, onRetry: () => () => boolean): void {
+export function watchRetries(
+  serverId: string | undefined,
+  onRetry: () => () => boolean,
+  onAsk: (item: string | undefined) => void,
+): void {
   try {
     const connections = webPluginDeps(window)?.ServerConnections as
       { getApi?(id: string | undefined): { axiosInstance?: Axios } | undefined } | undefined;
@@ -40,7 +46,10 @@ export function watchRetries(serverId: string | undefined, onRetry: () => () => 
     const wanted = new WeakMap<Request, () => boolean>();
     axios.interceptors.request.use((config) => {
       try {
+        const asks = PLAYBACK_INFO.exec(config.url ?? '');
+        if (!asks) return config;
         if (isRetry(config)) wanted.set(config, onRetry());
+        else onAsk(asks[1]);
       } catch {
         // Not a request this can read: it goes on as it is.
       }

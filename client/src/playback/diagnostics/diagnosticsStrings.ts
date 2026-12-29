@@ -19,6 +19,7 @@ export const diagnosticsStrings = {
     network: 'The stream stopped downloading',
     stall: 'Playback stopped moving, with no error reported',
     player: 'The player reported an error',
+    server: "Jellyfin didn't give this device a stream",
   },
   /** What it means, in the dialog. */
   help: {
@@ -29,6 +30,7 @@ export const diagnosticsStrings = {
     network: 'The connection to the server dropped or the server answered with an error.',
     stall: 'No decoder error was reported. A slow server, conversion or connection can also cause this.',
     player: "Jellyfin's player reported a problem it didn't explain further.",
+    server: 'The server refused to play it here, or could not prepare it.',
   },
   /** Added for a file the server may convert, when nothing else was tried. */
   tryConversion:
@@ -55,4 +57,25 @@ export const diagnosticsStrings = {
   sent: 'Server sends',
   claimed: 'Browser says it can play this video',
   canConvert: 'Server can convert it',
+  session: 'Session',
+  shown: 'Jellyfin showed',
+  trail: 'What happened, in seconds from the failure:',
+  steps: {
+    play: 'Play pressed',
+    nextCard: 'Play now pressed on the next-episode card',
+    nextAuto: 'next episode started by its countdown',
+    next: 'Next pressed',
+    prompt: 'asked "Are you still watching?"',
+    asked: 'stream requested',
+    retried: 'converted stream requested',
+    started: 'player started',
+    opened: 'player page opened',
+    back: 'Back pressed',
+    left: 'player page left',
+    moved: 'went to another page',
+    stopped: 'player stopped',
+    canceled: 'start canceled',
+    problem: 'playback failed',
+    error: 'error window shown',
+  },
 } as const;

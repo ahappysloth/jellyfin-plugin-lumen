@@ -8,6 +8,7 @@
  * error event, seen from the document, and its `error` property don't depend on that. Lumen passes such an error on to
  * jellyfin-web, once, and its retry does the rest (handOver): that's all it does to playback.
  */
+import { watchErrorWindow } from '../../compat/errorWindow';
 import { watchRetries } from '../../compat/streamRetries';
 import { webPluginDeps } from '../../compat/webPlugin';
 import { getPlaybackManager, type Player, type PlayerState } from '../../compat/playbackManager';
@@ -15,12 +16,14 @@ import { onNavigate } from '../../takeover/navigation';
 import { parseRoute } from '../../takeover/routes';
 import type { ViewContext } from '../../views/context';
 import { findOwnSession } from '../play';
-import { clearStarting, starts } from '../starting';
+import { clearStarting, startingInfo, starts } from '../starting';
 import {
   errorName,
   type Outcome,
   playerError,
   playerErrorKind,
+  shortSession,
+  shownError,
   sentFacts,
   streamFacts,
   type Problem,
@@ -29,6 +32,7 @@ import {
   type StreamFacts,
 } from './report';
 import { sendReport } from './send';
+import { clearTrail, note, trail } from './trail';
 
 const TICK_MS = 1000;
 /** jellyfin-web asks for another stream at once (100 ms after a refused play()); the server may take a moment. */
@@ -45,8 +49,14 @@ const GONE_TICKS_FAILED = 10;
 /** Ticks with nothing playing before the watch rests until the next stream loads. */
 const IDLE_TICKS = 60;
 const MAX_PROBLEMS = 5;
+/** jellyfin-web shows its window in the same breath as it gives up: later, it's about something else. */
+const WINDOW_MS = 1000;
+/** A failed playback is reported once more after this: what the person did next, and what the server was told. */
+export const AFTERMATH_MS = 5000;
 /** The stream of a failure whose player was never named: no other stream's. */
 const REPLACED = 'replaced';
+/** And of a start that never got one. */
+const REFUSED = 'refused';
 /**
  * Ticks jellyfin-web gets to load a stream it has accepted. It waits for the server to end the last one first, and may
  * have to fetch its HLS player.
@@ -111,6 +121,22 @@ let leftFor = 0;
 let handing = false;
 /** The last failure's title is a guess: the server isn't told until it's known. */
 let guessed = false;
+/** When jellyfin-web last gave up. */
+let gaveUpAt = 0;
+/** What `send` still has to send, once everything that happens at once has. */
+let unsent: { id: string; item: string | undefined; report: Report } | null = null;
+/** The reports still to be sent once more, by id: another title can fail before one has been. */
+const aftermath = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** The title jellyfin-web has asked for a stream of, until that starts. A start that's refused has no player to say. */
+let asked: string | undefined;
+/** Playbacks jellyfin-web has ended so far, and as of the last failure: what comes after another isn't about that one. */
+let stops = 0;
+let failedStops = 0;
+/** When jellyfin-web last gave up on music, which isn't watched. */
+let musicAt = 0;
+/** The Play click last noted in the trail. */
+let noted = 0;
 
 /** The stream playing now, and how far it has got. */
 let last: Playing | null = null;
@@ -216,8 +242,41 @@ export function forget(): void {
 const newId = (): string =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
+const unnamed = (): boolean => (!reportItem || guessed) && !report?.shown;
+
+/**
+ * Sends the report, once for all that changes at the same moment: jellyfin-web fails, gives up and shows its window in
+ * one go. A title that isn't known stays unsent, unless jellyfin-web told the person: then that's worth knowing alone.
+ */
 function send(): void {
-  if (ctx && report && reportItem && !guessed) sendReport(ctx.client, reportId, reportItem, report);
+  if (!ctx || !report || unnamed()) return;
+  const item = guessed ? undefined : reportItem;
+  if (unsent?.report === report) return void (unsent.item = item);
+  const { client } = ctx;
+  const mine = (unsent = { id: reportId, item, report });
+  void Promise.resolve().then(() => {
+    if (unsent === mine) unsent = null;
+    // Signed out in the same moment.
+    if (!ctx) return;
+    mine.report.steps = trail(mine.report.steps);
+    sendReport(client, mine.id, mine.item, mine.report);
+  });
+}
+
+/** Sends a failed playback's report once more, a little later. It may have been forgotten by then. */
+function sendAftermath(): void {
+  if (!ctx || !report || unnamed()) return;
+  const { client } = ctx;
+  const [id, item, of] = [reportId, guessed ? undefined : reportItem, report];
+  clearTimeout(aftermath.get(id));
+  aftermath.set(
+    id,
+    setTimeout(() => {
+      aftermath.delete(id);
+      of.steps = trail(of.steps);
+      sendReport(client, id, item, of);
+    }, AFTERMATH_MS),
+  );
 }
 
 /** What became of the problem. Sent as it changes: the page can be closed before the end is known. */
@@ -225,6 +284,7 @@ function setOutcome(outcome: Outcome): void {
   if (!report || report.outcome === outcome) return;
   report.outcome = outcome;
   send();
+  if (outcome === 'gaveUp' || outcome === 'notRetried') sendAftermath();
 }
 
 /**
@@ -274,6 +334,9 @@ function add(
     reportId = newId();
     failedStart = play;
   }
+  // The last failure's window: this one gets its own, or none.
+  report.shown = undefined;
+  note('problem');
   const facts = streamFacts(state);
   // The converted stream's own time starts at 0 wherever it begins: jellyfin-web's position adds where that was.
   const ticks = state.PlayState?.PositionTicks ?? 0;
@@ -284,6 +347,7 @@ function add(
     atStart: !(everMoved && stream === now?.stream) && (video?.readyState ?? 0) < 2,
     count: 1,
     stream: facts,
+    session: shortSession(state.PlayState?.PlaySessionId),
   };
   report.problems = [...report.problems, problem].slice(-MAX_PROBLEMS);
   report.outcome = 'checking';
@@ -292,6 +356,7 @@ function add(
   failedAt = Date.now();
   waited = 0;
   failedStream = now?.stream;
+  failedStops = stops;
   failedVideo = videoNumber(video);
   failedError = video?.error ?? null;
   failedPage = isPlayerPage(page) ? null : page;
@@ -366,41 +431,127 @@ const isMusic = (now: Playing | null): boolean => now?.state.NowPlayingItem?.Med
 function listen(player: Player | null): void {
   const events = webPluginDeps(window)?.events as Events | undefined;
   if (typeof events?.on !== 'function') return;
-  const once = (target: object | null, name: string, fn: (type: string | undefined) => void): void => {
+  const once = (target: object | null, on: Record<string, (type: string | undefined) => void>): void => {
     if (!target || listening.has(target)) return;
     listening.add(target);
-    events.on(target, name, (_e, arg) => {
-      if (ctx) fn(playerError(typeof arg === 'object' ? (arg as { type?: unknown } | null)?.type : arg));
-    });
+    Object.keys(on).forEach((name) =>
+      events.on(target, name, (_e, arg) => {
+        if (ctx)
+          on[name]!(playerError(typeof arg === 'object' ? (arg as { type?: unknown } | null)?.type : arg));
+      }),
+    );
   };
   const reported = (type: string | undefined, now: Playing | null): void => {
     // The same failure as the browser's own report of it, a moment ago.
     if (!settled && Date.now() - failedAt < 1000 && (!now || now.stream === failedStream)) return;
     add(playerErrorKind(type), type, theVideo(), now);
   };
-  once(player, 'error', (type) => {
-    const now = read();
-    // Late, from a player that's no longer the one playing.
-    if (handing || now?.player !== player || isMusic(now)) return;
-    reported(type, now);
-    heard = true;
+  once(player, {
+    error: (type) => {
+      const now = read();
+      // Late, from a player that's no longer the one playing.
+      if (handing || now?.player !== player || isMusic(now)) return;
+      reported(type, now);
+      heard = true;
+    },
   });
-  once(getPlaybackManager(), 'playbackerror', (type) => {
-    // jellyfin-web may have let go of the player by now.
-    const now = read() ?? last;
-    if (remote() || (!now && settled) || isMusic(now)) return;
-    reported(type, now);
-    setOutcome('gaveUp');
-    settled = true;
-    tell();
+  once(getPlaybackManager(), {
+    playbackerror: (type) => {
+      // jellyfin-web may have let go of the player by now.
+      const now = read() ?? last;
+      if (isMusic(now)) musicAt = Date.now();
+      if (remote() || (!now && settled) || isMusic(now)) return;
+      reported(type, now);
+      gaveUpAt = Date.now();
+      setOutcome('gaveUp');
+      settled = true;
+      tell();
+    },
+    playbackstart: () => {
+      asked = undefined;
+      note('started');
+    },
+    playbackstop: () => {
+      stops++;
+      asked = undefined;
+      note('stopped');
+    },
+    playbackcancelled: () => note('canceled'),
   });
+}
+
+/**
+ * jellyfin-web is showing its error window. Often it's the end of a failure reported just now. Otherwise nothing else
+ * says that something failed: the server refused a start, or another stream for what's playing.
+ */
+function onErrorWindow(key: string): void {
+  // For music, its player and what it played are gone by now.
+  if (!ctx || remote() || Date.now() - musicAt < WINDOW_MS) return;
+  const now = read();
+  const playing = now?.state.NowPlayingItem?.Id;
+  if (isMusic(now) && (!asked || asked === playing)) return;
+  const { shown, kind, code, unasked } = shownError(key);
+  let outcome: Outcome = 'gaveUp';
+  const ofReport =
+    !startedSince() &&
+    !unasked &&
+    (!asked || asked === reportItem) &&
+    (settled ? Date.now() - gaveUpAt < WINDOW_MS : stops === failedStops);
+  if (report && ofReport) {
+    note('error');
+    // The first says the most: after a refusal comes another window, with "an error processing the request".
+    report.shown ??= shown;
+    if (settled || now) return send();
+    // The retry came to nothing, and jellyfin-web has put its player away: there's no more to see.
+  } else {
+    // Only what was asked for: while the next episode is being looked up, the last one can still be there.
+    const item = unasked ? undefined : asked;
+    if (!item) {
+      // Next came to nothing while a failure is still being seen to: that one's report goes on, beside this one.
+      if (report && !settled && stops === failedStops) {
+        note('error');
+        const problem = { kind, code, position: 0, atStart: true, count: 1, stream: streamFacts({}) };
+        const alone: Report = {
+          at: new Date(),
+          problems: [problem],
+          outcome: 'gaveUp',
+          shown,
+          steps: trail(),
+        };
+        return void sendReport(ctx.client, newId(), undefined, alone);
+      }
+      // Nor is it the last title's.
+      forget();
+    }
+    // The server refused another quality or track. The stream that plays isn't touched, and goes on.
+    const goesOn = !!now && !!item && item === playing;
+    const state = item ? { NowPlayingItem: { Id: item } } : {};
+    add(kind, code, goesOn ? theVideo() : null, goesOn ? now : { state, stream: REFUSED });
+    note('error');
+    report!.shown = shown;
+    asked = undefined;
+    // At once: the stream may be paused, and if it stops by itself later, that's another problem.
+    if (goesOn) outcome = 'resumed';
+  }
+  // Nothing for Lumen to add: the person has just been told.
+  told = settled = true;
+  gaveUpAt = Date.now();
+  setOutcome(outcome);
+}
+
+/** Notes a Play click, once. */
+function notePlay(): void {
+  if (noted !== starts) note('play');
+  noted = starts;
 }
 
 /** The player got its name after the problem was reported: now it's known what was playing. */
 function nameStream(now: Playing): void {
   failedStream = now.stream;
   reportItem ??= now.state.NowPlayingItem?.Id;
-  const facts = (report!.problems[report!.problems.length - 1]!.stream = streamFacts(now.state));
+  const problem = report!.problems[report!.problems.length - 1]!;
+  const facts = (problem.stream = streamFacts(now.state));
+  problem.session = shortSession(now.state.PlayState?.PlaySessionId);
   send();
   void addSent(facts, now.stream);
 }
@@ -410,9 +561,12 @@ function nameStream(now: Playing): void {
  * while that failure is still what's playing: not once it was stopped, another stream came or Play was clicked.
  */
 function onRetry(): () => boolean {
+  // Signed out: jellyfin-web's requests can't be let go of, so its answers are left alone.
+  if (!ctx) return () => true;
   const play = starts;
   const of = read()?.stream;
   replacing = `${play}|${of}`;
+  note('retried');
   return () => of === undefined || (starts === play && read()?.stream === of);
 }
 
@@ -610,12 +764,26 @@ export function watchPlayer(next: ViewContext, onProblem: Notify): void {
     document.addEventListener('seeking', onSeek, true);
     // At once: a converted stream that starts before the next tick would open the player again.
     // Not from the player page itself: it goes back when playback stops, but only once it's up.
-    unhook = onNavigate((href) => void (isPlayerPage(new URL(href).hash) || leaveFailed(read())));
+    let there = isPlayerPage(location.hash);
+    unhook = onNavigate((href) => {
+      const here = isPlayerPage(new URL(href).hash);
+      if (here !== there) note(here ? 'opened' : 'left');
+      // Away from a title that hasn't started: jellyfin-web goes on starting it.
+      else if (!here && (asked || startingInfo())) note('moved');
+      there = here;
+      if (!here) leaveFailed(read());
+    });
   }
   ctx = next;
   notify = onProblem;
   listen(null);
-  watchRetries(next.client.serverId?.() ?? undefined, onRetry);
+  watchRetries(next.client.serverId?.() ?? undefined, onRetry, (item) => {
+    if (!ctx) return;
+    asked = item;
+    note('asked');
+  });
+  watchErrorWindow({ onError: onErrorWindow, onQuestion: () => note('prompt') });
+  notePlay();
   start();
 }
 
@@ -626,11 +794,16 @@ export function endWatch(): void {
   document.removeEventListener('loadstart', onLoad, true);
   document.removeEventListener('seeking', onSeek, true);
   unhook?.();
+  watchErrorWindow(null);
+  aftermath.forEach((timer) => clearTimeout(timer));
+  aftermath.clear();
+  clearTrail();
+  noted = starts;
   forget();
   ctx = notify = early = last = seenError = asking = null;
-  stream = replacing = undefined;
+  stream = replacing = asked = undefined;
   everMoved = seeked = heard = handing = false;
-  anchor = still = failedAt = waited = idle = 0;
+  anchor = still = failedAt = waited = idle = gaveUpAt = musicAt = 0;
 }
 
 /** For tests: jellyfin-web's players and manager are heard anew too. */

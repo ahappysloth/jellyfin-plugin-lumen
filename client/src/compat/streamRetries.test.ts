@@ -35,7 +35,11 @@ afterEach(() => void Reflect.deleteProperty(slot, WEB_PLUGIN_KEY));
 describe("jellyfin-web's requests for another stream", () => {
   it('passes on an answer that is still wanted, and holds back one that is not', async () => {
     let wanted = true;
-    watchRetries('s', () => () => wanted);
+    watchRetries(
+      's',
+      () => () => wanted,
+      () => undefined,
+    );
     const config = retry();
     expect(send(config)).toEqual({ config });
     wanted = false;
@@ -45,7 +49,7 @@ describe("jellyfin-web's requests for another stream", () => {
 
   it('leaves everything else alone', () => {
     const onRetry = vi.fn(() => () => false);
-    watchRetries('s', onRetry);
+    watchRetries('s', onRetry, () => undefined);
     for (const config of [
       { url: '/Items/abc/PlaybackInfo', data: '{"IsPlayback":true}' },
       { url: '/Items/abc/PlaybackInfo', data: '{"EnableDirectPlay":true}' },
@@ -58,9 +62,26 @@ describe("jellyfin-web's requests for another stream", () => {
     expect(onRetry).not.toHaveBeenCalled();
   });
 
+  it('says which title a stream is asked for, but not for a converted one', () => {
+    const onAsk = vi.fn();
+    watchRetries('s', () => () => true, onAsk);
+    send({ url: 'http://nas/Items/abc/PlaybackInfo?userId=u', data: '{"IsPlayback":true}' });
+    send(retry());
+    send({ url: 'http://nas/Items/abc' });
+    expect(onAsk.mock.calls).toEqual([['abc']]);
+  });
+
   it('watches once, and does nothing without the parts it needs', () => {
-    watchRetries('s', () => () => true);
-    watchRetries('s', () => () => true);
+    watchRetries(
+      's',
+      () => () => true,
+      () => undefined,
+    );
+    watchRetries(
+      's',
+      () => () => true,
+      () => undefined,
+    );
     expect(ask).toHaveLength(1);
     for (const deps of [
       undefined,
@@ -69,7 +90,13 @@ describe("jellyfin-web's requests for another stream", () => {
       { ServerConnections: { getApi: () => undefined } },
     ]) {
       slot[WEB_PLUGIN_KEY] = { deps };
-      expect(() => watchRetries('s', () => () => true)).not.toThrow();
+      expect(() =>
+        watchRetries(
+          's',
+          () => () => true,
+          () => undefined,
+        ),
+      ).not.toThrow();
     }
   });
 });

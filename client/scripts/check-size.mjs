@@ -112,7 +112,8 @@ console.log(`lumen player segments + styles: ${kb(segments)} gzipped (budget ${S
 // Watches playback for failures and explains them (playback/diagnostics/lazyDiagnostics.ts): fetched as playback starts,
 // beside the player, which doesn't wait for it. 6.75 KB before it handed jellyfin-web the errors it
 // misses, and dropped its retries once nobody waits for them.
-const DIAGNOSTICS_BUDGET = 7.75 * 1024;
+// 9.5 KB with the error window jellyfin-web showed, the steps around a failure and their words (about 1.6 KB).
+const DIAGNOSTICS_BUDGET = 9.5 * 1024;
 const diagnostics = gz(`dist/${diagnosticsChunk}`);
 console.log(
   `lumen playback diagnostics: ${kb(diagnostics)} gzipped (budget ${DIAGNOSTICS_BUDGET / 1024} KB)`,

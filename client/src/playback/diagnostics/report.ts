@@ -1,11 +1,12 @@
 /**
  * What went wrong with playback, in facts that are safe to show and to paste into a bug report. Everything here is an
  * enum, a number, or a short code or codec name that matches a strict pattern. Never an error's own message (browsers
- * put addresses and file paths in some), a title, an id, a stream address or anything else free-form from the server.
+ * put addresses and file paths in some), a title, a whole id, a stream address or anything else free-form from the server.
  */
 import type { TranscodingInfo } from '../../api/types';
 import type { MediaStreamInfo, PlayerState } from '../../compat/playbackManager';
 import { diagnosticsStrings as text } from './diagnosticsStrings';
+import type { Stamp } from './trail';
 
 /**
  * - decoder: the browser reported that it couldn't decode the video or audio (MediaError 3)
@@ -13,8 +14,9 @@ import { diagnosticsStrings as text } from './diagnosticsStrings';
  * - network: the download failed
  * - stall: nothing was reported, playback just isn't moving. A slow server or network looks the same.
  * - player: jellyfin-web's player gave up for another reason (`code`)
+ * - server: the server didn't give it a stream to play
  */
-export type ProblemKind = 'decoder' | 'unsupported' | 'network' | 'stall' | 'player';
+export type ProblemKind = 'decoder' | 'unsupported' | 'network' | 'stall' | 'player' | 'server';
 
 /**
  * - checking: it only just happened
@@ -50,6 +52,8 @@ export interface Problem {
   /** Times it happened in a row on this stream. */
   count: number;
   stream: StreamFacts;
+  /** The start of the stream's play session id, which Jellyfin and its FFmpeg know a converted stream by. */
+  session?: string;
 }
 
 export interface Report {
@@ -58,6 +62,10 @@ export interface Report {
   outcome: Outcome;
   /** The stream playing after a retry. */
   now?: StreamFacts;
+  /** The key of the error jellyfin-web showed the person, or `unknown`. */
+  shown?: string;
+  /** What happened around it, as of the last time it was sent. */
+  steps?: Stamp[];
 }
 
 /** A codec, container or method name as Jellyfin writes them ("hevc", "mov,mp4", "HDR10Plus"), else undefined. */
@@ -106,6 +114,38 @@ export const playerError = (type: unknown): string | undefined =>
 
 export const playerErrorKind = (type: string | undefined): ProblemKind =>
   PLAYER_ERRORS.get(type ?? '') ?? 'player';
+
+/** The start of a play session's id: enough to find it by, and no use for asking the server for its stream. */
+export const shortSession = (id: unknown): string | undefined =>
+  typeof id === 'string' && /^[\da-f]{32}$/i.test(id) ? id.slice(0, 8).toLowerCase() : undefined;
+
+/** jellyfin-web's error windows that aren't about one of its player's errors (playbackmanager.js), and what each is. */
+const WINDOWS = new Map<string, ProblemKind>([
+  ['ErrorDefault', 'server'],
+  ['ErrorPlayerNotFound', 'player'],
+  ['PlaybackErrorPlaceHolder', 'player'],
+  ['PlaybackErrorNoCompatibleStream', 'server'],
+  ['PlaybackError.NotAllowed', 'server'],
+  ['PlaybackError.RateLimitExceeded', 'server'],
+  ['PlaybackError.NO_MEDIA_ERROR', 'server'],
+  ['PlaybackError.SERVER_ERROR', 'server'],
+]);
+
+const PLAYER_WINDOW = 'PlaybackError.';
+
+/** What a window with the text `key` says: the key itself only when it's one of jellyfin-web's own. */
+export function shownError(key: string): {
+  shown: string;
+  kind: ProblemKind;
+  code?: string;
+  /** It comes before the server is asked for anything: about no title that was asked for before. */
+  unasked: boolean;
+} {
+  const code = key.startsWith(PLAYER_WINDOW) ? playerError(key.slice(PLAYER_WINDOW.length)) : undefined;
+  const kind = WINDOWS.get(key) ?? playerErrorKind(code);
+  const known = WINDOWS.has(key) || !!code;
+  return { shown: known ? key : 'unknown', kind, code, unasked: WINDOWS.get(key) === 'player' };
+}
 
 const list = (...parts: (string | undefined | false)[]): string => parts.filter(Boolean).join(' ');
 
@@ -208,11 +248,21 @@ export function reportText(report: Report, build: string): string {
       `${i + 1}. ${problemText(p)}`,
       `${text.position}: ${clock(p.position)}${p.atStart ? ` (${text.beforeFirstFrame})` : ''}`,
       ...streamLines(p.stream),
+      ...(p.session ? [`${text.session}: ${p.session}`] : []),
       `${text.claimed}: ${yesNo(p.stream.claimed)}`,
       `${text.canConvert}: ${yesNo(p.stream.canConvert)}`,
     );
   });
   lines.push('', `${text.result}: ${text.outcomes[report.outcome]}`);
   if (report.now) lines.push(...streamLines(report.now));
+  if (report.shown) lines.push(`${text.shown}: ${report.shown}`);
+  if (report.steps?.length) {
+    lines.push('', text.trail);
+    // From the first failure, as the server gets them.
+    for (const { step, at } of report.steps) {
+      const s = (at - report.at.getTime()) / 1000;
+      lines.push(`${s < 0 ? '-' : '+'}${Math.abs(s).toFixed(1)} s: ${text.steps[step]}`);
+    }
+  }
   return lines.join('\n');
 }

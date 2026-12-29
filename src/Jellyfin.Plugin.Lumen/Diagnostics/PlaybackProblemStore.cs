@@ -33,7 +33,7 @@ public sealed class PlaybackProblemStore
 
     /// <summary>
     /// Stores a report, in place of the same user's earlier one with its id (a device reports when playback fails, and
-    /// again as it learns how it ended). Logged when it's new, and once more when its end is known.
+    /// again as it learns how it ended). Logged when it's new, and once more when its end or its error window is known.
     /// </summary>
     public void Save(PlaybackProblem problem)
     {
@@ -45,7 +45,7 @@ public sealed class PlaybackProblemStore
             if (index >= 0)
             {
                 var earlier = all[index];
-                log = PlaybackProblems.IsFinal(problem.Outcome) && problem.Outcome != earlier.Outcome;
+                log = (PlaybackProblems.IsFinal(problem.Outcome) && problem.Outcome != earlier.Outcome) || problem.Shown != earlier.Shown;
                 all[index] = problem with { At = earlier.At };
             }
             else
@@ -104,7 +104,8 @@ public sealed class PlaybackProblemStore
                 return stored
                     .Where(p => p is { User: not null, Title: not null, Device: not null, Outcome: not null, Failures.Count: > 0 }
                         && PlaybackProblems.Outcomes.ContainsKey(p.Outcome)
-                        && p.Failures.All(f => f?.Kind is not null && PlaybackProblems.Kinds.ContainsKey(f.Kind)))
+                        && p.Failures.All(f => f?.Kind is not null && PlaybackProblems.Kinds.ContainsKey(f.Kind))
+                        && (p.Timeline is null || p.Timeline.All(m => m?.What is not null)))
                     .Take(Capacity)
                     .ToList();
             }
@@ -139,7 +140,7 @@ public sealed class PlaybackProblemStore
 
 /// <summary>
 /// Limits playback reports per user: each is a line in the log and a file written to the disk, which a script holding
-/// a user's token shouldn't be able to flood. A playback that fails sends two or three.
+/// a user's token shouldn't be able to flood. A playback that fails sends about five at most.
 /// </summary>
 public sealed class PlaybackProblemLimiter : PushRateLimiter
 {

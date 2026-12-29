@@ -16,6 +16,7 @@ using Jellyfin.Plugin.Lumen.Trakt;
 using Jellyfin.Plugin.Lumen.Updates;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Events;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -48,6 +49,9 @@ public sealed class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<DiagnosticsStore>();
         serviceCollection.AddSingleton<PlaybackProblemStore>();
         serviceCollection.AddSingleton<PlaybackProblemLimiter>();
+        serviceCollection.AddSingleton<PlaybackEvents>();
+        serviceCollection.AddTransient<IEventConsumer<PlaybackStartEventArgs>, PlaybackEventsConsumer>();
+        serviceCollection.AddTransient<IEventConsumer<PlaybackStopEventArgs>, PlaybackEventsConsumer>();
         serviceCollection.AddSingleton<UpdateChecker>();
         serviceCollection.AddSingleton<IStorageScanner, StorageScanner>();
         serviceCollection.AddSingleton<StorageReportService>();

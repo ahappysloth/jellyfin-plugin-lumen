@@ -17,6 +17,9 @@ namespace Jellyfin.Plugin.Lumen.Tests.Api;
 
 public sealed class PlaybackProblemsControllerTests : IDisposable
 {
+    private const string Device = "alices-browser";
+    private const string Session = "0123456789abcdef0123456789abcdef";
+
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "lumen-playback-" + Guid.NewGuid().ToString("N"));
     private readonly ListLogger<PlaybackProblemStore> _log = new();
     private readonly FakeTimeProvider _time = new(TestData.Now);
@@ -26,11 +29,13 @@ public sealed class PlaybackProblemsControllerTests : IDisposable
     private readonly Movie _movie = new() { Id = Guid.NewGuid(), Name = "Dune\nPart Two", ProductionYear = 2024 };
     private readonly PlaybackProblemStore _store;
     private readonly PlaybackProblemLimiter _limiter;
+    private readonly PlaybackEvents _events;
 
     public PlaybackProblemsControllerTests()
     {
         _store = NewStore();
         _limiter = new PlaybackProblemLimiter(_time);
+        _events = new PlaybackEvents(_time);
         _users.GetUserById(_alice.Id).Returns(_alice);
         _library.GetItemById<BaseItem>(_movie.Id, _alice).Returns(_movie);
     }
@@ -181,6 +186,175 @@ public sealed class PlaybackProblemsControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task AReport_IsPutBesideWhatTheServerWasTold_AtTheServersTime()
+    {
+        var consumer = new PlaybackEventsConsumer(_events);
+        await consumer.OnEvent(Args<PlaybackStartEventArgs>(Guid.NewGuid(), Device, null));
+        _time.Advance(TimeSpan.FromMinutes(40));
+        await consumer.OnEvent(Args<PlaybackStartEventArgs>(_movie.Id, Device, Session));
+        await consumer.OnEvent(Args<PlaybackStartEventArgs>(_movie.Id, "another-device", Session));
+        _time.Advance(TimeSpan.FromSeconds(5));
+        await consumer.OnEvent(Args<PlaybackStopEventArgs>(_movie.Id, Device, Session));
+        _time.Advance(TimeSpan.FromSeconds(2));
+
+        Create(_alice.Id).Report(Report("gaveUp") with
+        {
+            Ago = 2.5,
+            Shown = "PlaybackError.PLAYER_ERROR",
+            Failures = [Failure() with { Kind = "player", Code = "PLAYER_ERROR", Session = Session }],
+            Steps = [new("play", -6), new("back", -0.2), new("problem", 0), new("error", 0)],
+        });
+
+        var problem = Assert.Single(_store.GetAll());
+        var failed = _time.GetUtcNow() - TimeSpan.FromSeconds(2.5);
+        Assert.Equal((failed, "PlaybackError.PLAYER_ERROR", "01234567"), (problem.At, problem.Shown, problem.Failures[0].Session));
+        Assert.Equal(
+            [
+                new("play", failed - TimeSpan.FromSeconds(6)),
+                new("serverStarted", failed - TimeSpan.FromSeconds(4.5), "01234567"),
+                new("back", failed - TimeSpan.FromSeconds(0.2)),
+                new("problem", failed),
+                new("error", failed),
+                new("serverStopped", failed + TimeSpan.FromSeconds(0.5), "01234567"),
+            ],
+            problem.Timeline!.Select(m => (m.What, m.At, m.Session)).Select(m => new Moment(m.What, m.At, m.Session)));
+        Assert.EndsWith(
+            "(PLAYER_ERROR) at 0:00 before the first frame. Jellyfin showed PlaybackError.PLAYER_ERROR. DirectPlay / mkv / hevc 10-bit HDR10 3840x2160 / eac3 6 ch. "
+            + "Session 01234567. Before it: Play pressed (6.0 s), Back pressed (0.2 s). Result: playback ended.",
+            Assert.Single(_log.Entries).Message,
+            StringComparison.Ordinal);
+        Assert.Equal(problem.Timeline!, Assert.Single(NewStore().GetAll()).Timeline!);
+    }
+
+    [Fact]
+    public async Task WithoutSteps_TheTitlesStartAndTheLastMinuteAreListed_AndAnotherTitleSaysSo()
+    {
+        var consumer = new PlaybackEventsConsumer(_events);
+        await consumer.OnEvent(Args<PlaybackStartEventArgs>(_movie.Id, Device, null));
+        await consumer.OnEvent(Args<PlaybackStopEventArgs>(_movie.Id, Device, null));
+        await consumer.OnEvent(Args<PlaybackStartEventArgs>(_movie.Id, Device, Session));
+        _time.Advance(TimeSpan.FromMinutes(2));
+        await consumer.OnEvent(Args<PlaybackStopEventArgs>(Guid.NewGuid(), Device, null));
+        Create(_alice.Id).Report(Report("notRetried"));
+
+        Assert.Equal(
+            [("serverStarted", false, "01234567"), ("serverStopped", true, null)],
+            Assert.Single(_store.GetAll()).Timeline!.Select(m => (m.What, m.OtherTitle, m.Session)));
+
+        // One that has ended isn't the one that failed.
+        await consumer.OnEvent(Args<PlaybackStopEventArgs>(_movie.Id, Device, Session));
+        _time.Advance(TimeSpan.FromMinutes(5));
+        Create(_alice.Id).Report(Report("notRetried"));
+        Assert.Empty(_store.GetAll()[0].Timeline!);
+
+        // Nor is a start of nothing known the start of a report that names nothing.
+        await consumer.OnEvent(Args<PlaybackStartEventArgs>(Guid.Empty, Device, null));
+        _time.Advance(TimeSpan.FromMinutes(5));
+        Create(_alice.Id).Report(Report("gaveUp") with { ItemId = Guid.Empty, Shown = "ErrorDefault" });
+        Assert.Empty(_store.GetAll()[0].Timeline!);
+
+        // Whether it's another title can't be said of a report that has none.
+        await consumer.OnEvent(Args<PlaybackStopEventArgs>(Guid.NewGuid(), Device, null));
+        Create(_alice.Id).Report(Report("gaveUp") with { ItemId = Guid.Empty, Shown = "ErrorDefault" });
+        Assert.False(Assert.Single(_store.GetAll()[0].Timeline!).OtherTitle);
+    }
+
+    [Fact]
+    public async Task TheStart_IsListed_ThoughTheDevicesStepsBeginAfterIt()
+    {
+        await new PlaybackEventsConsumer(_events).OnEvent(Args<PlaybackStartEventArgs>(_movie.Id, Device, null));
+        _time.Advance(TimeSpan.FromSeconds(4));
+        Create(_alice.Id).Report(Report("gaveUp") with { Steps = [new("problem", 0), new("error", 0)] });
+
+        Assert.Equal(["serverStarted", "problem", "error"], Assert.Single(_store.GetAll()).Timeline!.Select(m => m.What));
+    }
+
+    [Fact]
+    public void WhatADeviceSaysOfItsErrorAndSteps_IsOnlyNamesFromTheList()
+    {
+        Create(_alice.Id).Report(Report("gaveUp") with
+        {
+            Ago = 1e9,
+            Shown = "http://nas/secret",
+            Failures = [Failure() with { Session = "secret-secret-secret" }],
+            Steps = [new("http://nas/secret", 0), new("play", -1e300), null!, new("problem", 1e300)],
+        });
+
+        var problem = Assert.Single(_store.GetAll());
+        Assert.Equal(("unknown", null), (problem.Shown, problem.Failures[0].Session));
+        Assert.Equal(TestData.Now - TimeSpan.FromDays(1), problem.At);
+        Assert.Equal(["play", "problem"], problem.Timeline!.Select(m => m.What));
+        Assert.DoesNotContain("secret", Assert.Single(_log.Entries).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APlaybackThatFailsAgainMuchLater_KeepsItsTimes_AndTheLogSaysWhatCameBeforeTheLastFailure()
+    {
+        Create(_alice.Id).Report(Report("gaveUp") with
+        {
+            Ago = 1801,
+            Steps = [new("play", -3), new("problem", 0), new("retried", 0.5), new("next", 1799), new("problem", 1800)],
+        });
+
+        var problem = Assert.Single(_store.GetAll());
+        Assert.Equal(TestData.Now - TimeSpan.FromSeconds(1801), problem.At);
+        Assert.Equal(TestData.Now - TimeSpan.FromSeconds(1), problem.Timeline![^1].At);
+        Assert.Contains("Next pressed (1.0 s). Result", Assert.Single(_log.Entries).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ASong_IsntAPlaybackProblem()
+    {
+        var song = new MediaBrowser.Controller.Entities.Audio.Audio { Id = Guid.NewGuid(), Name = "Song" };
+        _library.GetItemById<BaseItem>(song.Id, _alice).Returns(song);
+
+        Assert.IsType<NoContentResult>(Create(_alice.Id).Report(Report("gaveUp") with { ItemId = song.Id, Shown = "ErrorDefault" }));
+        Assert.Empty(_store.GetAll());
+    }
+
+    [Fact]
+    public void AStartRefusedBeforeAnythingNamedIt_IsListedWithoutATitle()
+    {
+        _library.GetItemById<BaseItem>(Guid.Empty, _alice).Returns(_ => throw new ArgumentException("Guid can't be empty"));
+        Create(_alice.Id).Report(Report("gaveUp") with { ItemId = Guid.Empty, Shown = "ErrorDefault" });
+
+        Assert.Equal("Unknown title", Assert.Single(_store.GetAll()).Title);
+    }
+
+    [Fact]
+    public void AnErrorWindowThatCameLater_IsLoggedToo()
+    {
+        var id = Guid.NewGuid();
+        Create(_alice.Id).Report(Report("gaveUp", id));
+        Create(_alice.Id).Report(Report("gaveUp", id) with { Shown = "ErrorDefault" });
+        Create(_alice.Id).Report(Report("gaveUp", id) with { Shown = "ErrorDefault" });
+
+        Assert.Equal(2, _log.Entries.Count);
+        Assert.Contains("Jellyfin showed ErrorDefault", _log.Entries[1].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheServersEvents_AreKeptForTheNewestFew()
+    {
+        var consumer = new PlaybackEventsConsumer(_events);
+        for (var i = 0; i < PlaybackEvents.PerDevice + 3; i++)
+        {
+            await consumer.OnEvent(Args<PlaybackStartEventArgs>(_movie.Id, Device, null));
+        }
+
+        Assert.Equal(PlaybackEvents.PerDevice, _events.Of(_alice.Id, Device).Count);
+        for (var i = 0; i < PlaybackEvents.MaxDevices; i++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            await consumer.OnEvent(Args<PlaybackStartEventArgs>(_movie.Id, $"device {i}", null));
+        }
+
+        Assert.Empty(_events.Of(_alice.Id, Device));
+        Assert.Single(_events.Of(_alice.Id, "device 0"));
+        Assert.Empty(_events.Of(_alice.Id, null));
+    }
+
+    [Fact]
     public void Problems_OutlastARestart_TheNewestKept_AndCanBeCleared()
     {
         for (var i = 0; i < PlaybackProblemStore.Capacity + 5; i++)
@@ -225,6 +399,10 @@ public sealed class PlaybackProblemsControllerTests : IDisposable
     private static PlaybackFailure Failure() =>
         new("decoder", "PIPELINE_ERROR_DECODE", 0, true, 1, "DirectPlay", "mkv", "hevc 10-bit HDR10 3840x2160", "eac3 6 ch", "off", null, null, true, true);
 
+    private T Args<T>(Guid itemId, string device, string? session)
+        where T : PlaybackProgressEventArgs, new() =>
+        new() { Users = [_alice], DeviceId = device, Item = new Movie { Id = itemId }, PlaySessionId = session };
+
     private PlaybackProblemStore NewStore() => new(Path.Combine(_dir, "playback-problems.json"), _log);
 
     private PlaybackReportDto Report(string outcome, Guid? id = null) =>
@@ -232,15 +410,17 @@ public sealed class PlaybackProblemsControllerTests : IDisposable
 
     private PlaybackProblemsController Create(Guid userId)
     {
-        return new PlaybackProblemsController(_store, _limiter, _users, _library, _time, NullLogger<PlaybackProblemsController>.Instance)
+        return new PlaybackProblemsController(_store, _limiter, _events, _users, _library, _time, NullLogger<PlaybackProblemsController>.Instance)
         {
             ControllerContext = new ControllerContext
             {
                 HttpContext = new DefaultHttpContext
                 {
-                    User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimsPrincipalExtensions.UserIdClaim, userId.ToString("N"))], "test")),
+                    User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimsPrincipalExtensions.UserIdClaim, userId.ToString("N")), new Claim(ClaimsPrincipalExtensions.DeviceIdClaim, Device)], "test")),
                 },
             },
         };
     }
+
+    private sealed record Moment(string What, DateTimeOffset At, string? Session = null);
 }
