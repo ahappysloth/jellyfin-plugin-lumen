@@ -10,6 +10,7 @@ import { parseRoute } from '../../takeover/routes';
 import { playerHash, playerUrlItem, rememberPosition, restorePlayback } from './playerUrl';
 import { IGNORED_KEY_CODE } from '../../compat/registry';
 import { getPlaybackManager, type PlaybackManager, type Player } from '../../compat/playbackManager';
+import { countActivity } from '../../compat/stillWatching';
 import { Icon } from '../../components/icons';
 import { strings } from '../../strings';
 import type { ViewContext } from '../context';
@@ -175,6 +176,9 @@ export function PlayerView({ ctx }: { ctx: ViewContext }) {
       document.removeEventListener('seeking', onSeeking, true);
     };
   }, []);
+
+  // So "Are you still watching?" asks only when nobody has touched anything for a while.
+  useEffect(() => countActivity(), []);
 
   // Full screen on a phone turns the picture sideways where the browser allows it (Android); a portrait video stays as
   // it is. iOS can't lock (its expand button hands the video to iOS's own player, which turns it).

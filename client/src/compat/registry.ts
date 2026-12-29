@@ -238,6 +238,15 @@ export const SYNCPLAY_CORE_KEYS = ['Helper', 'Manager', 'PlayerFactory', 'Player
  * caught pluginManager (webPluginDefiner.js), and searches the bundle by SYNCPLAY_CORE_KEYS otherwise.
  */
 export const SYNCPLAY_PLUGIN_TYPE = 'syncplay';
+/**
+ * The plugin behind "Are you still watching?" (plugins/stillWatching/plugin.ts, 12.1–12.4): its type and id, and the
+ * method that starts its count and its clock again. The build keeps method names (compat/stillWatching.ts).
+ */
+export const STILL_WATCHING = {
+  type: 'preplayintercept',
+  id: 'still-watching',
+  reset: 'resetSession',
+} as const;
 export const SYNCPLAY_MANAGER_METHODS = [
   'isSyncPlayEnabled',
   'getGroupInfo',
